@@ -1,11 +1,10 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.os.Build
 import android.widget.Toast
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import androidx.lifecycle.compose.LifecycleResumeEffect
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
@@ -24,28 +23,20 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import android.content.Context
-import android.content.Intent
-import android.net.Uri
-import android.os.PowerManager
-import android.provider.Settings
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BatteryAlert
 import androidx.compose.material.icons.filled.Bluetooth
-import androidx.compose.material.icons.filled.BluetoothConnected
 import androidx.compose.material.icons.filled.BluetoothSearching
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
-import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material3.AlertDialog
-import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -65,6 +56,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -72,16 +64,27 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.graphics.luminance
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.compose.LifecycleResumeEffect
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.entity.BluetoothCarDevice
 import com.example.ui.components.BackgroundDiagnosticBanner
+import com.example.ui.components.BluetoothScallopBadge
+import com.example.ui.components.CarBluetoothArtworkBanner
+import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.ParkingViewModel
 
@@ -100,27 +103,47 @@ fun BluetoothSettingsSheet(
         label = "bt_sheet_blur"
     )
 
+    val scheme = MaterialTheme.colorScheme
+    val sheetContainerColor = scheme.surfaceContainerLow
+    val dragHandleColor = scheme.onSurfaceVariant.copy(alpha = 0.4f)
+
     ModalBottomSheet(
         onDismissRequest = onDismiss,
         sheetState = sheetState,
         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-        containerColor = MaterialTheme.colorScheme.surfaceContainer,
+        containerColor = sheetContainerColor,
         scrimColor = Color.Black.copy(alpha = 0.65f),
-        dragHandle = { BottomSheetDefaults.DragHandle() },
+        dragHandle = {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 14.dp, bottom = 10.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(percent = 50),
+                    color = dragHandleColor,
+                    modifier = Modifier
+                        .width(40.dp)
+                        .height(4.dp)
+                ) {}
+            }
+        },
         modifier = Modifier.testTag("bluetooth_settings_bottom_sheet")
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .fillMaxHeight(0.95f)
+                .fillMaxHeight(0.94f)
                 .then(if (sheetBlurRadius > 0.dp) Modifier.blur(sheetBlurRadius) else Modifier)
                 .navigationBarsPadding()
-                .padding(horizontal = 20.dp)
+                .padding(horizontal = 16.dp)
                 .padding(bottom = 16.dp)
         ) {
             BluetoothSettingsContent(
                 viewModel = viewModel,
-                devices = devices
+                devices = devices,
+                onDismiss = onDismiss
             )
         }
     }
@@ -144,9 +167,20 @@ fun BluetoothSettingsScreen(
 fun BluetoothSettingsContent(
     viewModel: ParkingViewModel,
     devices: List<BluetoothCarDevice>,
+    onDismiss: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val strings = LocalAppStrings.current
+    val scheme = MaterialTheme.colorScheme
+    val isDark = scheme.background.luminance() < 0.5f
+
+    // Dynamic M3 colors matching theme
+    val heroCardBg = scheme.surfaceContainerHigh
+    val heroAccentColor = scheme.primary
+    val heroTitleColor = scheme.onSurface
+    val heroPillTextColor = scheme.onPrimary
+    val itemCardBg = scheme.surfaceContainer
 
     var deviceToRename by remember { mutableStateOf<BluetoothCarDevice?>(null) }
     var renameInputText by remember { mutableStateOf("") }
@@ -187,218 +221,181 @@ fun BluetoothSettingsContent(
     val isBtDisconnectTestEnabled by viewModel.isBtDisconnectTestEnabled.collectAsStateWithLifecycle()
 
     Column(
-        modifier = modifier.fillMaxSize(),
-        verticalArrangement = Arrangement.spacedBy(14.dp)
+        modifier = modifier.fillMaxSize()
     ) {
-        // Header Row matching popup dialog style
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+        // 1. Stationary Hero Header Card (Inspired by What's New hero card + Extra Dim artwork)
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = heroCardBg,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("active_car_bt_hero_card")
         ) {
-            Row(
-                verticalAlignment = Alignment.CenterVertically,
-                modifier = Modifier.weight(1f)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                Surface(
-                    shape = RoundedCornerShape(12.dp),
-                    color = MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.size(42.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.DirectionsCar,
-                            contentDescription = "Car BT Icon",
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(22.dp)
-                        )
-                    }
-                }
+                val pillText = strings.btSelectedVehiclesPill(monitoredDevices.size)
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        text = "Car Bluetooth",
-                        fontSize = 18.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Text(
-                        text = "Set up your vehicles for automatic parking",
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-            }
-
-            IconButton(
-                onClick = {
-                    viewModel.syncSystemPairedDevices()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                        val hasPerm = ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
-                        if (!hasPerm) {
-                            btPermissionLauncher.launch(arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.BLUETOOTH_SCAN))
+                // Vector landscape artwork banner with extended bottom ground area housing the Selected Vehicles pill
+                CarBluetoothArtworkBanner(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(184.dp),
+                    bottomOverlay = {
+                        Surface(
+                            shape = RoundedCornerShape(percent = 50),
+                            color = heroAccentColor,
+                            modifier = Modifier
+                                .align(Alignment.BottomCenter)
+                                .padding(bottom = 8.dp)
+                                .testTag("pill_bt_status")
+                        ) {
+                            Text(
+                                text = pillText,
+                                fontSize = 12.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = heroPillTextColor,
+                                modifier = Modifier.padding(horizontal = 16.dp, vertical = 5.dp)
+                            )
                         }
                     }
-                },
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceContainerHighest)
-                    .size(38.dp)
-                    .testTag("refresh_bt_devices_btn")
-            ) {
-                Icon(
-                    Icons.Default.Refresh,
-                    contentDescription = "Sync Paired Devices",
-                    tint = MaterialTheme.colorScheme.onSurface,
-                    modifier = Modifier.size(19.dp)
+                )
+
+                Spacer(modifier = Modifier.height(12.dp))
+
+                Text(
+                    text = strings.bluetoothTitle,
+                    fontSize = 22.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = heroTitleColor,
+                    textAlign = TextAlign.Center
+                )
+
+                Spacer(modifier = Modifier.height(6.dp))
+
+                Text(
+                    text = if (hasMonitored) {
+                        strings.btHeroConfiguredDesc
+                    } else {
+                        strings.btHeroUnconfiguredDesc
+                    },
+                    fontSize = 12.5.sp,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    textAlign = TextAlign.Center,
+                    lineHeight = 16.sp,
+                    modifier = Modifier.padding(horizontal = 8.dp)
                 )
             }
         }
 
-        val smoothFling = com.example.util.rememberSmoothFlingBehavior()
+        Spacer(modifier = Modifier.height(10.dp))
 
-        LazyColumn(
+        // 2. Scrollable Body: Bullet / Device cards underneath Hero
+        val scrollState = rememberScrollState()
+        var viewportTopY by remember { mutableFloatStateOf(0f) }
+        var viewportBottomY by remember { mutableFloatStateOf(0f) }
+        val hasScrolled = scrollState.value > 0 || scrollState.isScrollInProgress
+
+        Column(
             modifier = Modifier
-                .weight(1f)
                 .fillMaxWidth()
-                .testTag("bluetooth_settings_screen"),
-            contentPadding = PaddingValues(top = 4.dp, bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp),
-            flingBehavior = smoothFling
-        ) {
-            // HERO ACTIVE VEHICLES CARD (Bluetooth icon and top gap removed)
-            item {
-                Card(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
-                        .testTag("active_car_bt_hero_card"),
-                    shape = RoundedCornerShape(24.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh)
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(18.dp)
-                    ) {
-                        if (hasMonitored) {
-                            Text(
-                                text = monitoredDevices.joinToString(", ") { it.name },
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 2
-                            )
-
-                            Spacer(modifier = Modifier.height(8.dp))
-
-                            Text(
-                                text = "When any configured vehicle disconnects, Pixel Parking immediately saves your precise GPS location automatically in the background.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
-                            )
-                        } else {
-                            Text(
-                                text = "Select Your Vehicles",
-                                fontSize = 18.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface
-                            )
-                            Spacer(modifier = Modifier.height(6.dp))
-                            Text(
-                                text = "Toggle on any vehicles from the paired list below. Whenever you park and turn off your car, your spot will be recorded instantly.",
-                                fontSize = 13.sp,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                lineHeight = 18.sp
-                            )
-                        }
-                    }
+                .weight(1f, fill = false)
+                .onGloballyPositioned { coords ->
+                    val pos = coords.localToWindow(Offset.Zero)
+                    viewportTopY = pos.y
+                    viewportBottomY = pos.y + coords.size.height
                 }
-            }
+                .verticalScroll(scrollState)
+                .testTag("bluetooth_settings_screen"),
+            verticalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            // Reliability & Background Diagnostics Banner
+            BackgroundDiagnosticBanner(
+                showWhenAllGranted = false,
+                dismissible = false,
+                modifier = Modifier.fillMaxWidth()
+            )
 
-            // BACKGROUND AUTO-SAVE SETUP & RELIABILITY CARD
-            item {
-                BackgroundDiagnosticBanner(
-                    showWhenAllGranted = false,
-                    dismissible = false,
-                    modifier = Modifier.fillMaxWidth()
+            // Paired devices header row (without count next to text)
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 4.dp, vertical = 2.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = strings.pairedDevices,
+                    fontSize = 15.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-            }
 
-            // CHOOSE FROM PAIRED BLUETOOTH DEVICES
-            item {
-                Row(
+                FilledTonalButton(
+                    onClick = { viewModel.openSystemBluetoothSettings(context) },
+                    shape = RoundedCornerShape(16.dp),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
+                        .height(34.dp)
+                        .testTag("open_system_bt_btn")
                 ) {
-                    Text(
-                        text = "Paired Devices (${devices.size})",
-                        fontSize = 16.sp,
-                        fontWeight = FontWeight.SemiBold,
-                        color = MaterialTheme.colorScheme.onSurface
-                    )
-
-                    FilledTonalButton(
-                        onClick = { viewModel.openSystemBluetoothSettings(context) },
-                        shape = RoundedCornerShape(18.dp),
-                        contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                        modifier = Modifier.testTag("open_system_bt_btn")
-                    ) {
-                        Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(14.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("Pair New", fontSize = 12.sp)
-                    }
+                    Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(13.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(strings.pairNew, fontSize = 11.5.sp)
                 }
             }
 
             if (devices.isEmpty()) {
-                item {
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier.fillMaxWidth()
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = itemCardBg,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(16.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column(
-                            modifier = Modifier.padding(24.dp),
-                            horizontalAlignment = Alignment.CenterHorizontally
-                        ) {
-                            Icon(
-                                Icons.Default.BluetoothSearching,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(36.dp)
-                            )
-                            Spacer(modifier = Modifier.height(10.dp))
+                        BluetoothScallopBadge(
+                            badgeColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            icon = Icons.Default.BluetoothSearching,
+                            iconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            badgeSize = 48.dp,
+                            variantIndex = 0
+                        )
+                        Spacer(modifier = Modifier.width(14.dp))
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "No Paired Devices Found",
-                                fontSize = 16.sp,
-                                fontWeight = FontWeight.SemiBold,
+                                text = strings.noPairedDevices,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onSurface
                             )
+                            Spacer(modifier = Modifier.height(2.dp))
                             Text(
-                                text = "Pair your phone to your car's Bluetooth in Android Settings, or tap 'Pair New' above. Otherwise your Bluetooth may be off.",
-                                fontSize = 13.sp,
+                                text = strings.noPairedSubtitle,
+                                fontSize = 12.sp,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.padding(top = 4.dp)
+                                lineHeight = 16.sp
                             )
                         }
                     }
                 }
             } else {
-                items(devices, key = { it.address }) { dev ->
+                devices.forEachIndexed { index, dev ->
                     GoogleCarBluetoothChoiceItem(
                         device = dev,
                         isMonitored = dev.isMonitoredCar,
+                        itemCardBg = itemCardBg,
+                        variantIndex = index,
+                        viewportTopY = viewportTopY,
+                        viewportBottomY = viewportBottomY,
+                        canScaleTopEdge = hasScrolled,
+                        canScaleBottomEdge = scrollState.maxValue > 0,
                         isBtProximityEnabled = isBtProximityEnabled,
                         isBtDisconnectTestEnabled = isBtDisconnectTestEnabled,
                         onTestDisconnect = { targetDev ->
@@ -426,6 +423,28 @@ fun BluetoothSettingsContent(
                     )
                 }
             }
+        }
+
+        Spacer(modifier = Modifier.height(12.dp))
+
+        // 3. Pinned Bottom "Got it" Confirmation Button matching What's New
+        Button(
+            onClick = onDismiss,
+            shape = RoundedCornerShape(24.dp),
+            colors = ButtonDefaults.buttonColors(
+                containerColor = heroAccentColor,
+                contentColor = heroPillTextColor
+            ),
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(52.dp)
+                .testTag("btn_car_bt_got_it")
+        ) {
+            Text(
+                text = strings.whatsNewGotIt,
+                fontSize = 16.sp,
+                fontWeight = FontWeight.Bold
+            )
         }
     }
 
@@ -519,6 +538,12 @@ fun BluetoothSettingsContent(
 fun GoogleCarBluetoothChoiceItem(
     device: BluetoothCarDevice,
     isMonitored: Boolean,
+    itemCardBg: Color = MaterialTheme.colorScheme.surfaceContainer,
+    variantIndex: Int = 0,
+    viewportTopY: Float = 0f,
+    viewportBottomY: Float = 0f,
+    canScaleTopEdge: Boolean = false,
+    canScaleBottomEdge: Boolean = false,
     isBtProximityEnabled: Boolean = false,
     isBtDisconnectTestEnabled: Boolean = false,
     onTestDisconnect: (BluetoothCarDevice) -> Unit = {},
@@ -527,21 +552,83 @@ fun GoogleCarBluetoothChoiceItem(
     onRename: () -> Unit,
     onDelete: () -> Unit
 ) {
+    var itemTopY by remember { mutableFloatStateOf(0f) }
+    var itemHeightPx by remember { mutableFloatStateOf(0f) }
+
+    val targetScale = remember(
+        itemTopY,
+        itemHeightPx,
+        viewportTopY,
+        viewportBottomY,
+        canScaleTopEdge,
+        canScaleBottomEdge
+    ) {
+        val viewportH = viewportBottomY - viewportTopY
+        if (viewportH <= 1f || itemHeightPx <= 1f) {
+            1f
+        } else {
+            val itemBottomY = itemTopY + itemHeightPx
+            val edgeZone = itemHeightPx * 1.40f
+
+            // Top edge proximity (as item is about to scroll out the top or be revealed from top)
+            val topFactor = if (canScaleTopEdge) {
+                val visibleBelowTop = itemBottomY - viewportTopY
+                (visibleBelowTop / edgeZone).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
+            // Bottom edge proximity (as item is about to scroll out the bottom or be revealed from bottom)
+            val bottomFactor = if (canScaleBottomEdge) {
+                val visibleAboveBottom = viewportBottomY - itemTopY
+                (visibleAboveBottom / edgeZone).coerceIn(0f, 1f)
+            } else {
+                1f
+            }
+
+            val f = kotlin.math.min(topFactor, bottomFactor)
+            // C2-continuous quintic smootherstep curve for ultra-smooth easing between 3.5/4 (0.875f) and 1.0f
+            val smooth = f * f * f * (f * (f * 6f - 15f) + 10f)
+            0.875f + 0.125f * smooth
+        }
+    }
+
+    val animatedScale by androidx.compose.animation.core.animateFloatAsState(
+        targetValue = targetScale,
+        animationSpec = androidx.compose.animation.core.spring(
+            dampingRatio = androidx.compose.animation.core.Spring.DampingRatioNoBouncy,
+            stiffness = 220f
+        ),
+        label = "bt_item_scroll_scale"
+    )
+
     Card(
         modifier = Modifier
             .fillMaxWidth()
+            .onGloballyPositioned { coords ->
+                itemTopY = coords.localToWindow(Offset.Zero).y
+                itemHeightPx = coords.size.height.toFloat()
+            }
+            .graphicsLayer {
+                scaleX = animatedScale
+                scaleY = animatedScale
+            }
             .clip(RoundedCornerShape(22.dp))
             .clickable { onToggleMonitor(!isMonitored) }
             .testTag("bt_choice_item_${device.address}"),
         shape = RoundedCornerShape(22.dp),
         colors = CardDefaults.cardColors(
-            containerColor = if (isMonitored) MaterialTheme.colorScheme.surfaceContainerHighest else MaterialTheme.colorScheme.surfaceContainerHigh
+            containerColor = if (isMonitored) {
+                MaterialTheme.colorScheme.surfaceContainerHighest
+            } else {
+                itemCardBg
+            }
         )
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(16.dp)
+                .padding(14.dp)
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth(),
@@ -552,20 +639,30 @@ fun GoogleCarBluetoothChoiceItem(
                     verticalAlignment = Alignment.CenterVertically,
                     modifier = Modifier.weight(1f)
                 ) {
-                    Surface(
-                        shape = CircleShape,
-                        color = if (isMonitored) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainer,
-                        modifier = Modifier.size(44.dp)
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (device.deviceType.contains("Car", ignoreCase = true) || isMonitored) Icons.Default.DirectionsCar else Icons.Default.Bluetooth,
-                                contentDescription = null,
-                                tint = if (isMonitored) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        }
+                    // Scallop Seal Badge with unique smooth harmonic wave per device
+                    val badgeColor = if (isMonitored) {
+                        MaterialTheme.colorScheme.primary
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
                     }
+                    val badgeIconColor = if (isMonitored) {
+                        MaterialTheme.colorScheme.onPrimary
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    }
+                    val deviceIcon = if (device.deviceType.contains("Car", ignoreCase = true) || isMonitored) {
+                        Icons.Default.DirectionsCar
+                    } else {
+                        Icons.Default.Bluetooth
+                    }
+
+                    BluetoothScallopBadge(
+                        badgeColor = badgeColor,
+                        icon = deviceIcon,
+                        iconColor = badgeIconColor,
+                        badgeSize = 46.dp,
+                        variantIndex = variantIndex
+                    )
 
                     Spacer(modifier = Modifier.width(12.dp))
 
@@ -596,13 +693,15 @@ fun GoogleCarBluetoothChoiceItem(
                                 )
                             }
                         }
+                        val strings = LocalAppStrings.current
                         val origText = if (device.isCustomRenamed && device.originalName.isNotBlank() && !device.originalName.equals(device.name, ignoreCase = true)) {
                             "Orig: ${device.originalName} • "
                         } else ""
+                        val statusDesc = if (isMonitored) strings.btAutoParksOnDisconnect else "${device.deviceType} • $origText${device.address}"
                         Text(
-                            text = "${device.deviceType} • $origText${device.address}",
+                            text = statusDesc,
                             fontSize = 12.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = if (isMonitored) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )

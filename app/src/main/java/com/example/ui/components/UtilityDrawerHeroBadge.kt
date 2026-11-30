@@ -4,15 +4,18 @@ import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.MaterialTheme
@@ -20,10 +23,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.runtime.withFrameNanos
-import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
@@ -32,27 +37,60 @@ import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.clipPath
-import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.drawscope.withTransform
-import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import kotlinx.coroutines.isActive
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.launch
-import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.sign
 import kotlin.math.sin
 
+import com.example.ui.theme.colorToHsl
+import com.example.ui.theme.hslToColor
+import com.example.ui.theme.lerpHueDegrees
+
 /**
- * Draws the stopwatch / timer icon with custom tint color options (blue or red for stopped state):
+ * Shifts an original 3D stopwatch clock color from its reference blue hue (~225°) into a harmonious
+ * hue of the active dynamic [ColorScheme] while strictly preserving its 3D specular highlight,
+ * midtone, recessed shadow lightness hierarchy, and rich chroma.
+ */
+private fun tint3dStopwatchColor(
+    baseBlueColor: Color,
+    targetHue: Float,
+    targetSat: Float,
+    lightnessDelta: Float = 0f
+): Color {
+    val hsl = colorToHsl(baseBlueColor)
+    val hueOffset = (((hsl[0] - 225f + 540f) % 360f) - 180f) * 0.35f
+    val h = (targetHue + hueOffset + 360f) % 360f
+    val s = (hsl[1] * 0.42f + targetSat * 0.58f).coerceIn(0.42f, 0.86f)
+    val l = (hsl[2] + lightnessDelta).coerceIn(0.08f, 0.92f)
+    return hslToColor(h, s, l, baseBlueColor.alpha)
+}
+
+/**
+ * Draws the stopwatch / timer icon with custom tint color options (blue, dynamic 3D theme, or red for stopped state):
  * - Top pusher: deep horizontal capsule/pill with neck centered at 12 o'clock
  * - Side pusher: rounded tab angled outward at ~60° (2 o'clock position)
- * - Outer casing: solid circular shell
- * - Inner dial face: inset circle with gradient
+ * - Outer casing: solid circular shell with radial 3D shading
+ * - Inner dial face: inset circle with top-left to bottom-right 3D linear gradient
  * - Clock hands: Starting at 10:10 (Hour hand at 10 o'clock, Minute hand at 10 minutes / 2 o'clock)
  *   with smooth slow rotation for both hands.
  */
@@ -67,14 +105,27 @@ fun DrawScope.drawExactStopwatchClock(
     val cx = center.x
     val cy = center.y
 
-    // Color palettes: follow app's MaterialTheme when provided, red if stopped, or default blue
+    val dynHue: Float
+    val dynSat: Float
+    if (colorScheme != null) {
+        val primHsl = colorToHsl(colorScheme.primary)
+        val secHsl = colorToHsl(colorScheme.secondary)
+        val sHue = if (secHsl[1] > 0.08f) secHsl[0] else primHsl[0]
+        dynHue = lerpHueDegrees(primHsl[0], sHue, 0.18f)
+        dynSat = primHsl[1].coerceIn(0.45f, 0.85f)
+    } else {
+        dynHue = 225f
+        dynSat = 0.88f
+    }
+
+    // Color palettes: preserve the exact 3D gradient lightness steps when following MaterialTheme
     val sidePusherGradient = if (isRedStopped) {
         listOf(Color(0xFFFF8A80), Color(0xFFEA4335), Color(0xFFD93025))
     } else if (colorScheme != null) {
         listOf(
-            colorScheme.secondary.copy(alpha = 0.85f),
-            colorScheme.secondary,
-            colorScheme.primary
+            tint3dStopwatchColor(Color(0xFF5CA4FC), dynHue, dynSat, lightnessDelta = 0.03f),
+            tint3dStopwatchColor(Color(0xFF388DF8), dynHue, dynSat),
+            tint3dStopwatchColor(Color(0xFF2676E8), dynHue, dynSat, lightnessDelta = -0.03f)
         )
     } else {
         listOf(Color(0xFF5CA4FC), Color(0xFF388DF8), Color(0xFF2676E8))
@@ -83,7 +134,7 @@ fun DrawScope.drawExactStopwatchClock(
     val neckColor = if (isRedStopped) {
         Color(0xFFB71C1C)
     } else if (colorScheme != null) {
-        colorScheme.secondary
+        tint3dStopwatchColor(Color(0xFF274DE0), dynHue, dynSat, lightnessDelta = -0.07f)
     } else {
         Color(0xFF274DE0)
     }
@@ -92,9 +143,9 @@ fun DrawScope.drawExactStopwatchClock(
         listOf(Color(0xFFEF5350), Color(0xFFD32F2F), Color(0xFFB71C1C))
     } else if (colorScheme != null) {
         listOf(
-            colorScheme.primaryContainer,
-            colorScheme.primary,
-            colorScheme.secondary
+            tint3dStopwatchColor(Color(0xFF3B67F6), dynHue, dynSat, lightnessDelta = 0.04f),
+            tint3dStopwatchColor(Color(0xFF2850E2), dynHue, dynSat),
+            tint3dStopwatchColor(Color(0xFF1E3FD0), dynHue, dynSat, lightnessDelta = -0.04f)
         )
     } else {
         listOf(Color(0xFF3B67F6), Color(0xFF2850E2), Color(0xFF1E3FD0))
@@ -104,9 +155,9 @@ fun DrawScope.drawExactStopwatchClock(
         listOf(Color(0xFFEF5350), Color(0xFFE53935), Color(0xFFC62828))
     } else if (colorScheme != null) {
         listOf(
-            colorScheme.primary.copy(alpha = 0.88f),
-            colorScheme.primary,
-            colorScheme.secondary
+            tint3dStopwatchColor(Color(0xFF3E70F8), dynHue, dynSat, lightnessDelta = 0.02f),
+            tint3dStopwatchColor(Color(0xFF3262F0), dynHue, dynSat, lightnessDelta = -0.02f),
+            tint3dStopwatchColor(Color(0xFF254FE0), dynHue, dynSat, lightnessDelta = -0.06f)
         )
     } else {
         listOf(Color(0xFF3E70F8), Color(0xFF3262F0), Color(0xFF254FE0))
@@ -120,9 +171,9 @@ fun DrawScope.drawExactStopwatchClock(
         )
     } else if (colorScheme != null) {
         listOf(
-            colorScheme.primaryContainer.copy(alpha = 0.90f),
-            colorScheme.primaryContainer,
-            colorScheme.primary.copy(alpha = 0.70f)
+            tint3dStopwatchColor(Color(0xFF7B8CF8), dynHue, dynSat, lightnessDelta = 0.04f),
+            tint3dStopwatchColor(Color(0xFF5572F6), dynHue, dynSat),
+            tint3dStopwatchColor(Color(0xFF2E57EE), dynHue, dynSat, lightnessDelta = -0.04f)
         )
     } else {
         listOf(
@@ -135,7 +186,7 @@ fun DrawScope.drawExactStopwatchClock(
     val handColor = if (isRedStopped) {
         Color(0xFF4A0007)
     } else if (colorScheme != null) {
-        colorScheme.onPrimaryContainer
+        tint3dStopwatchColor(Color(0xFF142054), dynHue, dynSat, lightnessDelta = -0.02f)
     } else {
         Color(0xFF142054)
     }
@@ -286,478 +337,384 @@ fun DrawScope.drawExactStopwatchClock(
 }
 
 /**
- * Creates the organic 4-lobed / rounded puffy squircle badge matching the top-left key badge in the screenshot.
+ * Computes and remembers the active [Drawer3dPalette] for the current MaterialTheme & artwork settings.
+ * Shared between [MainActivity] background pre-warming and [UtilityDrawerHeroBadge] so Frame 0
+ * renders instantly with zero blank flash.
  */
-private fun createKeyBadgePath(radius: Float): Path {
-    val path = Path()
-    val numPoints = 80
-    for (i in 0..numPoints) {
-        val angle = (i.toFloat() / numPoints) * 2f * PI.toFloat()
-        val rad = radius * (0.84f + 0.16f * cos(4f * angle - (PI / 4f).toFloat()))
-        val x = rad * cos(angle)
-        val y = rad * sin(angle)
-        if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+@Composable
+fun rememberDrawer3dPalette(): Drawer3dPalette {
+    val colorScheme = MaterialTheme.colorScheme
+    val dynamicArtworkEnabled = com.example.ui.theme.LocalDynamicArtworkEnabled.current
+    val is3dHueShift = com.example.ui.theme.LocalArtwork3dHueShiftEnabled.current
+    val isDark = colorScheme.surface.luminance() < 0.5f
+
+    val primHsl = remember(colorScheme.primary) { colorToHsl(colorScheme.primary) }
+    val secHsl = remember(colorScheme.secondary) { colorToHsl(colorScheme.secondary) }
+    val sHue = if (secHsl[1] > 0.08f) secHsl[0] else primHsl[0]
+    val dynHue = if (dynamicArtworkEnabled) lerpHueDegrees(primHsl[0], sHue, 0.18f) else 225f
+    val dynSat = if (dynamicArtworkEnabled) primHsl[1].coerceIn(0.45f, 0.85f) else 0.75f
+
+    val baseDresserRef = if (isDark) Color(0xFF2B365C) else Color(0xFF2B56DC)
+    val baseCloudRef = if (isDark) Color(0xFF8EA4F8) else Color(0xFFC2D0FC)
+    val baseIconRef = if (isDark) Color(0xFF141B38) else Color(0xFF18275C)
+
+    val colorDresser = if (is3dHueShift) {
+        tint3dStopwatchColor(baseDresserRef, dynHue, dynSat * 0.96f, lightnessDelta = -0.02f)
+    } else if (dynamicArtworkEnabled) {
+        if (isDark) colorScheme.primaryContainer else colorScheme.primary
+    } else {
+        Color(0xFF363B4E)
     }
-    path.close()
-    return path
-}
-
-/**
- * Creates an 8-lobed organic scalloped cookie/cloud shape path centered at (0,0).
- */
-private fun createScallopPath(
-    radiusMax: Float,
-    radiusMin: Float,
-    numLobes: Int = 8,
-    phase: Float = 0f,
-    samples: Int = 120
-): Path {
-    val path = Path()
-    val rAvg = (radiusMax + radiusMin) / 2f
-    val rAmp = (radiusMax - radiusMin) / 2f
-
-    for (i in 0..samples) {
-        val angle = (i.toFloat() / samples) * 2f * PI.toFloat()
-        val r = rAvg + rAmp * cos(numLobes * angle + phase)
-        val x = r * cos(angle)
-        val y = r * sin(angle)
-        if (i == 0) {
-            path.moveTo(x, y)
-        } else {
-            path.lineTo(x, y)
-        }
+    val colorKnob = if (is3dHueShift) {
+        tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.92f)
+    } else if (dynamicArtworkEnabled) {
+        if (isDark) colorScheme.primary else colorScheme.primaryContainer
+    } else {
+        Color(0xFFCDD1F8)
     }
-    path.close()
-    return path
-}
+    val colorBadgeCloud = if (is3dHueShift) {
+        tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.92f)
+    } else if (dynamicArtworkEnabled) {
+        if (isDark) colorScheme.primary else colorScheme.primaryContainer
+    } else {
+        Color(0xFFCDD1F8)
+    }
+    val colorBadgeIcon = if (is3dHueShift) {
+        tint3dStopwatchColor(baseIconRef, dynHue, dynSat * 0.78f)
+    } else if (dynamicArtworkEnabled) {
+        if (isDark) colorScheme.onPrimary else colorScheme.onPrimaryContainer
+    } else {
+        Color(0xFF1E2440)
+    }
 
-/**
- * Stateful independent badge spinner:
- * - Completely independent speed, direction, and timing for each drawer icon shape.
- * - Smooth velocity transition across direction reversals (using C1 smoothstep over ~0.65-0.90s)
- *   so the turnaround is fluid and natural without coming to an extended stop or lingering.
- */
-private class IndependentBadgeSpinner(
-    initialDirection: Float, // +1f for CW, -1f for CCW
-    private val minSpeed: Float,
-    private val maxSpeed: Float,
-    seed: Long,
-    initialPhaseOffsetSec: Float = 0f
-) {
-    private val random = kotlin.random.Random(seed)
-    var currentAngle: Float = random.nextFloat() * 360f
-        private set
-
-    private var currentDirection: Float = initialDirection
-    private var currentSpeed: Float = minSpeed + random.nextFloat() * (maxSpeed - minSpeed)
-
-    private var isReversing: Boolean = false
-    private var stateElapsedSec: Float = initialPhaseOffsetSec
-    // Independent cruise duration between 3.0s and 7.0s
-    private var cruiseDurationSec: Float = 3.0f + random.nextFloat() * 4.0f
-
-    // Turnaround duration: concise ~0.65s to 0.88s so it never stays stopped for long
-    private var reverseDurationSec: Float = 0.72f + random.nextFloat() * 0.16f
-    private var fromVelocity: Float = 0f
-    private var toVelocity: Float = 0f
-
-    fun update(deltaSec: Float) {
-        stateElapsedSec += deltaSec
-
-        if (!isReversing) {
-            val velocity = currentDirection * currentSpeed
-            val newAngle = (currentAngle + velocity * deltaSec) % 360f
-            currentAngle = if (newAngle < 0f) newAngle + 360f else newAngle
-
-            if (stateElapsedSec >= cruiseDurationSec) {
-                isReversing = true
-                stateElapsedSec = 0f
-                fromVelocity = currentDirection * currentSpeed
-
-                // Independently reverse direction and pick a new speed within its unique envelope
-                currentDirection = -currentDirection
-                currentSpeed = minSpeed + random.nextFloat() * (maxSpeed - minSpeed)
-                toVelocity = currentDirection * currentSpeed
-
-                // Concise smooth turnaround window
-                reverseDurationSec = 0.68f + random.nextFloat() * 0.20f
-                // Next independent cruise duration (1 to 2.5 complete turns worth of time)
-                val nextRotations = 1.0f + random.nextFloat() * 1.5f
-                cruiseDurationSec = (nextRotations * 360f) / currentSpeed
-            }
+    return remember(
+        isDark,
+        is3dHueShift,
+        dynamicArtworkEnabled,
+        dynHue,
+        dynSat,
+        colorDresser,
+        colorKnob,
+        colorBadgeCloud,
+        colorBadgeIcon
+    ) {
+        val dresserTopHighlight = if (is3dHueShift) {
+            tint3dStopwatchColor(baseDresserRef, dynHue, dynSat * 0.92f, lightnessDelta = 0.055f)
         } else {
-            // Smooth velocity transition: 3t^2 - 2t^3 Hermite smoothstep
-            // Guarantees continuous acceleration with zero lingering at the stop
-            val t = (stateElapsedSec / reverseDurationSec).coerceIn(0f, 1f)
-            val smoothT = t * t * (3f - 2f * t)
-            val instantaneousVelocity = fromVelocity + (toVelocity - fromVelocity) * smoothT
-            val newAngle = (currentAngle + instantaneousVelocity * deltaSec) % 360f
-            currentAngle = if (newAngle < 0f) newAngle + 360f else newAngle
-
-            if (stateElapsedSec >= reverseDurationSec) {
-                isReversing = false
-                stateElapsedSec = 0f
-            }
+            lerp(colorDresser, Color.White, if (isDark) 0.11f else 0.08f)
         }
+        val dresserMid = if (is3dHueShift) {
+            tint3dStopwatchColor(baseDresserRef, dynHue, dynSat * 0.96f, lightnessDelta = -0.02f)
+        } else {
+            colorDresser
+        }
+        val dresserSideShadow = if (is3dHueShift) {
+            tint3dStopwatchColor(baseDresserRef, dynHue, dynSat * 0.94f, lightnessDelta = -0.125f)
+        } else {
+            lerp(colorDresser, Color.Black, if (isDark) 0.28f else 0.24f)
+        }
+        val dresserGroove = if (is3dHueShift) {
+            tint3dStopwatchColor(baseDresserRef, dynHue, dynSat * 0.88f, lightnessDelta = -0.215f)
+        } else {
+            lerp(colorDresser, Color.Black, if (isDark) 0.46f else 0.38f)
+        }
+
+        val knobHighlight = if (is3dHueShift) {
+            tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.88f, lightnessDelta = 0.06f)
+        } else {
+            lerp(colorKnob, Color.White, if (isDark) 0.22f else 0.26f)
+        }
+        val knobShadow = if (is3dHueShift) {
+            tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.86f, lightnessDelta = -0.105f)
+        } else {
+            lerp(colorKnob, Color.Black, if (isDark) 0.24f else 0.20f)
+        }
+
+        val badgeHighlight = if (is3dHueShift) {
+            tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.90f, lightnessDelta = 0.035f)
+        } else {
+            lerp(colorBadgeCloud, Color.White, if (isDark) 0.14f else 0.14f)
+        }
+        val badgeShadow = if (is3dHueShift) {
+            tint3dStopwatchColor(baseCloudRef, dynHue, dynSat * 0.88f, lightnessDelta = -0.105f)
+        } else {
+            lerp(colorBadgeCloud, Color.Black, if (isDark) 0.20f else 0.16f)
+        }
+
+        val clockCasingHighlight = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF3E70F8), dynHue, dynSat, lightnessDelta = 0.02f)
+        } else {
+            Color(0xFF3E70F8)
+        }
+        val clockCasingColor = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF3262F0), dynHue, dynSat, lightnessDelta = -0.02f)
+        } else {
+            Color(0xFF3262F0)
+        }
+        val clockCasingShadow = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF254FE0), dynHue, dynSat, lightnessDelta = -0.06f)
+        } else {
+            Color(0xFF254FE0)
+        }
+        val clockTopBtnHighlight = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF3B67F6), dynHue, dynSat, lightnessDelta = 0.04f)
+        } else {
+            Color(0xFF3B67F6)
+        }
+        val clockTopBtnColor = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF2850E2), dynHue, dynSat)
+        } else {
+            Color(0xFF2850E2)
+        }
+        val clockTopBtnShadow = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF1E3FD0), dynHue, dynSat, lightnessDelta = -0.04f)
+        } else {
+            Color(0xFF1E3FD0)
+        }
+        val clockNeckColor = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF274DE0), dynHue, dynSat, lightnessDelta = -0.07f)
+        } else {
+            Color(0xFF274DE0)
+        }
+        val clockSideBtnHighlight = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF5CA4FC), dynHue, dynSat, lightnessDelta = 0.03f)
+        } else {
+            Color(0xFF5CA4FC)
+        }
+        val clockSideBtnColor = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF388DF8), dynHue, dynSat)
+        } else {
+            Color(0xFF388DF8)
+        }
+        val clockSideBtnShadow = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF2676E8), dynHue, dynSat, lightnessDelta = -0.03f)
+        } else {
+            Color(0xFF2676E8)
+        }
+        val clockDialTop = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF7B8CF8), dynHue, dynSat, lightnessDelta = 0.04f)
+        } else {
+            Color(0xFF7B8CF8)
+        }
+        val clockDialMid = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF5572F6), dynHue, dynSat)
+        } else {
+            Color(0xFF5572F6)
+        }
+        val clockDialBottom = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF2E57EE), dynHue, dynSat, lightnessDelta = -0.04f)
+        } else {
+            Color(0xFF2E57EE)
+        }
+        val clockHandColor = if (dynamicArtworkEnabled) {
+            tint3dStopwatchColor(Color(0xFF142054), dynHue, dynSat, lightnessDelta = -0.02f)
+        } else {
+            Color(0xFF142054)
+        }
+
+        Drawer3dPalette(
+            isDark = isDark,
+            dresserTopHighlight = dresserTopHighlight,
+            dresserMid = dresserMid,
+            dresserSideShadow = dresserSideShadow,
+            dresserGroove = dresserGroove,
+            knobColor = colorKnob,
+            knobHighlight = knobHighlight,
+            knobShadow = knobShadow,
+            badgeColor = colorBadgeCloud,
+            badgeHighlight = badgeHighlight,
+            badgeShadow = badgeShadow,
+            badgeIconColor = colorBadgeIcon,
+            clockCasingColor = clockCasingColor,
+            clockCasingHighlight = clockCasingHighlight,
+            clockCasingShadow = clockCasingShadow,
+            clockTopBtnHighlight = clockTopBtnHighlight,
+            clockTopBtnColor = clockTopBtnColor,
+            clockTopBtnShadow = clockTopBtnShadow,
+            clockNeckColor = clockNeckColor,
+            clockSideBtnHighlight = clockSideBtnHighlight,
+            clockSideBtnColor = clockSideBtnColor,
+            clockSideBtnShadow = clockSideBtnShadow,
+            clockDialTop = clockDialTop,
+            clockDialMid = clockDialMid,
+            clockDialBottom = clockDialBottom,
+            clockHandColor = clockHandColor
+        )
     }
 }
 
 /**
  * Utility Drawer Hero Graphic
- * Exact 1:1 match to reference screenshot:
- * - Cabinet: 3-drawer dark slate dresser (#363B4E) with 2 dividers (#7B8198), 3 circular knobs (#CDD1F8), and arched legs
- * - 4 icons in total:
- *    1. Stopwatch / Clock Icon: positioned on top of the cabinet, touching top edge
- *    2. Key Icon inside top-left 4-corner puffy cloud shape
- *    3. Folder Icon inside bottom-left 8-lobed scalloped cloud shape
- *    4. Crossed Tools Icon (Wrench & Hammer) inside middle-right 8-lobed scalloped cloud shape
- * - Exact static positioning matching the reference image.
+ * True interactive OpenGL ES 3D cabinet & 3D stopwatch clock with instant Frame-0 pre-warmed
+ * snapshot presentation and zero-recomposition imperative yaw updates.
  */
 @Composable
 fun UtilityDrawerHeroBadge(
     modifier: Modifier = Modifier.size(width = 250.dp, height = 180.dp)
 ) {
-    val colorScheme = MaterialTheme.colorScheme
-    val isDark = colorScheme.surface.luminance() < 0.5f
+    val palette = rememberDrawer3dPalette()
+    val cachedSnapshot by Drawer3dEngine.snapshotFlow.collectAsStateWithLifecycle()
+    val matchingSnapshot = remember(cachedSnapshot, palette) {
+        cachedSnapshot?.takeIf { it.palette == palette }
+    }
 
-    val colorDresser = if (isDark) colorScheme.primaryContainer else colorScheme.primary
-    val colorDivider = if (isDark) colorScheme.onPrimaryContainer.copy(alpha = 0.35f) else colorScheme.onPrimary.copy(alpha = 0.4f)
-    val colorKnob = if (isDark) colorScheme.primary else colorScheme.primaryContainer
-    val colorBadgeCloud = if (isDark) colorScheme.primary else colorScheme.primaryContainer
-    val colorBadgeIcon = if (isDark) colorScheme.onPrimary else colorScheme.onPrimaryContainer
+    val coroutineScope = rememberCoroutineScope()
+    val hapticFeedback = LocalHapticFeedback.current
+    val yawAnim = remember { Animatable(0f) }
+    val maxRestYaw = 42f
+    val maxOvershootYaw = 52f
 
-    // Animated smooth rotation values:
-    // Surrounding shape badges rotate a few turns in one direction, then smoothly reverse and rotate a few turns in the other direction.
-    // - Turn counts are randomly chosen and strictly never exceed 3 rotations in the same direction.
-    // - Transition between direction changes uses Ken Perlin's quintic smootherstep (zero velocity & zero acceleration at reversal points).
-    // - Spinning animation speed is noticeably slower (~36-40 deg/sec).
-    var badge1Angle by remember { mutableFloatStateOf(0f) }
-    var badge2Angle by remember { mutableFloatStateOf(0f) }
-    var badge3Angle by remember { mutableFloatStateOf(0f) }
-    var clockMinuteSpin by remember { mutableFloatStateOf(0f) }
-    var clockHourSpin by remember { mutableFloatStateOf(0f) }
+    var isLiveSurfaceReady by remember { mutableStateOf(false) }
+    val textureViewRef = remember { mutableStateOf<Drawer3dTextureView?>(null) }
 
+    // Push animated yaw values directly to the GL TextureView without triggering Compose recompositions
     LaunchedEffect(Unit) {
-        val spinner1 = IndependentBadgeSpinner(
-            initialDirection = 1f,
-            minSpeed = 16f,
-            maxSpeed = 22f,
-            seed = 101L,
-            initialPhaseOffsetSec = 0.8f
-        )
-        val spinner2 = IndependentBadgeSpinner(
-            initialDirection = -1f,
-            minSpeed = 10f,
-            maxSpeed = 15f,
-            seed = 202L,
-            initialPhaseOffsetSec = 3.2f
-        )
-        val spinner3 = IndependentBadgeSpinner(
-            initialDirection = 1f,
-            minSpeed = 20f,
-            maxSpeed = 28f,
-            seed = 303L,
-            initialPhaseOffsetSec = 1.9f
-        )
-
-        val startTime = withFrameNanos { it }
-        var lastFrameNanos = startTime
-        while (isActive) {
-            withFrameNanos { frameTimeNanos ->
-                val deltaSec = ((frameTimeNanos - lastFrameNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
-                lastFrameNanos = frameTimeNanos
-                val elapsedSec = (frameTimeNanos - startTime) / 1_000_000_000f
-
-                spinner1.update(deltaSec)
-                spinner2.update(deltaSec)
-                spinner3.update(deltaSec)
-
-                badge1Angle = spinner1.currentAngle
-                badge2Angle = spinner2.currentAngle
-                badge3Angle = spinner3.currentAngle
-
-                // Smooth clock hands rotation (tuned slightly slower to match the relaxed tempo)
-                fun computeClockRotation(targetSpeedDegPerSec: Float, rampUpSec: Float = 0.85f): Float {
-                    return if (elapsedSec < rampUpSec) {
-                        0.5f * (targetSpeedDegPerSec / rampUpSec) * elapsedSec * elapsedSec
-                    } else {
-                        val rampDistance = 0.5f * targetSpeedDegPerSec * rampUpSec
-                        rampDistance + targetSpeedDegPerSec * (elapsedSec - rampUpSec)
-                    }
-                }
-                clockMinuteSpin = computeClockRotation(targetSpeedDegPerSec = 26f, rampUpSec = 1.0f)
-                clockHourSpin = computeClockRotation(targetSpeedDegPerSec = 4.5f, rampUpSec = 1.2f)
-            }
+        snapshotFlow { yawAnim.value }.collect { yaw ->
+            textureViewRef.value?.updateYaw(yaw)
         }
     }
 
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
+    LaunchedEffect(palette) {
+        textureViewRef.value?.updatePalette(palette)
+        Drawer3dEngine.prewarm(palette)
+    }
 
-        // Dimensions of Dresser Cabinet (centered horizontally, sturdy and nicely proportioned chest of drawers)
-        val dresserW = w * 0.46f
-        val dresserH = h * 0.62f
-        val dresserLeft = (w - dresserW) / 2f
-        val dresserTop = h * 0.23f
-        val dresserRight = dresserLeft + dresserW
-        val dresserBottom = dresserTop + dresserH
-
-        // 1. Dresser Body with bottom cutout arch (legs)
-        val cornerRadius = 14.dp.toPx()
-        val archCutoutW = dresserW * 0.52f
-        val archCutoutH = dresserH * 0.13f
-        val archLeft = dresserLeft + (dresserW - archCutoutW) / 2f
-        val archRight = archLeft + archCutoutW
-
-        val dresserPath = Path().apply {
-            moveTo(dresserLeft + cornerRadius, dresserTop)
-            lineTo(dresserRight - cornerRadius, dresserTop)
-            quadraticTo(dresserRight, dresserTop, dresserRight, dresserTop + cornerRadius)
-            lineTo(dresserRight, dresserBottom - 4.dp.toPx())
-            quadraticTo(dresserRight, dresserBottom, dresserRight - 4.dp.toPx(), dresserBottom)
-            lineTo(archRight, dresserBottom)
-            quadraticTo(
-                archLeft + archCutoutW / 2f, dresserBottom - archCutoutH * 1.5f,
-                archLeft, dresserBottom
-            )
-            lineTo(dresserLeft + 4.dp.toPx(), dresserBottom)
-            quadraticTo(dresserLeft, dresserBottom, dresserLeft, dresserBottom - 4.dp.toPx())
-            lineTo(dresserLeft, dresserTop + cornerRadius)
-            quadraticTo(dresserLeft, dresserTop, dresserLeft + cornerRadius, dresserTop)
-            close()
+    val interactiveModifier = modifier
+        .testTag("utility_drawer_hero_badge")
+        .semantics {
+            contentDescription = "Interactive 3D drawer illustration. Drag left or right to rotate and view either side, or tap to recenter."
         }
-
-        drawPath(
-            path = dresserPath,
-            color = colorDresser
-        )
-
-        // 2. Horizontal Drawer Dividers (2 dividers creating 3 drawer segments)
-        val usableDresserH = dresserH - archCutoutH
-        val drawerHeight = usableDresserH / 3f
-        val dividerStroke = 2.6.dp.toPx()
-
-        for (i in 1..2) {
-            val dividerY = dresserTop + drawerHeight * i
-            drawLine(
-                color = colorDivider,
-                start = Offset(dresserLeft + 4.dp.toPx(), dividerY),
-                end = Offset(dresserRight - 4.dp.toPx(), dividerY),
-                strokeWidth = dividerStroke,
-                cap = StrokeCap.Round
-            )
-        }
-
-        // 3. Centered Drawer Knobs (exact circular dot knobs matching reference)
-        val knobRadius = 4.2.dp.toPx()
-        val knobCenterX = dresserLeft + dresserW / 2f
-
-        for (i in 0..2) {
-            val knobCenterY = dresserTop + drawerHeight * i + drawerHeight / 2f
-            drawCircle(
-                color = colorKnob,
-                radius = knobRadius,
-                center = Offset(knobCenterX, knobCenterY)
-            )
-        }
-
-        // 4. Icon 1: Compact Stopwatch Clock Sitting Directly On Top of Cabinet (Starting at 10:10, slowly spinning)
-        val clockRadius = dresserW * 0.130f
-        val clockCenter = Offset(
-            x = dresserLeft + dresserW * 0.50f,
-            y = dresserTop - clockRadius // Exactly sits on top of the cabinet surface without overlapping or gaps
-        )
-        drawExactStopwatchClock(
-            center = clockCenter,
-            radius = clockRadius,
-            needleRotationDegrees = clockHourSpin,
-            minuteHandRotationDegrees = clockMinuteSpin,
-            isRedStopped = false,
-            colorScheme = null
-        )
-
-        // 5. Surrounding Shape Icons: Outer cloud shapes spin slowly while inner icons remain stationary & fixed
-
-        // Icon 2 / Shape 1: Top-Left Puffy Cloud with Key (Overlapping Drawer 1)
-        val badge1Radius = w * 0.096f
-        val badge1Center = Offset(
-            x = dresserLeft - badge1Radius * 0.28f,
-            y = dresserTop + drawerHeight * 0.50f
-        )
-        // Outer 4-corner puffy cloud spins smoothly
-        withTransform({
-            translate(badge1Center.x, badge1Center.y)
-            rotate(badge1Angle, pivot = Offset.Zero)
-        }) {
-            val path1 = createKeyBadgePath(badge1Radius)
-            drawPath(path1, color = colorBadgeCloud)
-        }
-        // Inner Key Icon - stationary, minimal, and horizontally oriented inside shape
-        withTransform({
-            translate(badge1Center.x - badge1Radius * 0.02f, badge1Center.y)
-            val iconScale = badge1Radius * 0.076f
-            scale(iconScale, iconScale, Offset.Zero)
-        }) {
-            // Sleek minimal key silhouette (horizontal orientation)
-            val keyPath = Path().apply {
-                // Top edge of horizontal shaft
-                moveTo(-0.16f, -1.05f)
-                lineTo(7.5f, -1.05f)
-                // Rounded tip
-                quadraticTo(7.9f, -1.05f, 7.9f, -0.6f)
-                lineTo(7.9f, 2.0f)
-                quadraticTo(7.9f, 2.3f, 7.5f, 2.3f)
-                // Tooth 2 (tip tooth)
-                lineTo(6.4f, 2.3f)
-                lineTo(6.4f, 1.05f)
-                // Gap
-                lineTo(5.2f, 1.05f)
-                // Tooth 1
-                lineTo(5.2f, 2.9f)
-                quadraticTo(5.2f, 3.2f, 4.8f, 3.2f)
-                lineTo(4.0f, 3.2f)
-                quadraticTo(3.6f, 3.2f, 3.6f, 2.9f)
-                lineTo(3.6f, 1.05f)
-                // Bottom edge of shaft to head
-                lineTo(-0.16f, 1.05f)
-                // Circular head bow (center at -3.6f, 0f, radius 3.6f)
-                arcTo(
-                    rect = Rect(left = -7.2f, top = -3.6f, right = 0.0f, bottom = 3.6f),
-                    startAngleDegrees = 17f,
-                    sweepAngleDegrees = 326f,
-                    forceMoveTo = false
-                )
-                close()
-            }
-            drawPath(keyPath, color = colorBadgeIcon)
-
-            // Minimal inner key head hole cutout
-            drawCircle(
-                color = colorBadgeCloud,
-                radius = 1.55f,
-                center = Offset(-3.6f, 0f)
-            )
-        }
-
-        // Icon 3 / Shape 2: Bottom-Left Scalloped Cloud with Folder (Overlapping Drawer 3)
-        val badge2RadiusMax = w * 0.095f
-        val badge2RadiusMin = w * 0.078f
-        val badge2Center = Offset(
-            x = dresserLeft - badge2RadiusMax * 0.28f,
-            y = dresserTop + drawerHeight * 2.45f
-        )
-        // Outer 8-lobed scalloped cloud spins smoothly
-        withTransform({
-            translate(badge2Center.x, badge2Center.y)
-            rotate(badge2Angle, pivot = Offset.Zero)
-        }) {
-            val path2 = createScallopPath(badge2RadiusMax, badge2RadiusMin, 8, phase = 0f)
-            drawPath(path2, color = colorBadgeCloud)
-        }
-        // Inner Folder icon remains stationary and fixed in normal horizontal upright position
-        withTransform({
-            translate(badge2Center.x, badge2Center.y)
-            val iconScale = badge2RadiusMin * 0.072f
-            scale(iconScale, iconScale, Offset.Zero)
-        }) {
-            val folderPath = Path().apply {
-                moveTo(-7f, -4.5f)
-                lineTo(-3f, -4.5f)
-                lineTo(-1.5f, -2.5f)
-                lineTo(7f, -2.5f)
-                quadraticTo(8f, -2.5f, 8f, -1.5f)
-                lineTo(8f, 4.8f)
-                quadraticTo(8f, 5.8f, 7f, 5.8f)
-                lineTo(-7f, 5.8f)
-                quadraticTo(-8f, 5.8f, -8f, 4.8f)
-                lineTo(-8f, -3.5f)
-                quadraticTo(-8f, -4.5f, -7f, -4.5f)
-                close()
-            }
-            drawPath(folderPath, color = colorBadgeIcon)
-        }
-
-        // Icon 4 / Shape 3: Middle-Right Scalloped Cloud with Crossed Tools (Overlapping Drawer 2)
-        val badge3RadiusMax = w * 0.095f
-        val badge3RadiusMin = w * 0.078f
-        val badge3Center = Offset(
-            x = dresserRight + badge3RadiusMax * 0.28f,
-            y = dresserTop + drawerHeight * 1.50f
-        )
-        // Outer 8-lobed scalloped cloud spins smoothly
-        withTransform({
-            translate(badge3Center.x, badge3Center.y)
-            rotate(badge3Angle, pivot = Offset.Zero)
-        }) {
-            val path3 = createScallopPath(badge3RadiusMax, badge3RadiusMin, 8, phase = (PI / 8f).toFloat())
-            drawPath(path3, color = colorBadgeCloud)
-        }
-        // Inner Crossed Tools icon remains stationary and fixed in its normal position
-        withTransform({
-            translate(badge3Center.x, badge3Center.y)
-            val iconScale = badge3RadiusMin * 0.070f
-            scale(iconScale, iconScale, Offset.Zero)
-        }) {
-            // 1. Wrench (angled at 45 degrees, from bottom-left to top-right)
-            withTransform({
-                rotate(45f, pivot = Offset.Zero)
-            }) {
-                // Wrench shaft
-                drawLine(
-                    color = colorBadgeIcon,
-                    start = Offset(0f, -2.2f),
-                    end = Offset(0f, 8.5f),
-                    strokeWidth = 2.4f,
-                    cap = StrokeCap.Round
-                )
-                // Open-ended Wrench Head at top
-                val wrenchHeadPath = Path().apply {
-                    moveTo(-3.2f, -3.8f)
-                    lineTo(-3.2f, -7.0f)
-                    quadraticTo(-3.2f, -8.2f, -2.0f, -8.2f)
-                    lineTo(-1.3f, -8.2f)
-                    lineTo(-1.3f, -5.6f)
-                    quadraticTo(0f, -4.8f, 1.3f, -5.6f)
-                    lineTo(1.3f, -8.2f)
-                    lineTo(2.0f, -8.2f)
-                    quadraticTo(3.2f, -8.2f, 3.2f, -7.0f)
-                    lineTo(3.2f, -3.8f)
-                    close()
+        .pointerInput(Unit) {
+            detectTapGestures(
+                onTap = {
+                    hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    val target = if (abs(yawAnim.value) > 5f) 0f else 28f
+                    coroutineScope.launch {
+                        if (target == 0f) {
+                            // Strictly monotonic smooth ease straight to 0° — zero overshoot across 0°, zero badge jitter!
+                            yawAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = 360,
+                                    easing = FastOutSlowInEasing
+                                )
+                            )
+                        } else {
+                            yawAnim.animateTo(
+                                targetValue = target,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 240f
+                                )
+                            )
+                        }
+                    }
                 }
-                drawPath(wrenchHeadPath, color = colorBadgeIcon)
-            }
-
-            // 2. Hammer (angled at -45 degrees, from bottom-right to top-left)
-            withTransform({
-                rotate(-45f, pivot = Offset.Zero)
-            }) {
-                // Hammer handle
-                drawLine(
-                    color = colorBadgeIcon,
-                    start = Offset(0f, -2.2f),
-                    end = Offset(0f, 8.5f),
-                    strokeWidth = 2.4f,
-                    cap = StrokeCap.Round
-                )
-                // Hammer Head (Flat striking face on right, curved claw on left)
-                val hammerHeadPath = Path().apply {
-                    moveTo(4.6f, -4.5f)
-                    lineTo(4.6f, -7.5f)
-                    lineTo(1.2f, -7.5f)
-                    quadraticTo(-2.5f, -8.0f, -5.2f, -5.0f)
-                    quadraticTo(-2.8f, -5.8f, -1.2f, -4.5f)
-                    lineTo(4.6f, -4.5f)
-                    close()
+            )
+        }
+        .pointerInput(Unit) {
+            val velocityTracker = VelocityTracker()
+            detectHorizontalDragGestures(
+                onDragStart = {
+                    velocityTracker.resetTracking()
+                    coroutineScope.launch { yawAnim.stop() }
+                },
+                onDragEnd = {
+                    val velocityPxPerSec = velocityTracker.calculateVelocity().x
+                    val projected = yawAnim.value + velocityPxPerSec * 0.032f
+                    val clamped = projected.coerceIn(-maxRestYaw, maxRestYaw)
+                    val settled = if (abs(clamped) < 4.5f && abs(velocityPxPerSec) < 220f) 0f else clamped
+                    coroutineScope.launch {
+                        if (settled == 0f) {
+                            yawAnim.animateTo(
+                                targetValue = 0f,
+                                animationSpec = tween(
+                                    durationMillis = 280,
+                                    easing = FastOutSlowInEasing
+                                )
+                            )
+                        } else {
+                            yawAnim.animateTo(
+                                targetValue = settled,
+                                animationSpec = spring(
+                                    dampingRatio = Spring.DampingRatioNoBouncy,
+                                    stiffness = 260f
+                                )
+                            )
+                        }
+                    }
+                },
+                onDragCancel = {
+                    val clamped = yawAnim.value.coerceIn(-maxRestYaw, maxRestYaw)
+                    coroutineScope.launch {
+                        yawAnim.animateTo(
+                            targetValue = clamped,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 260f
+                            )
+                        )
+                    }
+                },
+                onHorizontalDrag = { change, dragAmount ->
+                    change.consume()
+                    velocityTracker.addPosition(change.uptimeMillis, change.position)
+                    val prevYaw = yawAnim.value
+                    val resistance = if (abs(prevYaw) > maxRestYaw && sign(dragAmount) == sign(prevYaw)) 0.28f else 1f
+                    val nextYaw = (prevYaw + dragAmount * 0.34f * resistance).coerceIn(-maxOvershootYaw, maxOvershootYaw)
+                    if ((prevYaw < 0f && nextYaw >= 0f) || (prevYaw > 0f && nextYaw <= 0f)) {
+                        hapticFeedback.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                    }
+                    // Push directly to GL engine for 0-frame drag latency while keeping Animatable synced
+                    textureViewRef.value?.updateYaw(nextYaw)
+                    coroutineScope.launch {
+                        yawAnim.snapTo(nextYaw)
+                    }
                 }
-                drawPath(hammerHeadPath, color = colorBadgeIcon)
+            )
+        }
+
+    Box(modifier = interactiveModifier) {
+        // Keep TextureView non-zero alpha (0.01f) while warming so HWUI never culls SurfaceTexture updates,
+        // then reveal seamlessly at alpha = 1f on the exact frame the first GPU frame is presented.
+        AndroidView(
+            modifier = Modifier
+                .fillMaxSize()
+                .graphicsLayer {
+                    alpha = if (isLiveSurfaceReady || matchingSnapshot == null) 1f else 0.01f
+                },
+            factory = { ctx ->
+                Drawer3dTextureView(ctx).apply {
+                    textureViewRef.value = this
+                    setOnFirstFramePresented {
+                        isLiveSurfaceReady = true
+                    }
+                    updateState(yawAnim.value, palette)
+                }
+            },
+            update = { view ->
+                textureViewRef.value = view
+                view.updatePalette(palette)
             }
+        )
+
+        // Instant Frame-0 pre-rendered OpenGL ES 0° snapshot eliminates any blank gap on sheet open
+        if (!isLiveSurfaceReady && matchingSnapshot != null) {
+            Image(
+                bitmap = matchingSnapshot.imageBitmap,
+                contentDescription = null,
+                contentScale = ContentScale.FillBounds,
+                modifier = Modifier.fillMaxSize()
+            )
         }
     }
 }
 
 /**
  * Standalone Composable for the exact Stopwatch / Timer Icon matching the reference image.
+ * Smoothly accelerates its hands into rotation when [animateHands] starts and gracefully
+ * decelerates/eases back when stopped, reading animated angles strictly in the draw phase
+ * with zero idle frame callbacks or Compose recomposition overhead.
  */
 @Composable
 fun ExactStopwatchClockIcon(
@@ -765,26 +722,83 @@ fun ExactStopwatchClockIcon(
     animateHands: Boolean = false,
     isRedStopped: Boolean = false
 ) {
-    val clockTransition = rememberInfiniteTransition(label = "exact_clock_needle_spin")
-    val hourRotDeg by clockTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 60000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "standalone_hourRotDeg"
-    )
+    val shouldAnimate = animateHands && !isRedStopped
+    val hourAngleState = remember { mutableFloatStateOf(0f) }
+    val minuteAngleState = remember { mutableFloatStateOf(0f) }
+    val spinRampState = remember { mutableFloatStateOf(0f) } // normalized [0f..1f] speed ramp
 
-    val minuteRotDeg by clockTransition.animateFloat(
-        initialValue = 0f,
-        targetValue = 360f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 15000, easing = LinearEasing),
-            repeatMode = RepeatMode.Restart
-        ),
-        label = "standalone_minuteRotDeg"
-    )
+    LaunchedEffect(shouldAnimate, isRedStopped) {
+        val hourTargetDps = 6f      // 360 deg / 60s
+        val minuteTargetDps = 24f   // 360 deg / 15s
+        val rampUpDurationSec = 0.70f
+        val rampDownDurationSec = 0.45f
+        var lastNanos = 0L
+
+        if (shouldAnimate) {
+            while (true) {
+                withFrameNanos { nowNanos ->
+                    val dt = if (lastNanos == 0L) 0f
+                    else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    lastNanos = nowNanos
+
+                    if (dt > 0f) {
+                        val nextRamp = (spinRampState.floatValue + dt / rampUpDurationSec).coerceAtMost(1f)
+                        spinRampState.floatValue = nextRamp
+                        // Smoothstep S-curve acceleration from standstill to cruise speed
+                        val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
+                        hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
+                        minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
+                    }
+                }
+            }
+        } else {
+            // Smoothly decelerate spinning hands to a gentle stop (zero sudden freeze/snap)
+            while (spinRampState.floatValue > 0f) {
+                withFrameNanos { nowNanos ->
+                    val dt = if (lastNanos == 0L) 0f
+                    else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                    lastNanos = nowNanos
+
+                    if (dt > 0f) {
+                        val nextRamp = (spinRampState.floatValue - dt / rampDownDurationSec).coerceAtLeast(0f)
+                        spinRampState.floatValue = nextRamp
+                        val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
+                        hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
+                        minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
+                    }
+                }
+            }
+
+            // When reset/idle (not paused red), smoothly ease hands back to default 10:10 (0°)
+            if (!isRedStopped && (hourAngleState.floatValue != 0f || minuteAngleState.floatValue != 0f)) {
+                val startH = hourAngleState.floatValue
+                val startM = minuteAngleState.floatValue
+                val deltaH = if (startH > 180f) 360f - startH else -startH
+                val deltaM = if (startM > 180f) 360f - startM else -startM
+                val returnDurationSec = 0.42f
+                var elapsed = 0f
+                lastNanos = 0L
+
+                while (elapsed < returnDurationSec) {
+                    withFrameNanos { nowNanos ->
+                        val dt = if (lastNanos == 0L) 0f
+                        else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
+                        lastNanos = nowNanos
+                        elapsed = (elapsed + dt).coerceAtMost(returnDurationSec)
+                        val t = (elapsed / returnDurationSec).coerceIn(0f, 1f)
+                        val eased = t * t * (3f - 2f * t)
+                        hourAngleState.floatValue = ((startH + deltaH * eased) % 360f + 360f) % 360f
+                        minuteAngleState.floatValue = ((startM + deltaM * eased) % 360f + 360f) % 360f
+                    }
+                }
+                hourAngleState.floatValue = 0f
+                minuteAngleState.floatValue = 0f
+            }
+        }
+    }
+
+    val colorScheme = MaterialTheme.colorScheme
+    val dynamicArtworkEnabled = com.example.ui.theme.LocalDynamicArtworkEnabled.current
 
     Canvas(modifier = modifier) {
         val minDim = minOf(size.width, size.height)
@@ -793,9 +807,32 @@ fun ExactStopwatchClockIcon(
         drawExactStopwatchClock(
             center = center,
             radius = radius,
-            needleRotationDegrees = if (animateHands && !isRedStopped) hourRotDeg else 0f,
-            minuteHandRotationDegrees = if (animateHands && !isRedStopped) minuteRotDeg else 0f,
-            isRedStopped = isRedStopped
+            needleRotationDegrees = hourAngleState.floatValue,
+            minuteHandRotationDegrees = minuteAngleState.floatValue,
+            isRedStopped = isRedStopped,
+            colorScheme = if (dynamicArtworkEnabled) colorScheme else null
         )
     }
 }
+
+/**
+ * Computes the active highlight color that matches the exact color hue of [ExactStopwatchClockIcon].
+ */
+@Composable
+fun rememberStopwatchClockHighlightColor(): Color {
+    val colorScheme = MaterialTheme.colorScheme
+    val dynamicArtworkEnabled = com.example.ui.theme.LocalDynamicArtworkEnabled.current
+    return remember(colorScheme.primary, colorScheme.secondary, dynamicArtworkEnabled) {
+        if (dynamicArtworkEnabled) {
+            val primHsl = colorToHsl(colorScheme.primary)
+            val secHsl = colorToHsl(colorScheme.secondary)
+            val sHue = if (secHsl[1] > 0.08f) secHsl[0] else primHsl[0]
+            val dynHue = lerpHueDegrees(primHsl[0], sHue, 0.18f)
+            val dynSat = primHsl[1].coerceIn(0.45f, 0.85f)
+            tint3dStopwatchColor(Color(0xFF3262F0), dynHue, dynSat, lightnessDelta = -0.03f)
+        } else {
+            Color(0xFF1A73E8)
+        }
+    }
+}
+

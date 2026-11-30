@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Pets
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
@@ -29,31 +30,259 @@ import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ColorFilter
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.asAndroidPath
 import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.DrawStyle
+import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.drawscope.clipPath
 import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.res.imageResource
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import com.example.R
+import com.example.ui.theme.LocalArtwork3dHueShiftEnabled
+import com.example.ui.theme.LocalDynamicArtworkEnabled
+import com.example.ui.theme.colorToHsl
+import com.example.ui.theme.harmonizeArtworkColorWithDynamicScheme
+import com.example.ui.theme.hslToColor
 import kotlin.math.PI
+import kotlin.math.abs
 import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.sin
 import kotlin.math.sqrt
 import kotlin.math.tan
+
+/**
+ * Delegating DrawScope that harmonizes every drawn artwork color into a matching hue
+ * of the active Material 3 dynamic color scheme when Dynamic Color Artwork is enabled,
+ * and applies clock-style 3D luminance gradients & rich chroma when 3D Hue-Shifted Artwork Depth is enabled.
+ */
+private class DynamicArtworkDrawScope(
+    private val delegate: DrawScope,
+    private val scheme: ColorScheme,
+    private val dynamicEnabled: Boolean,
+    private val is3dHueShift: Boolean
+) : DrawScope by delegate {
+
+    /**
+     * Returns the raw underlying DrawScope so character and vehicle colors render in their
+     * exact, crisp true palette without dynamic theme hue shifting or 3D gradient wash.
+     */
+    fun withoutDynamicColor(): DrawScope = delegate
+
+    /**
+     * Harmonizes a Capy car badge backdrop gently with the active dynamic color scheme while
+     * guaranteeing high contrast against a foreground car hue (e.g. blue drift car).
+     */
+    fun contrastSafeBackdrop(baseColor: Color, avoidHueDegrees: Float): Color {
+        if (!dynamicEnabled) return baseColor
+        val harmonized = harmonizeArtworkColorWithDynamicScheme(
+            original = baseColor,
+            scheme = scheme,
+            clockStyle3dHueShift = false
+        )
+        val hsl = colorToHsl(harmonized)
+        val hue = hsl[0]
+        val distFromAvoid = abs(((hue - avoidHueDegrees + 540f) % 360f) - 180f)
+        return if (distFromAvoid < 55f) {
+            hslToColor(
+                h = hue,
+                s = hsl[1].coerceAtMost(0.24f),
+                l = hsl[2].coerceAtLeast(0.85f),
+                alpha = baseColor.alpha
+            )
+        } else {
+            hslToColor(
+                h = hue,
+                s = hsl[1].coerceAtMost(0.40f),
+                l = hsl[2].coerceAtLeast(0.74f),
+                alpha = baseColor.alpha
+            )
+        }
+    }
+
+    private fun tint(color: Color, lightnessDelta: Float = 0f): Color {
+        if (!dynamicEnabled) {
+            if (lightnessDelta == 0f || color.alpha == 0f) return color
+            return if (lightnessDelta > 0f) {
+                lerp(color, Color.White.copy(alpha = color.alpha), (lightnessDelta * 1.4f).coerceIn(0f, 0.35f))
+            } else {
+                lerp(color, Color.Black.copy(alpha = color.alpha), (-lightnessDelta * 1.4f).coerceIn(0f, 0.35f))
+            }
+        }
+        return harmonizeArtworkColorWithDynamicScheme(
+            original = color,
+            scheme = scheme,
+            clockStyle3dHueShift = is3dHueShift,
+            lightnessDelta = lightnessDelta
+        )
+    }
+
+    override fun drawPath(
+        path: Path,
+        color: Color,
+        alpha: Float,
+        style: DrawStyle,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        if (is3dHueShift && style == Fill && color.alpha > 0.05f) {
+            val bounds = path.getBounds()
+            if (bounds.width > 2f && bounds.height > 2f) {
+                val topColor = tint(color, lightnessDelta = 0.045f)
+                val midColor = tint(color, lightnessDelta = 0f)
+                val botColor = tint(color, lightnessDelta = -0.05f)
+                delegate.drawPath(
+                    path = path,
+                    brush = Brush.linearGradient(
+                        colors = listOf(topColor, midColor, botColor),
+                        start = Offset(bounds.left, bounds.top),
+                        end = Offset(bounds.right, bounds.bottom)
+                    ),
+                    alpha = alpha,
+                    style = style,
+                    colorFilter = colorFilter,
+                    blendMode = blendMode
+                )
+                return
+            }
+        }
+        delegate.drawPath(path, tint(color), alpha, style, colorFilter, blendMode)
+    }
+
+    override fun drawCircle(
+        color: Color,
+        radius: Float,
+        center: Offset,
+        alpha: Float,
+        style: DrawStyle,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        if (is3dHueShift && style == Fill && radius > 2f && color.alpha > 0.05f) {
+            val topColor = tint(color, lightnessDelta = 0.055f)
+            val midColor = tint(color, lightnessDelta = 0f)
+            val botColor = tint(color, lightnessDelta = -0.055f)
+            delegate.drawCircle(
+                brush = Brush.radialGradient(
+                    colors = listOf(topColor, midColor, botColor),
+                    center = Offset(center.x - radius * 0.28f, center.y - radius * 0.28f),
+                    radius = (radius * 1.35f).coerceAtLeast(1f)
+                ),
+                radius = radius,
+                center = center,
+                alpha = alpha,
+                style = style,
+                colorFilter = colorFilter,
+                blendMode = blendMode
+            )
+            return
+        }
+        delegate.drawCircle(tint(color), radius, center, alpha, style, colorFilter, blendMode)
+    }
+
+    override fun drawRoundRect(
+        color: Color,
+        topLeft: Offset,
+        size: Size,
+        cornerRadius: CornerRadius,
+        style: DrawStyle,
+        alpha: Float,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        if (is3dHueShift && style == Fill && size.width > 2f && size.height > 2f && color.alpha > 0.05f) {
+            val topColor = tint(color, lightnessDelta = 0.045f)
+            val midColor = tint(color, lightnessDelta = 0f)
+            val botColor = tint(color, lightnessDelta = -0.05f)
+            delegate.drawRoundRect(
+                brush = Brush.verticalGradient(
+                    colors = listOf(topColor, midColor, botColor),
+                    startY = topLeft.y,
+                    endY = topLeft.y + size.height
+                ),
+                topLeft = topLeft,
+                size = size,
+                cornerRadius = cornerRadius,
+                style = style,
+                alpha = alpha,
+                colorFilter = colorFilter,
+                blendMode = blendMode
+            )
+            return
+        }
+        delegate.drawRoundRect(tint(color), topLeft, size, cornerRadius, style, alpha, colorFilter, blendMode)
+    }
+
+    override fun drawRect(
+        color: Color,
+        topLeft: Offset,
+        size: Size,
+        alpha: Float,
+        style: DrawStyle,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        delegate.drawRect(tint(color), topLeft, size, alpha, style, colorFilter, blendMode)
+    }
+
+    override fun drawOval(
+        color: Color,
+        topLeft: Offset,
+        size: Size,
+        alpha: Float,
+        style: DrawStyle,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        delegate.drawOval(tint(color), topLeft, size, alpha, style, colorFilter, blendMode)
+    }
+
+    override fun drawLine(
+        color: Color,
+        start: Offset,
+        end: Offset,
+        strokeWidth: Float,
+        cap: StrokeCap,
+        pathEffect: PathEffect?,
+        alpha: Float,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        delegate.drawLine(tint(color), start, end, strokeWidth, cap, pathEffect, alpha, colorFilter, blendMode)
+    }
+
+    override fun drawArc(
+        color: Color,
+        startAngle: Float,
+        sweepAngle: Float,
+        useCenter: Boolean,
+        topLeft: Offset,
+        size: Size,
+        alpha: Float,
+        style: DrawStyle,
+        colorFilter: ColorFilter?,
+        blendMode: BlendMode
+    ) {
+        delegate.drawArc(tint(color), startAngle, sweepAngle, useCenter, topLeft, size, alpha, style, colorFilter, blendMode)
+    }
+}
 
 /**
  * Custom Material 3 Expressive Scalloped Animated Badge matching Google Pixel styling.
@@ -78,7 +307,7 @@ import kotlin.math.tan
 fun PixelAnimatedCarBadge(
     modifier: Modifier = Modifier,
     size: Dp = 168.dp,
-    style: CarBadgeStyle = CarBadgeStyle.CINEMATIC,
+    style: CarBadgeStyle = CarBadgeStyle.MATERIAL,
     capyVariant: CapyVariant = CapyVariant.BABY,
     badgeColor: Color = Color(0xFFB8D19F),
     satelliteColor: Color = Color(0xFFB4C8A2),
@@ -86,6 +315,18 @@ fun PixelAnimatedCarBadge(
     iconColor: Color = Color(0xFF283B1D),
     onCarLongClick: ((CapyCarType) -> Unit)? = null
 ) {
+    val dynamicArtworkEnabled = LocalDynamicArtworkEnabled.current
+    val is3dHueShift = LocalArtwork3dHueShiftEnabled.current
+    val colorScheme = MaterialTheme.colorScheme
+    val effectiveIconColor = if (dynamicArtworkEnabled) {
+        harmonizeArtworkColorWithDynamicScheme(
+            original = iconColor,
+            scheme = colorScheme,
+            clockStyle3dHueShift = is3dHueShift
+        )
+    } else {
+        iconColor
+    }
     val infiniteTransition = rememberInfiniteTransition(label = "scallopBadgeAnimation")
 
     // All car badges render via custom vector Canvas drawing; avoid decoding unused density-scaled PNG bitmaps into RAM
@@ -161,17 +402,23 @@ fun PixelAnimatedCarBadge(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val mainRotation = mainRotationAnim.value
-            val satelliteRotation = -mainRotation * 1.5f
-            val trBlShapeRotation = trBlShapeRotationAnim.value
-            val brTlShapeRotation = brTlShapeRotationAnim.value
+            val activeScope: DrawScope = if (dynamicArtworkEnabled || is3dHueShift) {
+                DynamicArtworkDrawScope(this, colorScheme, dynamicEnabled = dynamicArtworkEnabled, is3dHueShift = is3dHueShift)
+            } else {
+                this
+            }
+            with(activeScope) {
+                val mainRotation = mainRotationAnim.value
+                val satelliteRotation = -mainRotation * 1.5f
+                val trBlShapeRotation = trBlShapeRotationAnim.value
+                val brTlShapeRotation = brTlShapeRotationAnim.value
 
-            val center = Offset(this.size.width / 2f, this.size.height / 2f)
-            val h = this.size.height
-            val w = this.size.width
+                val center = Offset(this.size.width / 2f, this.size.height / 2f)
+                val h = this.size.height
+                val w = this.size.width
 
-            val mainRadiusMax = h * 0.31f
-            val mainRadiusMin = h * 0.24f
+                val mainRadiusMax = h * 0.31f
+                val mainRadiusMin = h * 0.24f
 
             // =========================================================================
             // 6 COMPANION ICONS WITH IDENTICAL SHAPES ACROSS MATERIAL & CINEMATIC MODES
@@ -282,6 +529,7 @@ fun PixelAnimatedCarBadge(
             rotate(degrees = mainRotation, pivot = center) {
                 drawPath(path = mainPath, color = badgeColor)
             }
+            }
         }
 
         // Center Car Icon OR Cute Capybara (Baby vs Adult vs Cheeky)
@@ -289,19 +537,20 @@ fun PixelAnimatedCarBadge(
             Canvas(
                 modifier = Modifier.size(size * 0.38f)
             ) {
+                // Keep exact, crisp Capybara fur, yuzu, blush & outline colors on top of the dynamically themed scallop
                 when (capyVariant) {
                     CapyVariant.BABY -> {
                         drawBabyCapybaraFace(
                             center = Offset(size.toPx() * 0.19f, size.toPx() * 0.19f),
                             size = size.toPx() * 0.38f,
-                            tintColor = iconColor
+                            tintColor = effectiveIconColor
                         )
                     }
                     CapyVariant.ADULT -> {
                         drawAdultCapybaraFace(
                             center = Offset(size.toPx() * 0.19f, size.toPx() * 0.19f),
                             size = size.toPx() * 0.38f,
-                            tintColor = iconColor
+                            tintColor = effectiveIconColor
                         )
                     }
                 }
@@ -310,7 +559,7 @@ fun PixelAnimatedCarBadge(
             Icon(
                 imageVector = Icons.Default.DirectionsCar,
                 contentDescription = "Car",
-                tint = iconColor,
+                tint = effectiveIconColor,
                 modifier = Modifier.size(size * 0.28f)
             )
         }
@@ -2255,8 +2504,16 @@ private fun DrawScope.drawSkylineR34Cinematic(
     radius: Float,
     cloverPath: Path
 ) {
-    // Container background: warm ivory
-    drawPath(cloverPath, color = Color(0xFFFAF2DC))
+    val isDynamic = this is DynamicArtworkDrawScope
+    val containerBg = if (isDynamic) Color(0xFFB4C8A2) else Color(0xFFFAF2DC)
+    val roadColor = if (isDynamic) Color(0xFFA2B88F) else Color(0xFFE8DFC8)
+    val bodyColor = if (isDynamic) Color(0xFF3B4F27) else Color(0xFF7A5C1E)
+    val windowColor = if (isDynamic) Color(0xFFFAF3DE) else Color(0xFF76846B)
+    val rimColor = if (isDynamic) Color(0xFFD5DEC8) else Color(0xFFE8DFC8)
+    val darkAccent = if (isDynamic) Color(0xFF222F17) else Color(0xFF242C1E)
+
+    // Container background
+    drawPath(cloverPath, color = containerBg)
 
     // Car sized a bit smaller inside the shape
     val cx = center.x
@@ -2272,7 +2529,7 @@ private fun DrawScope.drawSkylineR34Cinematic(
     // Road firmly touching bottom of tires
     val roadY = wheelY + wheelRadius
     drawRoundRect(
-        color = Color(0xFFE8DFC8),
+        color = roadColor,
         topLeft = Offset(center.x - radius * 0.75f, roadY),
         size = Size(radius * 1.50f, radius * 0.14f),
         cornerRadius = CornerRadius(4f, 4f)
@@ -2294,7 +2551,7 @@ private fun DrawScope.drawSkylineR34Cinematic(
         cap = StrokeCap.Round
     )
     drawLine(
-        color = Color(0xFF242C1E).copy(alpha = 0.40f),
+        color = darkAccent.copy(alpha = 0.40f),
         start = Offset(cx + w * 0.12f, cy + h * 0.42f),
         end = Offset(cx + w * 0.50f, cy + h * 0.42f),
         strokeWidth = 2.5f,
@@ -2309,9 +2566,9 @@ private fun DrawScope.drawSkylineR34Cinematic(
         lineTo(cx + w * 0.45f, cy - h * 0.08f)
         close()
     }
-    drawPath(r34Wing, color = Color(0xFF242C1E))
+    drawPath(r34Wing, color = darkAccent)
 
-    // Skyline GT-R R34 Muscular Body in warm ochre / olive brown
+    // Skyline GT-R R34 Muscular Body
     val r34Body = Path().apply {
         moveTo(cx - w * 0.54f, cy + h * 0.28f)
         lineTo(cx - w * 0.54f, cy + h * 0.08f)
@@ -2326,9 +2583,9 @@ private fun DrawScope.drawSkylineR34Cinematic(
         cubicTo(cx - w * 0.14f, cy + h * 0.06f, cx - w * 0.32f, cy + h * 0.06f, cx - w * 0.34f, cy + h * 0.28f)
         close()
     }
-    drawPath(r34Body, color = Color(0xFF7A5C1E))
+    drawPath(r34Body, color = bodyColor)
 
-    // Windows in medium olive grey
+    // Windows
     val windows = Path().apply {
         moveTo(cx - w * 0.14f, cy - h * 0.18f)
         lineTo(cx - w * 0.06f, cy - h * 0.44f)
@@ -2337,10 +2594,10 @@ private fun DrawScope.drawSkylineR34Cinematic(
         lineTo(cx - w * 0.14f, cy - h * 0.08f)
         close()
     }
-    drawPath(windows, color = Color(0xFF76846B))
-    drawLine(color = Color(0xFF242C1E), start = Offset(cx + w * 0.06f, cy - h * 0.43f), end = Offset(cx + w * 0.06f, cy - h * 0.08f), strokeWidth = 2f)
+    drawPath(windows, color = windowColor)
+    drawLine(color = darkAccent, start = Offset(cx + w * 0.06f, cy - h * 0.43f), end = Offset(cx + w * 0.06f, cy - h * 0.08f), strokeWidth = 2f)
 
-    // Aggressive Front Grille & Intercooler in dark charcoal olive
+    // Aggressive Front Grille & Intercooler
     val frontGrille = Path().apply {
         moveTo(cx - w * 0.53f, cy - h * 0.02f)
         lineTo(cx - w * 0.38f, cy - h * 0.02f)
@@ -2348,7 +2605,7 @@ private fun DrawScope.drawSkylineR34Cinematic(
         lineTo(cx - w * 0.53f, cy + h * 0.24f)
         close()
     }
-    drawPath(frontGrille, color = Color(0xFF242C1E))
+    drawPath(frontGrille, color = darkAccent)
 
     // Sharp Headlight in warm cream
     val headlight = Path().apply {
@@ -2361,12 +2618,12 @@ private fun DrawScope.drawSkylineR34Cinematic(
     drawPath(headlight, color = Color(0xFFFAF2DC))
 
     // Wheels firmly touching road
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius * 0.94f, center = Offset(rearWheelX, wheelY))
-    drawCircle(color = Color(0xFFE8DFC8), radius = wheelRadius * 0.54f, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFFE8DFC8), radius = wheelRadius * 0.50f, center = Offset(rearWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius * 0.20f, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius * 0.18f, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius * 0.94f, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = rimColor, radius = wheelRadius * 0.54f, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = rimColor, radius = wheelRadius * 0.50f, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius * 0.20f, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius * 0.18f, center = Offset(rearWheelX, wheelY))
 }
 
 /**
@@ -2378,8 +2635,16 @@ private fun DrawScope.drawEvoXMaterial(
     radius: Float,
     cloverPath: Path
 ) {
-    // Container background: warm ivory / soft light cream matching bottom-right clover in reference image
-    drawPath(cloverPath, color = Color(0xFFFAF2DC))
+    val isDynamic = this is DynamicArtworkDrawScope
+    val containerBg = if (isDynamic) Color(0xFFB4C8A2) else Color(0xFFFAF2DC)
+    val roadColor = if (isDynamic) Color(0xFFA2B88F) else Color(0xFFE8DFC8)
+    val bodyColor = if (isDynamic) Color(0xFF3B4F27) else Color(0xFF7A5C1E)
+    val windowColor = if (isDynamic) Color(0xFFFAF3DE) else Color(0xFF76846B)
+    val rimColor = if (isDynamic) Color(0xFFD5DEC8) else Color(0xFFE8DFC8)
+    val darkAccent = if (isDynamic) Color(0xFF222F17) else Color(0xFF242C1E)
+
+    // Container background
+    drawPath(cloverPath, color = containerBg)
 
     // Sized a bit smaller inside its shape
     val cx = center.x
@@ -2395,13 +2660,13 @@ private fun DrawScope.drawEvoXMaterial(
     // Road firmly touching bottom of tires
     val roadY = wheelY + wheelRadius
     drawRoundRect(
-        color = Color(0xFFE8DFC8),
+        color = roadColor,
         topLeft = Offset(center.x - radius * 0.75f, roadY),
         size = Size(radius * 1.50f, radius * 0.14f),
         cornerRadius = CornerRadius(4f, 4f)
     )
 
-    // Evo X Sleek Low Rear Wing in dark charcoal olive
+    // Evo X Sleek Low Rear Wing
     val evoXWing = Path().apply {
         moveTo(cx + w * 0.34f, cy - h * 0.08f)
         lineTo(cx + w * 0.38f, cy - h * 0.28f)
@@ -2409,9 +2674,9 @@ private fun DrawScope.drawEvoXMaterial(
         lineTo(cx + w * 0.46f, cy - h * 0.06f)
         close()
     }
-    drawPath(evoXWing, color = Color(0xFF242C1E))
+    drawPath(evoXWing, color = darkAccent)
 
-    // Evo X Body in warm ochre / olive-brown (matching shirt/shoulders in bottom-right reference)
+    // Evo X Body
     val carBody = Path().apply {
         moveTo(cx - w * 0.52f, cy + h * 0.28f)
         lineTo(cx - w * 0.52f, cy + h * 0.08f)
@@ -2426,9 +2691,9 @@ private fun DrawScope.drawEvoXMaterial(
         cubicTo(cx - w * 0.14f, cy + h * 0.06f, cx - w * 0.32f, cy + h * 0.06f, cx - w * 0.34f, cy + h * 0.28f)
         close()
     }
-    drawPath(carBody, color = Color(0xFF7A5C1E))
+    drawPath(carBody, color = bodyColor)
 
-    // Windows in medium olive grey (matching face/neck in bottom-right reference)
+    // Windows
     val windows = Path().apply {
         moveTo(cx - w * 0.14f, cy - h * 0.20f)
         lineTo(cx - w * 0.06f, cy - h * 0.46f)
@@ -2437,10 +2702,10 @@ private fun DrawScope.drawEvoXMaterial(
         lineTo(cx - w * 0.14f, cy - h * 0.08f)
         close()
     }
-    drawPath(windows, color = Color(0xFF76846B))
-    drawLine(color = Color(0xFF242C1E), start = Offset(cx - w * 0.04f, cy - h * 0.44f), end = Offset(cx + w * 0.10f, cy - h * 0.42f), strokeWidth = 2f)
+    drawPath(windows, color = windowColor)
+    drawLine(color = darkAccent, start = Offset(cx - w * 0.04f, cy - h * 0.44f), end = Offset(cx + w * 0.10f, cy - h * 0.42f), strokeWidth = 2f)
 
-    // Jet fighter grille in dark charcoal olive
+    // Jet fighter grille
     val jetFighterGrille = Path().apply {
         moveTo(cx - w * 0.51f, cy - h * 0.04f)
         lineTo(cx - w * 0.36f, cy - h * 0.04f)
@@ -2448,7 +2713,7 @@ private fun DrawScope.drawEvoXMaterial(
         lineTo(cx - w * 0.51f, cy + h * 0.24f)
         close()
     }
-    drawPath(jetFighterGrille, color = Color(0xFF242C1E))
+    drawPath(jetFighterGrille, color = darkAccent)
 
     // Headlight in warm cream/ivory
     val headlightPath = Path().apply {
@@ -2461,12 +2726,12 @@ private fun DrawScope.drawEvoXMaterial(
     drawPath(headlightPath, color = Color(0xFFFAF2DC))
 
     // Muted 2-tone wheels with tires firmly touching road
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius, center = Offset(rearWheelX, wheelY))
-    drawCircle(color = Color(0xFFE8DFC8), radius = wheelRadius * 0.54f, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFFE8DFC8), radius = wheelRadius * 0.54f, center = Offset(rearWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius * 0.20f, center = Offset(frontWheelX, wheelY))
-    drawCircle(color = Color(0xFF242C1E), radius = wheelRadius * 0.20f, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = rimColor, radius = wheelRadius * 0.54f, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = rimColor, radius = wheelRadius * 0.54f, center = Offset(rearWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius * 0.20f, center = Offset(frontWheelX, wheelY))
+    drawCircle(color = darkAccent, radius = wheelRadius * 0.20f, center = Offset(rearWheelX, wheelY))
 }
 
 /**
@@ -2540,7 +2805,7 @@ private fun DrawScope.drawCapyHappyCar(
     val rearWheelX = cx + w * 0.26f
     val wheelRadius = h * 0.22f
 
-    // Ground line
+    // Ground line (harmonizes with dynamic badge backdrop)
     val roadY = wheelY + wheelRadius
     drawRoundRect(
         color = Color(0xFFA2B88F),
@@ -2549,6 +2814,8 @@ private fun DrawScope.drawCapyHappyCar(
         cornerRadius = CornerRadius(4f, 4f)
     )
 
+    val trueColorScope = (this as? DynamicArtworkDrawScope)?.withoutDynamicColor() ?: this
+    with(trueColorScope) {
     // Cheerful breeze / sparkle streaks
     drawLine(
         color = Color(0xFFFAF4EB).copy(alpha = 0.85f),
@@ -2747,6 +3014,7 @@ private fun DrawScope.drawCapyHappyCar(
         drawCircle(color = Color(0xFFB0BEC5), radius = wheelRadius * 0.58f, center = Offset(wx, wheelY))
         drawCircle(color = Color(0xFF37474F), radius = wheelRadius * 0.25f, center = Offset(wx, wheelY))
     }
+    }
 }
 
 /**
@@ -2770,7 +3038,7 @@ private fun DrawScope.drawCapyCoolGlassesCar(
     val rearWheelX = cx + w * 0.28f
     val wheelRadius = h * 0.24f
 
-    // Road strip
+    // Road strip (harmonizes with dynamic badge backdrop)
     val roadY = wheelY + wheelRadius
     drawRoundRect(
         color = Color(0xFFA5B29B),
@@ -2779,6 +3047,8 @@ private fun DrawScope.drawCapyCoolGlassesCar(
         cornerRadius = CornerRadius(4f, 4f)
     )
 
+    val trueColorScope = (this as? DynamicArtworkDrawScope)?.withoutDynamicColor() ?: this
+    with(trueColorScope) {
     // Cool speed accent lines
     drawLine(
         color = Color(0xFFFAF4EB).copy(alpha = 0.8f),
@@ -2974,6 +3244,7 @@ private fun DrawScope.drawCapyCoolGlassesCar(
         drawCircle(color = Color(0xFFCFD8DC), radius = wheelRadius * 0.58f, center = Offset(wx, wheelY))
         drawCircle(color = Color(0xFF37474F), radius = wheelRadius * 0.24f, center = Offset(wx, wheelY))
     }
+    }
 }
 
 /**
@@ -2998,7 +3269,7 @@ private fun DrawScope.drawCapyTintedWindowSUV(
     val rearWheelX = cx + w * 0.26f
     val wheelRadius = h * 0.22f
 
-    // Road strip
+    // Road strip (harmonizes with dynamic badge backdrop)
     val roadY = wheelY + wheelRadius
     drawRoundRect(
         color = Color(0xFFAEBFA0),
@@ -3007,6 +3278,8 @@ private fun DrawScope.drawCapyTintedWindowSUV(
         cornerRadius = CornerRadius(4f, 4f)
     )
 
+    val trueColorScope = (this as? DynamicArtworkDrawScope)?.withoutDynamicColor() ?: this
+    with(trueColorScope) {
     // Upright Luxury SUV Body - Metallic Forest Green
     val suvBody = Path().apply {
         moveTo(cx - w * 0.46f, cy + h * 0.24f)
@@ -3190,6 +3463,7 @@ private fun DrawScope.drawCapyTintedWindowSUV(
         drawCircle(color = Color(0xFF90A4AE), radius = wheelRadius * 0.58f, center = Offset(wx, wheelY))
         drawCircle(color = Color(0xFF263238), radius = wheelRadius * 0.25f, center = Offset(wx, wheelY))
     }
+    }
 }
 
 /**
@@ -3226,8 +3500,12 @@ private fun DrawScope.drawCapyDriftingCar(
     radius: Float,
     cloverPath: Path
 ) {
-    // Sage background
-    drawPath(cloverPath, color = Color(0xFFB4C8A2))
+    val dynamicScope = this as? DynamicArtworkDrawScope
+    val trueColorScope = dynamicScope?.withoutDynamicColor() ?: this
+    val backdropColor = dynamicScope?.contrastSafeBackdrop(
+        baseColor = Color(0xFFB4C8A2),
+        avoidHueDegrees = 212f
+    ) ?: Color(0xFFB4C8A2)
 
     val cx = center.x + radius * 0.02f
     // Lowered stance: lowered body center line
@@ -3240,18 +3518,23 @@ private fun DrawScope.drawCapyDriftingCar(
     val frontWheelX = cx - w * 0.28f
     val rearWheelX = cx + w * 0.26f
     val wheelRadius = h * 0.22f
-
-    // Road with drift marks touching base of tires
     val roadY = wheelY + wheelRadius
+
+    with(trueColorScope) {
+    // Contrast-safe clover background (harmonizes gently without clashing with the blue drift car or smoke)
+    drawPath(cloverPath, color = backdropColor)
+
+    // Crisp neutral asphalt road touching base of tires
     drawRoundRect(
-        color = Color(0xFFA2B88F),
+        color = Color(0xFF606B75),
         topLeft = Offset(center.x - radius * 0.88f, roadY),
         size = Size(radius * 1.76f, radius * 0.16f),
         cornerRadius = CornerRadius(4f, 4f)
     )
+
     // Skid mark on asphalt
     drawLine(
-        color = Color(0xFF424242).copy(alpha = 0.55f),
+        color = Color(0xFF263238).copy(alpha = 0.75f),
         start = Offset(cx + w * 0.15f, roadY + 2f),
         end = Offset(center.x + radius * 0.85f, roadY + 2f),
         strokeWidth = 3f,
@@ -3260,21 +3543,21 @@ private fun DrawScope.drawCapyDriftingCar(
 
     // ACTION LINES / DRIFT SPEED STREAKS
     drawLine(
-        color = Color(0xFFFAF4EB).copy(alpha = 0.90f),
+        color = Color(0xFFFAF4EB).copy(alpha = 0.92f),
         start = Offset(cx - w * 0.52f, cy - h * 0.65f),
         end = Offset(cx + w * 0.44f, cy - h * 0.65f),
         strokeWidth = 3f,
         cap = StrokeCap.Round
     )
     drawLine(
-        color = Color(0xFFFAF4EB).copy(alpha = 0.65f),
+        color = Color(0xFFFAF4EB).copy(alpha = 0.70f),
         start = Offset(cx - w * 0.46f, cy - h * 0.42f),
         end = Offset(cx - w * 0.16f, cy - h * 0.42f),
         strokeWidth = 2.4f,
         cap = StrokeCap.Round
     )
     drawLine(
-        color = Color(0xFF283B1D).copy(alpha = 0.45f),
+        color = Color(0xFF263238).copy(alpha = 0.50f),
         start = Offset(cx + w * 0.22f, cy + h * 0.46f),
         end = Offset(cx + w * 0.52f, cy + h * 0.46f),
         strokeWidth = 2.8f,
@@ -3282,20 +3565,20 @@ private fun DrawScope.drawCapyDriftingCar(
     )
 
     // REALISTIC VOLUMETRIC DRIFT TYRE SMOKE
-    // Deep ambient smoke shadow layer (creates realistic volume and 3D depth)
-    val smokeShadowTint = Color(0xFF8C9B9E)
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.16f, wheelY - h * 0.08f), radius = h * 0.40f, coreAlpha = 0.42f, midAlpha = 0.22f, tint = smokeShadowTint)
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.10f, wheelY - h * 0.26f), radius = h * 0.34f, coreAlpha = 0.36f, midAlpha = 0.18f, tint = smokeShadowTint)
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.28f, roadY - h * 0.05f), radius = h * 0.30f, coreAlpha = 0.40f, midAlpha = 0.20f, tint = smokeShadowTint)
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.38f, wheelY - h * 0.16f), radius = h * 0.28f, coreAlpha = 0.32f, midAlpha = 0.15f, tint = smokeShadowTint)
+    // Clean cool-silver ambient smoke shadow layer (stays crisp neutral instead of absorbing dynamic theme hue)
+    val smokeShadowTint = Color(0xFFBAC6CE)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.16f, wheelY - h * 0.08f), radius = h * 0.40f, coreAlpha = 0.46f, midAlpha = 0.25f, tint = smokeShadowTint)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.10f, wheelY - h * 0.26f), radius = h * 0.34f, coreAlpha = 0.40f, midAlpha = 0.22f, tint = smokeShadowTint)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.28f, roadY - h * 0.05f), radius = h * 0.30f, coreAlpha = 0.44f, midAlpha = 0.24f, tint = smokeShadowTint)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.38f, wheelY - h * 0.16f), radius = h * 0.28f, coreAlpha = 0.36f, midAlpha = 0.18f, tint = smokeShadowTint)
 
     // Main billowing smoke clouds (thick dense white / light silver vapour plumes)
     val whiteSmoke = Color(0xFFFFFFFF)
-    val silverSmoke = Color(0xFFF1F5F9)
+    val silverSmoke = Color(0xFFF5F8FA)
 
     // 1. Direct eruption at spinning tyre contact patch & expanding upward
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.06f, wheelY + h * 0.04f), radius = h * 0.30f, coreAlpha = 0.95f, midAlpha = 0.70f, tint = whiteSmoke)
-    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.13f, wheelY - h * 0.04f), radius = h * 0.34f, coreAlpha = 0.92f, midAlpha = 0.65f, tint = silverSmoke)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.06f, wheelY + h * 0.04f), radius = h * 0.30f, coreAlpha = 0.98f, midAlpha = 0.78f, tint = whiteSmoke)
+    drawRealisticSmokePuff(Offset(rearWheelX + w * 0.13f, wheelY - h * 0.04f), radius = h * 0.34f, coreAlpha = 0.96f, midAlpha = 0.74f, tint = silverSmoke)
 
     // 2. Rising plume billowing over the rear quarter panel and behind spoiler
     drawRealisticSmokePuff(Offset(rearWheelX + w * 0.09f, wheelY - h * 0.20f), radius = h * 0.28f, coreAlpha = 0.88f, midAlpha = 0.60f, tint = whiteSmoke)
@@ -3354,6 +3637,7 @@ private fun DrawScope.drawCapyDriftingCar(
     )
 
     // High Downforce Rear Wing / Drift Spoiler
+    val carOutline = Color(0xFF072357)
     val spoilerPath = Path().apply {
         moveTo(cx + w * 0.28f, cy - h * 0.18f)
         lineTo(cx + w * 0.32f, cy - h * 0.56f)
@@ -3362,6 +3646,7 @@ private fun DrawScope.drawCapyDriftingCar(
         close()
     }
     drawPath(spoilerPath, color = Color(0xFF0D47A1))
+    drawPath(spoilerPath, color = carOutline, style = Stroke(width = 1.6f, join = StrokeJoin.Round))
 
     // Blue Tuner Drift Car Body (Lowered, low ground clearance drift chassis)
     val driftBody = Path().apply {
@@ -3373,7 +3658,17 @@ private fun DrawScope.drawCapyDriftingCar(
         lineTo(cx - w * 0.48f, cy + h * 0.20f)
         close()
     }
-    drawPath(driftBody, color = Color(0xFF1976D2))
+    drawPath(driftBody, color = Color(0xFF1E88E5))
+    drawPath(driftBody, color = carOutline, style = Stroke(width = 1.8f, join = StrokeJoin.Round))
+
+    // Crisp White JDM Racing Stripe along side body
+    drawLine(
+        color = Color(0xFFFFFFFF).copy(alpha = 0.92f),
+        start = Offset(cx - w * 0.34f, cy + h * 0.10f),
+        end = Offset(cx + w * 0.40f, cy + h * 0.10f),
+        strokeWidth = 2.4f,
+        cap = StrokeCap.Round
+    )
 
     // Drift Front Headlight (Unlit, off, no beam)
     val driftHeadlight = Path().apply {
@@ -3408,7 +3703,8 @@ private fun DrawScope.drawCapyDriftingCar(
         lineTo(cx - w * 0.08f, cy - h * 0.16f)
         close()
     }
-    drawPath(driftRoof, color = Color(0xFF0D47A1))
+    drawPath(driftRoof, color = Color(0xFF1565C0))
+    drawPath(driftRoof, color = carOutline, style = Stroke(width = 1.6f, join = StrokeJoin.Round))
 
     // Cabin interior
     drawRoundRect(
@@ -3421,10 +3717,11 @@ private fun DrawScope.drawCapyDriftingCar(
     // CAPYBARA DRIFT DRIVER WITH VERY SERIOUS / INTENSE FACE
     val capyX = cx + w * 0.06f
     val capyY = cy - h * 0.32f
+    val capyOutline = Color(0xFF2B180C)
 
     // Torso / racing posture leaning into drift
     drawRoundRect(
-        color = Color(0xFFA06535),
+        color = Color(0xFFA86B38),
         topLeft = Offset(capyX - w * 0.10f, capyY + h * 0.06f),
         size = Size(w * 0.22f, h * 0.22f),
         cornerRadius = CornerRadius(8f, 8f)
@@ -3437,6 +3734,7 @@ private fun DrawScope.drawCapyDriftingCar(
         close()
     }
     drawPath(driftEar, color = Color(0xFF7A4A28))
+    drawPath(driftEar, color = capyOutline, style = Stroke(width = 1.2f, join = StrokeJoin.Round))
     val driftEarInner = Path().apply {
         moveTo(capyX + w * 0.09f, capyY - h * 0.14f)
         cubicTo(capyX + w * 0.13f, capyY - h * 0.20f, capyX + w * 0.16f, capyY - h * 0.16f, capyX + w * 0.11f, capyY - h * 0.10f)
@@ -3454,7 +3752,8 @@ private fun DrawScope.drawCapyDriftingCar(
         lineTo(capyX + w * 0.08f, capyY + h * 0.12f)
         close()
     }
-    drawPath(driftHeadProfile, color = Color(0xFFB87843))
+    drawPath(driftHeadProfile, color = Color(0xFFC4824A))
+    drawPath(driftHeadProfile, color = capyOutline, style = Stroke(width = 1.4f, join = StrokeJoin.Round))
 
     // Snout Muzzle Overlay
     val driftMuzzle = Path().apply {
@@ -3464,7 +3763,7 @@ private fun DrawScope.drawCapyDriftingCar(
         cubicTo(capyX - w * 0.15f, capyY + h * 0.12f, capyX - w * 0.06f, capyY + h * 0.14f, capyX - w * 0.02f, capyY + h * 0.08f)
         close()
     }
-    drawPath(driftMuzzle, color = Color(0xFF754522))
+    drawPath(driftMuzzle, color = Color(0xFF7A4824))
 
     // Dark Rodent Nose on blunt front tip
     drawRoundRect(
@@ -3520,7 +3819,7 @@ private fun DrawScope.drawCapyDriftingCar(
 
     // Car Door Sill
     drawRoundRect(
-        color = Color(0xFF2196F3),
+        color = Color(0xFF42A5F5),
         topLeft = Offset(cx - w * 0.18f, cy - h * 0.02f),
         size = Size(w * 0.44f, h * 0.07f),
         cornerRadius = CornerRadius(3f, 3f)
@@ -3544,5 +3843,6 @@ private fun DrawScope.drawCapyDriftingCar(
         midAlpha = 0.42f,
         tint = Color.White
     )
+    }
 }
 

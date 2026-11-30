@@ -57,6 +57,12 @@ class AutoParkApplication : Application() {
                 repository.seedInitialDataIfEmpty()
                 syncPairedVehiclesOnStartup()
                 try {
+                    com.example.util.BackupRestoreManager.checkAndRunAutoBackupOnStartup(
+                        this@AutoParkApplication,
+                        repository
+                    )
+                } catch (_: Throwable) {}
+                try {
                     com.example.sensor.LocationHelper.getCurrentLocation(this@AutoParkApplication)
                 } catch (_: Throwable) {}
             } catch (e: Throwable) {

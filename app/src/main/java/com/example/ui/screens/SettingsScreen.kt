@@ -45,7 +45,13 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.material.icons.Icons
@@ -1612,25 +1618,105 @@ fun SettingsScreen(
 
                             Spacer(modifier = Modifier.height(12.dp))
 
-                            // Crown Left vs Crown Right selection chips matching ThemeOptionChip UI
+                            // Segmented Crown Position Buttons styled like the floor buttons in the edit menu, yet a bit bigger (56.dp height)
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
                             ) {
-                                ThemeOptionChip(
-                                    title = strings.wearOsCrownRight,
-                                    icon = Icons.AutoMirrored.Filled.ArrowForwardIos,
-                                    isSelected = isCrownOnRight,
-                                    onClick = { viewModel.setWearCrownOnRight(true) },
-                                    modifier = Modifier.weight(1f)
+                                // Crown Left Button: Outer (left) heavily rounded (28.dp), inner (right) 8.dp
+                                val isLeftSelected = !isCrownOnRight
+                                val leftShape = RoundedCornerShape(
+                                    topStart = 28.dp,
+                                    bottomStart = 28.dp,
+                                    topEnd = 8.dp,
+                                    bottomEnd = 8.dp
                                 )
-                                ThemeOptionChip(
-                                    title = strings.wearOsCrownLeft,
-                                    icon = Icons.AutoMirrored.Filled.ArrowBackIos,
-                                    isSelected = !isCrownOnRight,
-                                    onClick = { viewModel.setWearCrownOnRight(false) },
-                                    modifier = Modifier.weight(1f)
+                                val leftBgColor = if (isLeftSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
+                                val leftContentColor = if (isLeftSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+
+                                Surface(
+                                    onClick = {
+                                        viewModel.setWearCrownOnRight(false)
+                                        HapticHelper.performFloorButtonClick(context)
+                                    },
+                                    shape = leftShape,
+                                    color = leftBgColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp)
+                                        .testTag("wear_crown_left_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        WatchCrownButtonIcon(
+                                            isCrownRight = false,
+                                            tint = leftContentColor,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = strings.wearOsCrownLeft,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isLeftSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = leftContentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+
+                                // Crown Right Button: Inner (left) 8.dp, outer (right) heavily rounded (28.dp)
+                                val isRightSelected = isCrownOnRight
+                                val rightShape = RoundedCornerShape(
+                                    topStart = 8.dp,
+                                    bottomStart = 8.dp,
+                                    topEnd = 28.dp,
+                                    bottomEnd = 28.dp
                                 )
+                                val rightBgColor = if (isRightSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHighest
+                                val rightContentColor = if (isRightSelected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant
+
+                                Surface(
+                                    onClick = {
+                                        viewModel.setWearCrownOnRight(true)
+                                        HapticHelper.performFloorButtonClick(context)
+                                    },
+                                    shape = rightShape,
+                                    color = rightBgColor,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(56.dp)
+                                        .testTag("wear_crown_right_btn")
+                                ) {
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxSize()
+                                            .padding(horizontal = 12.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.Center
+                                    ) {
+                                        WatchCrownButtonIcon(
+                                            isCrownRight = true,
+                                            tint = rightContentColor,
+                                            modifier = Modifier.size(24.dp)
+                                        )
+                                        Spacer(modifier = Modifier.width(8.dp))
+                                        Text(
+                                            text = strings.wearOsCrownRight,
+                                            fontSize = 13.5.sp,
+                                            fontWeight = if (isRightSelected) FontWeight.Bold else FontWeight.SemiBold,
+                                            color = rightContentColor,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
                             }
 
                             Spacer(modifier = Modifier.height(14.dp))
@@ -1799,3 +1885,65 @@ private fun ThemeOptionChip(
         }
     }
 }
+
+@Composable
+private fun WatchCrownButtonIcon(
+    isCrownRight: Boolean,
+    tint: Color,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier.size(24.dp)) {
+        val w = size.width
+        val h = size.height
+        val strokeWidth = 1.8.dp.toPx()
+
+        // Straps at top & bottom
+        val strapWidth = w * 0.42f
+        val strapHeight = h * 0.16f
+        val strapColor = tint.copy(alpha = 0.45f)
+        drawRoundRect(
+            color = strapColor,
+            topLeft = Offset((w - strapWidth) / 2f, 0f),
+            size = Size(strapWidth, strapHeight),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        )
+        drawRoundRect(
+            color = strapColor,
+            topLeft = Offset((w - strapWidth) / 2f, h - strapHeight),
+            size = Size(strapWidth, strapHeight),
+            cornerRadius = CornerRadius(2.dp.toPx(), 2.dp.toPx())
+        )
+
+        // Watch Case (rounded squircle)
+        val caseSize = w * 0.72f
+        val caseLeft = (w - caseSize) / 2f
+        val caseTop = (h - caseSize) / 2f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(caseLeft, caseTop),
+            size = Size(caseSize, caseSize),
+            cornerRadius = CornerRadius(caseSize * 0.28f, caseSize * 0.28f),
+            style = Stroke(width = strokeWidth)
+        )
+
+        // Crown knob on left or right
+        val crownWidth = 3.2.dp.toPx()
+        val crownHeight = 6.5.dp.toPx()
+        val crownX = if (isCrownRight) (caseLeft + caseSize - 0.5.dp.toPx()) else (caseLeft - crownWidth + 0.5.dp.toPx())
+        val crownY = (h - crownHeight) / 2f
+        drawRoundRect(
+            color = tint,
+            topLeft = Offset(crownX, crownY),
+            size = Size(crownWidth, crownHeight),
+            cornerRadius = CornerRadius(1.5.dp.toPx(), 1.5.dp.toPx())
+        )
+
+        // Center dot
+        drawCircle(
+            color = tint,
+            radius = 1.8.dp.toPx(),
+            center = Offset(w / 2f, h / 2f)
+        )
+    }
+}
+

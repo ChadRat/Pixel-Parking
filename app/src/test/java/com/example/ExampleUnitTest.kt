@@ -1386,8 +1386,10 @@ class ExampleUnitTest {
     @Test
     fun testWhatsNewMessageAndUpdateTrigger() {
         val message = com.example.util.WhatsNewManager.CURRENT_MESSAGE
-        assertTrue("What's New message must contain 'Bug fixes and tweaks'", message.contains("Bug fixes and tweaks"))
-        assertEquals("Bug fixes and tweaks", message.trim())
+        assertTrue("What's New message must contain 'Redesigned car Bluetooth menu'", message.contains("Redesigned car Bluetooth menu"))
+        assertTrue("What's New message must contain 'Improved the dynamic colors with more accurate hues'", message.contains("Improved the dynamic colors with more accurate hues"))
+        assertTrue("What's New message must contain 'Improved and added animations'", message.contains("Improved and added animations"))
+        assertTrue("What's New message must contain 'Various Bug fixes'", message.contains("Various Bug fixes"))
     }
 
     @Test

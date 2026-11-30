@@ -57,6 +57,10 @@ fun CompassRadarNeedle(
     isAlignedWithTarget: Boolean,
     hasActiveTarget: Boolean = true,
     distanceCoveredProgress: Float? = null,
+    isBtProximityMode: Boolean = false,
+    polarSectorStrengths: List<Float>? = null,
+    hasSignalLock: Boolean = true,
+    accentColorOverride: Color? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -247,9 +251,32 @@ fun CompassRadarNeedle(
         }
     }
 
-    val outerStrokeColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.35f)
-    val innerFillColor = MaterialTheme.colorScheme.primary
+    val baseAccent = accentColorOverride ?: MaterialTheme.colorScheme.primary
+    val animatedAccent by androidx.compose.animation.animateColorAsState(
+        targetValue = baseAccent,
+        animationSpec = tween(durationMillis = 360, easing = FastOutSlowInEasing),
+        label = "radarAccentColor"
+    )
+    val outerStrokeColor = animatedAccent.copy(alpha = 0.35f)
+    val innerFillColor = animatedAccent
     val arrowColor = MaterialTheme.colorScheme.onPrimary
+
+    // Gentle expanding sonar wave while acquiring Bluetooth signal lock
+    var sonarPhase by remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(isBtProximityMode, hasSignalLock) {
+        if (!isBtProximityMode || hasSignalLock) {
+            sonarPhase = 0f
+            return@LaunchedEffect
+        }
+        var lastNanos = withFrameNanos { it }
+        while (isActive) {
+            withFrameNanos { now ->
+                val dt = ((now - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                lastNanos = now
+                sonarPhase = (sonarPhase + dt * 0.62f) % 1f
+            }
+        }
+    }
 
     Box(
         modifier = modifier
@@ -261,9 +288,56 @@ fun CompassRadarNeedle(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val cx = size.width / 2f
             val cy = size.height / 2f
-            val maxRadius = size.minDimension / 2f * 0.88f
+            val maxRadius = size.minDimension / 2f * (if (isBtProximityMode) 0.84f else 0.88f)
             val canvasScale = (size.minDimension / 280.dp.toPx()).coerceIn(0.55f, 1.35f)
             val strokeWidthPx = 3.5.dp.toPx() * canvasScale
+
+            // 0. Bluetooth 12-Sector 360° Body-Shadowing Polar Signal Heat Ring
+            if (isBtProximityMode && polarSectorStrengths != null && polarSectorStrengths.size == 12) {
+                val ringRadius = size.minDimension / 2f * 0.94f
+                val ringStroke = 5.5.dp.toPx() * canvasScale
+                val arcRect = androidx.compose.ui.geometry.Size(ringRadius * 2f, ringRadius * 2f)
+                val arcTopLeft = Offset(cx - ringRadius, cy - ringRadius)
+                for (i in 0 until 12) {
+                    val strength = polarSectorStrengths[i].coerceIn(0f, 1f)
+                    val sectorWorldDeg = i * 30f
+                    // Canvas 0° is 3 o'clock, North (0° azimuth) is 12 o'clock (-90°)
+                    val startAngle = (sectorWorldDeg - compassAzimuth) - 90f - 12f
+                    val alpha = if (strength > 0.02f) {
+                        (0.14f + 0.78f * strength * strength).coerceIn(0f, 0.92f)
+                    } else {
+                        0.08f
+                    }
+                    drawArc(
+                        color = animatedAccent.copy(alpha = alpha),
+                        startAngle = startAngle,
+                        sweepAngle = 24f,
+                        useCenter = false,
+                        topLeft = arcTopLeft,
+                        size = arcRect,
+                        style = Stroke(
+                            width = if (strength > 0.7f) ringStroke * 1.25f else ringStroke,
+                            cap = StrokeCap.Round
+                        )
+                    )
+                }
+            }
+
+            // 0.5. Sonar ping rings while searching for initial Bluetooth packet lock
+            if (isBtProximityMode && !hasSignalLock) {
+                val ping1 = sonarPhase
+                val ping2 = (sonarPhase + 0.5f) % 1f
+                for (p in listOf(ping1, ping2)) {
+                    val r = maxRadius * (0.28f + 0.78f * p)
+                    val a = (1f - p) * (1f - p) * 0.42f
+                    drawCircle(
+                        color = animatedAccent.copy(alpha = a),
+                        radius = r,
+                        center = Offset(cx, cy),
+                        style = Stroke(width = 2.5.dp.toPx() * canvasScale)
+                    )
+                }
+            }
 
             // 1. Draw outer 12-lobed scalloped boundary stroke (spins clockwise very slowly)
             rotate(degrees = outerRotationAngle, pivot = Offset(cx, cy)) {

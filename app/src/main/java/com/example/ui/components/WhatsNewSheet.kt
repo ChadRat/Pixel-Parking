@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.BugReport
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.Pets
+import androidx.compose.material.icons.filled.SettingsBackupRestore
 import androidx.compose.material.icons.filled.Stars
 import androidx.compose.material.icons.filled.Vibration
 import androidx.compose.material.icons.filled.Watch
@@ -350,6 +351,14 @@ fun WhatsNewSheet(
 private fun getWhatsNewIconForItem(itemText: String, index: Int): ImageVector {
     val lower = itemText.lowercase()
     return when {
+        // Bluetooth
+        lower.contains("bluetooth") || lower.contains("bt") -> {
+            Icons.Default.Bluetooth
+        }
+        // Dynamic colors / hues / theme
+        lower.contains("color") || lower.contains("hue") || lower.contains("dynamic") || lower.contains("χρώμ") || lower.contains("αποχρώσ") || lower.contains("δυναμικ") -> {
+            Icons.Default.AutoAwesome
+        }
         // Map / Location in History tab
         lower.contains("map") || lower.contains("χάρτη") || lower.contains("location") || lower.contains("τοποθεσ") || lower.contains("history") || lower.contains("ιστορικ") -> {
             Icons.Default.Map
@@ -358,21 +367,21 @@ private fun getWhatsNewIconForItem(itemText: String, index: Int): ImageVector {
         lower.contains("walk") || lower.contains("απομάκρυν") || lower.contains("περπάτ") || lower.contains("οδήγ") || lower.contains("drive") || lower.contains("car") || lower.contains("αυτοκίν") -> {
             Icons.AutoMirrored.Filled.DirectionsWalk
         }
+        // Backup & Restore
+        lower.contains("backup") || lower.contains("restore") || lower.contains("αντίγραφ") || lower.contains("αντιγράφ") -> {
+            Icons.Default.SettingsBackupRestore
+        }
         // Haptics & Animations / Vibration
         lower.contains("haptic") || lower.contains("animation") || lower.contains("απτικ") || lower.contains("κίνηση") || lower.contains("σχέδια") || lower.contains("δόνηση") || lower.contains("vibrat") -> {
             Icons.Default.Vibration
         }
         // Bug fixes / Tweaks
-        lower.contains("bug") || lower.contains("σφάλμα") || lower.contains("διορθώ") || lower.contains("fix") || lower.contains("patch") || lower.contains("issue") -> {
+        lower.contains("bug") || lower.contains("σφάλμα") || lower.contains("σφαλμ") || lower.contains("διορθώ") || lower.contains("fix") || lower.contains("patch") || lower.contains("issue") -> {
             Icons.Default.BugReport
         }
         // Wear OS
         lower.contains("wear") || lower.contains("watch") || lower.contains("ρολόι") -> {
             Icons.Default.Watch
-        }
-        // Bluetooth
-        lower.contains("bluetooth") || lower.contains("bt") -> {
-            Icons.Default.Bluetooth
         }
         // Capybara
         lower.contains("capy") || lower.contains("fun") -> {
@@ -381,6 +390,10 @@ private fun getWhatsNewIconForItem(itemText: String, index: Int): ImageVector {
         // License
         lower.contains("license") || lower.contains("άδεια") -> {
             Icons.Default.Gavel
+        }
+        // General improvements / optimizations
+        lower.contains("improv") || lower.contains("optimiz") || lower.contains("βελτιώσ") -> {
+            Icons.Default.AutoAwesome
         }
         // Fallback by index ensuring every item has a unique icon
         else -> when (index % 6) {

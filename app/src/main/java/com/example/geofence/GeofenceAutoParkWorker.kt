@@ -41,6 +41,7 @@ class GeofenceAutoParkWorker(
         const val KEY_CAR_ALT = "car_alt"
         const val KEY_CAR_ACC = "car_acc"
         const val KEY_IS_SIMULATED = "is_simulated"
+        const val KEY_WALKING_CONFIRMED_AT_TRIGGER = "walking_confirmed_at_trigger"
         const val KEY_UNDERGROUND_FALLBACK_ACTIVE = "underground_fallback_active"
         const val KEY_UNDERGROUND_ORIGINAL_ACC = "underground_original_acc"
         const val KEY_UNDERGROUND_FALLBACK_ACC = "underground_fallback_acc"
@@ -82,34 +83,31 @@ class GeofenceAutoParkWorker(
                 carAlt = prefs.getFloat(GeofenceManager.KEY_CAR_STOP_ALT, 0f).toDouble()
                 carAcc = prefs.getFloat(GeofenceManager.KEY_CAR_STOP_ACC, 10f)
             } else {
-                val centerLat = GeofenceManager.getExactCoordinate(prefs, GeofenceManager.KEY_GEOFENCE_CENTER_LAT, 0.0)
-                val centerLng = GeofenceManager.getExactCoordinate(prefs, GeofenceManager.KEY_GEOFENCE_CENTER_LNG, 0.0)
-                if (centerLat != 0.0 && centerLng != 0.0) {
-                    carLat = centerLat
-                    carLng = centerLng
-                    carAlt = 0.0
-                    carAcc = 15f
+                val loc = LocationHelper.getLocationForAutoPark(context)
+                    ?: LocationHelper.getCurrentLocation(context)
+                if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
+                    carLat = loc.latitude
+                    carLng = loc.longitude
+                    carAlt = loc.altitude
+                    carAcc = loc.accuracy
                 } else {
-                    val loc = LocationHelper.getLocationForAutoPark(context)
-                        ?: LocationHelper.getCurrentLocation(context)
-                    if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
-                        carLat = loc.latitude
-                        carLng = loc.longitude
-                        carAlt = loc.altitude
-                        carAcc = loc.accuracy
-                    } else {
-                        Log.w(TAG, "No valid car location fix available for auto-park.")
-                        return Result.failure()
-                    }
+                    Log.w(TAG, "No valid car location fix available for Walk Away auto-park.")
+                    return Result.failure()
                 }
             }
         }
 
-        // Passenger Drop-Off Safeguard & Coordinate Staleness Check
+        // Coordinate Staleness & Walking Safeguard (honors walkingConfirmedAtTrigger across Doze delays)
+        val walkingConfirmedAtTrigger = inputData.getBoolean(KEY_WALKING_CONFIRMED_AT_TRIGGER, false)
         if (!isSimulated) {
-            val safeguardPassed = GeofenceManager.verifyPassengerDropOffSafeguard(context, carLat, carLng)
-            if (!safeguardPassed || !GeofenceManager.isWalkingAccordingToActivityApi(context)) {
-                Log.w(TAG, "Passenger drop-off / walking safeguard: Rejected parking trigger because Android Activity API does not confirm walking (or stale coordinates).")
+            val safeguardPassed = GeofenceManager.verifyPassengerDropOffSafeguard(
+                context = context,
+                resolvedLat = carLat,
+                resolvedLng = carLng,
+                walkingConfirmedAtTrigger = walkingConfirmedAtTrigger
+            )
+            if (!safeguardPassed) {
+                Log.w(TAG, "Walk Away safeguard rejected trigger (invalid/stale coordinates or active driving speed).")
                 return Result.failure()
             }
         }
@@ -130,9 +128,8 @@ class GeofenceAutoParkWorker(
 
         val spotNote = if (isUndergroundFallback) {
             String.format(
-                strings.undergroundFallbackNote,
-                undergroundOrigAcc.toInt(),
-                carAcc.toInt()
+                strings.undergroundWalkAwayFallbackNote,
+                carAcc.toInt().coerceAtLeast(1)
             )
         } else {
             strings.geofenceExitNote
@@ -160,23 +157,23 @@ class GeofenceAutoParkWorker(
 
         val allowGeofenceAfterBt = prefs.getBoolean(GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
         val priorSpot = repository.getMostRecentSpotDirect()
+        if (!isSimulated && priorSpot != null && priorSpot.isActive && priorSpot.isAutoSaved) {
+            val ageMs = System.currentTimeMillis() - priorSpot.timestamp
+            val dist = LocationHelper.calculateDistanceMeters(priorSpot.latitude, priorSpot.longitude, carLat, carLng)
+            if (ageMs in 0L..120_000L && dist <= 35f && (!priorSpot.isBluetoothEntry || !allowGeofenceAfterBt)) {
+                Log.d(TAG, "Skipping duplicate Walk Away save (${dist.toInt()}m from spot saved ${ageMs / 1000}s ago).")
+                GeofenceManager.clearGpsBuffer(context)
+                GeofenceManager.clearCandidateParkingState(context)
+                GeofenceManager.removeGeofences(context)
+                return Result.success()
+            }
+        }
         val newId = repository.saveNewParkingSpot(spot, allowGeofenceAfterBt)
         val isMergedIntoBtSpot = !allowGeofenceAfterBt && (priorSpot != null && priorSpot.id == newId && priorSpot.isBluetoothEntry)
         var savedSpot = spot.copy(id = newId)
         GeofenceManager.clearGpsBuffer(context)
-        Log.d(TAG, "Successfully auto-saved RAW coordinates to Room DB with ID: $newId at ($carLat, $carLng)")
-
-        // If underground safeguard was triggered, inform the user with a distinct notification/alert
-        if (isUndergroundFallback && !isMergedIntoBtSpot) {
-            try {
-                val notifTitle = strings.undergroundSafeguardNotificationTitle
-                val notifMsg = String.format(strings.undergroundSafeguardNotificationText, carAcc.toInt())
-                ParkingNotificationHelper.showSystemNotification(context, notifTitle, notifMsg)
-                Log.i(TAG, "Underground parking safeguard: Notified user of entrance coordinate fallback.")
-            } catch (e: Exception) {
-                Log.w(TAG, "Failed to display underground safeguard alert notification: ${e.message}")
-            }
-        }
+        com.example.sensor.UndergroundEntranceTracker.clearPendingEntrance(context)
+        Log.d(TAG, "Successfully auto-saved RAW coordinates to Room DB with ID: $newId at ($carLat, $carLng) [underground=$isUndergroundFallback]")
 
         // 3. Network-dependent Geocoder lookup with safety timeout (so underground / offline calls never hang the worker)
         try {
@@ -199,9 +196,6 @@ class GeofenceAutoParkWorker(
 
         // 4. Mark trip complete, cleanly wipe transient candidate parking state so future trips start pristine
         GeofenceManager.clearCandidateParkingState(context)
-
-        // 5. Remove or disarm active geofences
-        GeofenceManager.removeGeofences(context)
 
         // 6. Sync active spot to Wear OS companion app
         try {

@@ -8,6 +8,7 @@ import com.example.data.dao.ParkingSpotDao
 import com.example.data.entity.BluetoothCarDevice
 import com.example.data.entity.ParkingSpot
 import com.example.data.entity.isBluetoothEntry
+import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.firstOrNull
@@ -23,7 +24,7 @@ class ParkingRepository(
     val selectedCarDevice: Flow<BluetoothCarDevice?> = bluetoothCarDeviceDao.getSelectedMonitoredDeviceFlow()
 
     suspend fun saveNewParkingSpot(spot: ParkingSpot, allowGeofenceAfterBt: Boolean = false): Long {
-        val sanitizedSpot = if (spot.isBluetoothEntry || spot.isGeofenceEntry) {
+        val sanitizedSpot = if (spot.isBluetoothEntry || spot.isGeofenceEntry || spot.isCustomFarAwayEntry) {
             spot.copy(floorLevel = "")
         } else {
             spot
@@ -105,7 +106,7 @@ class ParkingRepository(
                 if (sanitizedSpot.address.isNotBlank() && !sanitizedSpot.address.startsWith("Lat") && sanitizedSpot.address != "Unknown Address" &&
                     (mostRecent.address.isBlank() || mostRecent.address.startsWith("Lat") || mostRecent.address == "Unknown Address")
                 ) {
-                    val updatedFloor = if (mostRecent.isBluetoothEntry || mostRecent.isGeofenceEntry) "" else mostRecent.floorLevel
+                    val updatedFloor = if (mostRecent.isBluetoothEntry || mostRecent.isGeofenceEntry || mostRecent.isCustomFarAwayEntry) "" else mostRecent.floorLevel
                     parkingSpotDao.updateSpot(mostRecent.copy(address = sanitizedSpot.address, floorLevel = updatedFloor, isActive = true))
                 }
                 return mostRecent.id
@@ -162,6 +163,66 @@ class ParkingRepository(
 
     suspend fun deactivateActiveSpot() {
         parkingSpotDao.deactivateAllSpots()
+    }
+
+    suspend fun getAllSpotsDirect(): List<ParkingSpot> {
+        return parkingSpotDao.getAllSpotsDirect()
+    }
+
+    suspend fun restoreBackupData(
+        spots: List<ParkingSpot>,
+        devices: List<BluetoothCarDevice>,
+        mergeWithExisting: Boolean = false
+    ) {
+        if (!mergeWithExisting) {
+            parkingSpotDao.clearAllSpots()
+            if (spots.isNotEmpty()) {
+                // Ensure at most one spot is marked active (the newest active spot)
+                val newestActiveId = spots.filter { it.isActive }.maxByOrNull { it.timestamp }?.id
+                val normalizedSpots = spots.map { spot ->
+                    spot.copy(isActive = newestActiveId != null && spot.id == newestActiveId)
+                }
+                parkingSpotDao.insertAllSpots(normalizedSpots)
+            }
+            if (devices.isNotEmpty()) {
+                bluetoothCarDeviceDao.clearAllDevices()
+                bluetoothCarDeviceDao.insertAllDevices(devices)
+            }
+        } else {
+            val existingSpots = parkingSpotDao.getAllSpotsDirect()
+            val backupHasActive = spots.any { it.isActive }
+            if (backupHasActive) {
+                parkingSpotDao.deactivateAllSpots()
+            }
+            val newestActiveBackupSpot = spots.filter { it.isActive }.maxByOrNull { it.timestamp }
+            for (spot in spots) {
+                val duplicate = existingSpots.firstOrNull { existing ->
+                    existing.id == spot.id ||
+                        (kotlin.math.abs(existing.timestamp - spot.timestamp) < 2000L &&
+                            kotlin.math.abs(existing.latitude - spot.latitude) < 1e-6 &&
+                            kotlin.math.abs(existing.longitude - spot.longitude) < 1e-6)
+                }
+                val shouldBeActive = newestActiveBackupSpot != null &&
+                    spot.timestamp == newestActiveBackupSpot.timestamp &&
+                    spot.latitude == newestActiveBackupSpot.latitude &&
+                    spot.longitude == newestActiveBackupSpot.longitude
+                if (duplicate != null) {
+                    parkingSpotDao.updateSpot(
+                        spot.copy(
+                            id = duplicate.id,
+                            isActive = if (backupHasActive) shouldBeActive else duplicate.isActive
+                        )
+                    )
+                } else {
+                    parkingSpotDao.insertSpot(
+                        spot.copy(isActive = shouldBeActive)
+                    )
+                }
+            }
+            if (devices.isNotEmpty()) {
+                bluetoothCarDeviceDao.insertAllDevices(devices)
+            }
+        }
     }
 
     suspend fun getAllDevicesDirect(): List<BluetoothCarDevice> {

@@ -55,9 +55,15 @@ interface BluetoothCarDeviceDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertOrUpdate(device: BluetoothCarDevice)
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllDevices(devices: List<BluetoothCarDevice>)
+
     @Update
     suspend fun update(device: BluetoothCarDevice)
 
     @Query("DELETE FROM bluetooth_devices WHERE UPPER(address) = UPPER(:address)")
     suspend fun deleteDevice(address: String)
+
+    @Query("DELETE FROM bluetooth_devices")
+    suspend fun clearAllDevices()
 }

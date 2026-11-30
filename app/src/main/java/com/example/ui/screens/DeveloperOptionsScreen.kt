@@ -31,10 +31,15 @@ import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.BrightnessAuto
 import androidx.compose.material.icons.filled.Clear
 import androidx.compose.material.icons.filled.ContentPaste
+import androidx.compose.material.icons.filled.GpsNotFixed
 import androidx.compose.material.icons.filled.Grain
+import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationOff
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Pets
 import androidx.compose.material.icons.filled.Place
@@ -68,17 +73,31 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.Manifest
+import android.os.Build
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.ui.text.style.TextOverflow
+import com.example.data.entity.BluetoothCarDevice
 import com.example.ui.components.CustomFarAwayIcon
 import com.example.ui.components.DevTimerStyleButton
 import com.example.ui.components.SquigglyLoadingScreen
 import com.example.ui.components.WavyDivider
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.AppThemeMode
+import com.example.ui.theme.PixelGreen
+import com.example.ui.viewmodel.AppTab
+import com.example.ui.viewmodel.GpsSignalErrorType
 import com.example.ui.viewmodel.ParkingViewModel
 import kotlin.math.roundToInt
 
@@ -101,9 +120,44 @@ fun DeveloperOptionsScreen(
     val isSimpleScrollEnabled by viewModel.isDevSimpleScrollEnabled.collectAsStateWithLifecycle()
     val isDevFunWalkAwayIcon by viewModel.isDevFunWalkAwayIcon.collectAsStateWithLifecycle()
     val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsStateWithLifecycle()
+    val isSmoothThemeTransitionEnabled by viewModel.isDevSmoothThemeTransitionEnabled.collectAsStateWithLifecycle()
+    val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val whatsNewMessage by viewModel.whatsNewMessage.collectAsStateWithLifecycle()
     val devSimulatedProgress by viewModel.devSimulatedProgress.collectAsStateWithLifecycle()
+    val allSpots by viewModel.allSpots.collectAsStateWithLifecycle()
+    val nearbyBtDevices by viewModel.nearbyBtDevices.collectAsStateWithLifecycle()
+    val isNearbyBtScanning by viewModel.isNearbyBtScanning.collectAsStateWithLifecycle()
+    var hasBtScanPermission by remember { mutableStateOf(viewModel.hasBluetoothScanPermissions()) }
+    val btPermLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        hasBtScanPermission = viewModel.hasBluetoothScanPermissions()
+        if (hasBtScanPermission && isBtProximity) {
+            viewModel.startNearbyBtScan()
+        }
+    }
+    DisposableEffect(isBtProximity, hasBtScanPermission) {
+        if (isBtProximity && hasBtScanPermission) {
+            viewModel.startNearbyBtScan()
+        } else {
+            viewModel.stopNearbyBtScan()
+        }
+        onDispose {
+            viewModel.stopNearbyBtScan()
+        }
+    }
     var showSquigglyLoadingPreview by remember { mutableStateOf(false) }
+    var showFarAwayMapPicker by remember { mutableStateOf(false) }
+
+    if (showFarAwayMapPicker) {
+        HistoryHeatmapMapScreen(
+            viewModel = viewModel,
+            spots = allSpots,
+            onBack = { showFarAwayMapPicker = false },
+            isFarAwayPickerMode = true
+        )
+        return
+    }
 
     if (showSquigglyLoadingPreview) {
         SquigglyLoadingScreen(
@@ -248,14 +302,269 @@ fun DeveloperOptionsScreen(
             }
 
             item {
-                DeveloperOptionSimpleRow(
-                    title = "Bluetooth proximity",
-                    subtitle = "Show signal scanner on paired devices",
-                    icon = Icons.Default.BluetoothSearching,
-                    checked = isBtProximity,
-                    onCheckedChange = { viewModel.setBtProximityEnabled(it) },
-                    testTag = "toggle_dev_bt_proximity"
-                )
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    DeveloperOptionSimpleRow(
+                        title = "Bluetooth proximity",
+                        subtitle = "AirTag-style BLE, GATT RSSI, polar compass & walking proximity finder",
+                        icon = Icons.Default.BluetoothSearching,
+                        checked = isBtProximity,
+                        onCheckedChange = { enabled ->
+                            viewModel.setBtProximityEnabled(enabled)
+                            hasBtScanPermission = viewModel.hasBluetoothScanPermissions()
+                            if (enabled && !hasBtScanPermission) {
+                                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                    arrayOf(
+                                        Manifest.permission.BLUETOOTH_SCAN,
+                                        Manifest.permission.BLUETOOTH_CONNECT
+                                    )
+                                } else {
+                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                                }
+                                btPermLauncher.launch(perms)
+                            }
+                        },
+                        testTag = "toggle_dev_bt_proximity"
+                    )
+
+                    AnimatedVisibility(
+                        visible = isBtProximity,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Card(
+                            shape = RoundedCornerShape(22.dp),
+                            colors = CardDefaults.cardColors(
+                                containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                            ),
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.35f)),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp)
+                                .testTag("dev_bt_proximity_scanner_card")
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(14.dp),
+                                verticalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Text(
+                                            text = "Live Bluetooth Proximity Finder",
+                                            style = MaterialTheme.typography.titleSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.onSurface
+                                        )
+                                        Text(
+                                            text = when {
+                                                !hasBtScanPermission -> "Bluetooth scan permission required"
+                                                isNearbyBtScanning -> "Scanning nearby BLE & paired devices (${nearbyBtDevices.size})"
+                                                else -> "Scanner paused • Tap Scan to find nearby devices"
+                                            },
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+
+                                    if (!hasBtScanPermission) {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                val perms = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                                                    arrayOf(
+                                                        Manifest.permission.BLUETOOTH_SCAN,
+                                                        Manifest.permission.BLUETOOTH_CONNECT
+                                                    )
+                                                } else {
+                                                    arrayOf(Manifest.permission.ACCESS_FINE_LOCATION)
+                                                }
+                                                btPermLauncher.launch(perms)
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("btn_dev_bt_grant_permission")
+                                        ) {
+                                            Text("Allow", fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                        }
+                                    } else {
+                                        FilledTonalButton(
+                                            onClick = {
+                                                if (isNearbyBtScanning) {
+                                                    viewModel.stopNearbyBtScan()
+                                                } else {
+                                                    viewModel.startNearbyBtScan()
+                                                }
+                                            },
+                                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                                            modifier = Modifier.testTag("btn_dev_bt_toggle_scan")
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Refresh,
+                                                contentDescription = null,
+                                                modifier = Modifier.size(14.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(4.dp))
+                                            Text(
+                                                text = if (isNearbyBtScanning) "Pause" else "Scan",
+                                                fontSize = 12.sp,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        }
+                                    }
+                                }
+
+                                if (hasBtScanPermission) {
+                                    if (nearbyBtDevices.isEmpty()) {
+                                        Text(
+                                            text = "Listening for nearby Bluetooth signals... Keep Bluetooth on and move near a device.",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.padding(vertical = 6.dp)
+                                        )
+                                    } else {
+                                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                            nearbyBtDevices.take(8).forEach { dev ->
+                                                val hasLiveSignal = dev.rssi > -98
+                                                val signalBars = when {
+                                                    !hasLiveSignal -> 0
+                                                    dev.smoothedRssi >= -56f -> 4
+                                                    dev.smoothedRssi >= -68f -> 3
+                                                    dev.smoothedRssi >= -80f -> 2
+                                                    else -> 1
+                                                }
+                                                val barColor = when (signalBars) {
+                                                    4 -> PixelGreen
+                                                    3 -> MaterialTheme.colorScheme.primary
+                                                    2 -> MaterialTheme.colorScheme.tertiary
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                                Surface(
+                                                    onClick = {
+                                                        val target = BluetoothCarDevice(
+                                                            address = dev.address,
+                                                            name = dev.name,
+                                                            deviceType = if (dev.isBle) "BLE Device" else "Bluetooth",
+                                                            isMonitoredCar = false
+                                                        )
+                                                        viewModel.stopNearbyBtScan()
+                                                        viewModel.startBtProximityFinder(
+                                                            device = target,
+                                                            useActiveSpotGps = dev.isPaired
+                                                        )
+                                                        viewModel.selectTab(AppTab.COMPASS_RADAR)
+                                                    },
+                                                    shape = RoundedCornerShape(16.dp),
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .testTag("dev_bt_nearby_item_${dev.address}")
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier
+                                                            .fillMaxWidth()
+                                                            .padding(horizontal = 12.dp, vertical = 10.dp),
+                                                        verticalAlignment = Alignment.CenterVertically,
+                                                        horizontalArrangement = Arrangement.SpaceBetween
+                                                    ) {
+                                                        Column(modifier = Modifier.weight(1f)) {
+                                                            Row(
+                                                                verticalAlignment = Alignment.CenterVertically,
+                                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = dev.name,
+                                                                    style = MaterialTheme.typography.bodyMedium,
+                                                                    fontWeight = FontWeight.SemiBold,
+                                                                    color = MaterialTheme.colorScheme.onSurface,
+                                                                    maxLines = 1,
+                                                                    overflow = TextOverflow.Ellipsis,
+                                                                    modifier = Modifier.weight(1f, fill = false)
+                                                                )
+                                                                if (dev.isPaired) {
+                                                                    Surface(
+                                                                        shape = CircleShape,
+                                                                        color = MaterialTheme.colorScheme.primaryContainer
+                                                                    ) {
+                                                                        Text(
+                                                                            text = "Paired",
+                                                                            fontSize = 10.sp,
+                                                                            fontWeight = FontWeight.Bold,
+                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
+                                                                        )
+                                                                    }
+                                                                }
+                                                            }
+                                                            val metaText = if (hasLiveSignal) {
+                                                                val distLabel = if (dev.distanceMeters < 10f) {
+                                                                    String.format(java.util.Locale.US, "~%.1fm", dev.distanceMeters)
+                                                                } else {
+                                                                    "~${dev.distanceMeters.toInt()}m"
+                                                                }
+                                                                "$distLabel • ${dev.smoothedRssi.toInt()} dBm • ${dev.address.takeLast(8)}"
+                                                            } else {
+                                                                "Paired • Tap to actively track signal"
+                                                            }
+                                                            Text(
+                                                                text = metaText,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (hasLiveSignal) barColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                                                maxLines = 1,
+                                                                overflow = TextOverflow.Ellipsis
+                                                            )
+                                                        }
+
+                                                        Spacer(modifier = Modifier.width(8.dp))
+
+                                                        // 4-bar live signal meter + Track chip
+                                                        Row(
+                                                            verticalAlignment = Alignment.Bottom,
+                                                            horizontalArrangement = Arrangement.spacedBy(2.dp),
+                                                            modifier = Modifier.padding(end = 8.dp)
+                                                        ) {
+                                                            for (b in 1..4) {
+                                                                Box(
+                                                                    modifier = Modifier
+                                                                        .width(3.5.dp)
+                                                                        .height((5 + b * 3).dp)
+                                                                        .background(
+                                                                            color = if (b <= signalBars) barColor else MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.45f),
+                                                                            shape = RoundedCornerShape(2.dp)
+                                                                        )
+                                                                )
+                                                            }
+                                                        }
+
+                                                        Surface(
+                                                            shape = CircleShape,
+                                                            color = MaterialTheme.colorScheme.primary,
+                                                            modifier = Modifier.height(30.dp)
+                                                        ) {
+                                                            Box(
+                                                                contentAlignment = Alignment.Center,
+                                                                modifier = Modifier.padding(horizontal = 10.dp)
+                                                            ) {
+                                                                Text(
+                                                                    text = "Find",
+                                                                    fontSize = 11.sp,
+                                                                    fontWeight = FontWeight.Bold,
+                                                                    color = MaterialTheme.colorScheme.onPrimary
+                                                                )
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
             }
 
             item {
@@ -304,8 +613,8 @@ fun DeveloperOptionsScreen(
 
             item {
                 DeveloperOptionSimpleRow(
-                    title = "Geofence with Bluetooth save",
-                    subtitle = "Allow geofence feature to work even if location was automatically saved by Bluetooth",
+                    title = "Walk Away with Bluetooth save",
+                    subtitle = "Allow Walk Away auto-save to still trigger even if location was automatically saved by Bluetooth",
                     icon = Icons.Default.LocationOn,
                     checked = isGeofenceAfterBtEnabled,
                     onCheckedChange = { viewModel.setDevGeofenceAfterBtEnabled(it) },
@@ -333,6 +642,51 @@ fun DeveloperOptionsScreen(
                     onCheckedChange = { viewModel.setDevFunSettingsIcons(it) },
                     testTag = "toggle_dev_fun_settings_icons"
                 )
+            }
+
+            item {
+                val isCurrentlyDark = MaterialTheme.colorScheme.background.luminance() < 0.5f
+                Column(
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    DeveloperOptionSimpleRow(
+                        title = "Smooth dark / light mode transition",
+                        subtitle = "Fast, smooth transitioning animation from dark mode to light mode and vice versa",
+                        icon = Icons.Default.BrightnessAuto,
+                        checked = isSmoothThemeTransitionEnabled,
+                        onCheckedChange = { viewModel.setDevSmoothThemeTransitionEnabled(it) },
+                        testTag = "toggle_dev_smooth_theme_transition"
+                    )
+
+                    AnimatedVisibility(
+                        visible = isSmoothThemeTransitionEnabled,
+                        enter = expandVertically() + fadeIn(),
+                        exit = shrinkVertically() + fadeOut()
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 6.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            com.example.ui.components.CarBluetoothArtworkBanner(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(128.dp)
+                            )
+
+                            DevTimerStyleButton(
+                                text = if (isCurrentlyDark) "Transition to Light Mode" else "Transition to Dark Mode",
+                                icon = Icons.Default.BrightnessAuto,
+                                onClick = {
+                                    val nextMode = if (isCurrentlyDark) AppThemeMode.LIGHT else AppThemeMode.DARK
+                                    viewModel.setThemeMode(nextMode)
+                                },
+                                testTag = "button_dev_test_smooth_theme_transition"
+                            )
+                        }
+                    }
+                }
             }
 
             item {
@@ -538,6 +892,16 @@ fun DeveloperOptionsScreen(
                                     testTag = "button_dev_apply_and_navigate_custom_coords"
                                 )
                             }
+
+                            DevTimerStyleButton(
+                                text = "Select / Add on Map",
+                                icon = Icons.Default.Map,
+                                onClick = { showFarAwayMapPicker = true },
+                                pillColor = MaterialTheme.colorScheme.tertiaryContainer,
+                                pillTextColor = MaterialTheme.colorScheme.onTertiaryContainer,
+                                isFullWidth = true,
+                                testTag = "button_dev_open_far_away_map"
+                            )
                         }
                     }
                 }
@@ -577,17 +941,17 @@ fun DeveloperOptionsScreen(
             }
 
 
-            // Test Geofence Auto-Park
+            // Test Walk Away Auto-Park
             item {
                 Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
                     DevTimerStyleButton(
-                        text = "Test Geofence auto-park",
+                        text = "Test Walk Away auto-park",
                         icon = Icons.Default.LocationOn,
                         onClick = {
                             viewModel.simulateGeofenceExit()
                             android.widget.Toast.makeText(
                                 context,
-                                "Simulated walking departure from car (Geofence exit triggered)",
+                                "Simulated walking after driving (Walk Away triggered)",
                                 android.widget.Toast.LENGTH_SHORT
                             ).show()
                         },
@@ -611,6 +975,56 @@ fun DeveloperOptionsScreen(
                             ).show()
                         },
                         testTag = "action_dev_test_bt_autopark"
+                    )
+                }
+            }
+
+            // Test No GPS Signal Popup
+            item {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    DevTimerStyleButton(
+                        text = "Test No GPS Signal popup",
+                        icon = Icons.Default.LocationOff,
+                        onClick = {
+                            viewModel.triggerDevGpsSignalErrorDialog(
+                                type = GpsSignalErrorType.NO_SIGNAL
+                            )
+                        },
+                        testTag = "action_dev_test_no_gps_signal_popup"
+                    )
+                }
+            }
+
+            // Test Weak GPS Signal Popup
+            item {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    DevTimerStyleButton(
+                        text = "Test Weak GPS Signal popup",
+                        icon = Icons.Default.GpsNotFixed,
+                        onClick = {
+                            viewModel.triggerDevGpsSignalErrorDialog(
+                                type = GpsSignalErrorType.WEAK_SIGNAL,
+                                accuracyMeters = 100f
+                            )
+                        },
+                        testTag = "action_dev_test_weak_gps_signal_popup"
+                    )
+                }
+            }
+
+            // Test Underground Signal Popup
+            item {
+                Box(modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+                    DevTimerStyleButton(
+                        text = "Test Underground popup",
+                        icon = Icons.Default.Layers,
+                        onClick = {
+                            viewModel.triggerDevGpsSignalErrorDialog(
+                                type = GpsSignalErrorType.UNDERGROUND,
+                                accuracyMeters = 120f
+                            )
+                        },
+                        testTag = "action_dev_test_underground_popup"
                     )
                 }
             }

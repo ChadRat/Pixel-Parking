@@ -31,6 +31,9 @@ interface ParkingSpotDao {
     @Insert(onConflict = OnConflictStrategy.REPLACE)
     suspend fun insertSpot(spot: ParkingSpot): Long
 
+    @Insert(onConflict = OnConflictStrategy.REPLACE)
+    suspend fun insertAllSpots(spots: List<ParkingSpot>)
+
     @Update
     suspend fun updateSpot(spot: ParkingSpot)
 

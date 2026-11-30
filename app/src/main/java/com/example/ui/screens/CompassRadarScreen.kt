@@ -97,6 +97,7 @@ import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.entity.ParkingSpot
 import com.example.data.entity.isBluetoothEntry
+import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import com.example.sensor.CompassState
 import com.example.sensor.LocationHelper
@@ -118,6 +119,7 @@ fun CompassRadarScreen(
     isTabSelected: Boolean = true,
     onBack: () -> Unit = {},
     onUserInteraction: () -> Unit = {},
+    onMapOpenChanged: (Boolean) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -126,8 +128,13 @@ fun CompassRadarScreen(
     var showEditNoteDialog by remember { mutableStateOf(false) }
     var showNoSpotAlert by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
+    var showFarAwayMapPicker by remember { mutableStateOf(false) }
     var currentNoteText by remember { mutableStateOf(activeSpot?.note ?: "") }
     var isInterferenceDismissed by remember { mutableStateOf(false) }
+
+    LaunchedEffect(showFarAwayMapPicker) {
+        onMapOpenChanged(showFarAwayMapPicker)
+    }
 
     LaunchedEffect(compassState.hasMagneticInterference, compassState.needsCalibration) {
         if (!compassState.hasMagneticInterference && !compassState.needsCalibration) {
@@ -141,6 +148,10 @@ fun CompassRadarScreen(
     val showTimerDialog by viewModel.showTimerDialog.collectAsStateWithLifecycle()
     val carBadgeStyle by viewModel.carBadgeStyle.collectAsStateWithLifecycle()
     val capyVariant by viewModel.capyVariant.collectAsStateWithLifecycle()
+    val allSpots by viewModel.allSpots.collectAsStateWithLifecycle()
+    val isCustomCoordsEnabled by viewModel.isCustomFarAwayCoordsEnabled.collectAsStateWithLifecycle()
+    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
+    val isGreek = appLanguage == com.example.ui.i18n.AppLanguage.GREEK
 
     DisposableEffect(isTabSelected) {
         if (isTabSelected) {
@@ -165,19 +176,25 @@ fun CompassRadarScreen(
 
     val isAligned = effectiveIsAligned
     val localeSep = java.text.DecimalFormatSymbols.getInstance().decimalSeparator
-    val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
     val distanceUnit by viewModel.distanceUnit.collectAsStateWithLifecycle()
     val isImperial = appLanguage == com.example.ui.i18n.AppLanguage.ENGLISH && distanceUnit == com.example.sensor.DistanceUnit.IMPERIAL
 
     val distanceDisplay = if (isBtMode) {
-        if (isImperial) {
+        if (!btProximityState.hasSignalLock) {
+            "Scanning..."
+        } else if (isImperial) {
             val feet = btProximityState.distanceMeters * 3.28084f
-            if (feet < 6f) "< 6 ft" else "${feet.toInt()} ft"
+            when {
+                feet < 2.0f -> "< 2 ft"
+                feet < 15.0f -> String.format(java.util.Locale.US, "%.1f ft", feet).replace('.', localeSep)
+                else -> "${feet.toInt()} ft"
+            }
         } else {
-            if (btProximityState.distanceMeters < 2f) {
-                "< 2 ${strings.meters}"
-            } else {
-                "${btProximityState.distanceMeters.toInt()} ${strings.meters}"
+            val d = btProximityState.distanceMeters
+            when {
+                d < 0.6f -> "< 0${localeSep}6 ${strings.meters}"
+                d < 10.0f -> String.format(java.util.Locale.US, "%.1f %s", d, strings.meters).replace('.', localeSep)
+                else -> "${d.toInt()} ${strings.meters}"
             }
         }
     } else when {
@@ -227,15 +244,17 @@ fun CompassRadarScreen(
 
     val isDeviceRenamed = associatedDevice?.isCustomRenamed == true && associatedDevice.name.isNotBlank()
 
-    // Dynamic proximity status title matching Google Find My Device UI
+    // Dynamic proximity status title matching AirTag / Google Find Hub precision UI
     val proximityStatus: String? = if (isBtMode) {
-        when (btProximityState.signalTier) {
-            com.example.sensor.BtSignalTier.IMMEDIATE -> strings.carIsHere
-            com.example.sensor.BtSignalTier.VERY_CLOSE -> strings.carVeryClose
-            com.example.sensor.BtSignalTier.CLOSE -> strings.carVeryClose
-            com.example.sensor.BtSignalTier.MODERATE -> strings.walkInThisDirection
-            com.example.sensor.BtSignalTier.WEAK -> strings.alignPhone
-            com.example.sensor.BtSignalTier.SEARCHING -> "Searching Bluetooth signal..."
+        when {
+            !btProximityState.hasSignalLock -> btProximityState.statusText
+            btProximityState.signalTier == com.example.sensor.BtSignalTier.IMMEDIATE -> "Right here!"
+            btProximityState.signalTier == com.example.sensor.BtSignalTier.VERY_CLOSE -> "Very close • Almost there"
+            btProximityState.trend == com.example.sensor.BtProximityTrend.GETTING_CLOSER -> "Getting closer • Keep going"
+            btProximityState.trend == com.example.sensor.BtProximityTrend.MOVING_AWAY -> "Signal fading • Turn around"
+            btProximityState.signalTier == com.example.sensor.BtSignalTier.CLOSE -> "Close by • Signal strong"
+            btProximityState.signalTier == com.example.sensor.BtSignalTier.MODERATE -> "Signal locked • Walk to refine"
+            else -> "Weak signal • Keep moving"
         }
     } else when {
         activeSpot == null -> strings.noSpotsFound
@@ -572,12 +591,55 @@ fun CompassRadarScreen(
                             )
                         }
 
+                        // 3. Select / Add Spot on Map (when Far Away Spot option is enabled)
+                        if (isCustomCoordsEnabled) {
+                            HorizontalDivider(
+                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
+                                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
+                            )
+
+                            DropdownMenuItem(
+                                text = {
+                                    Text(
+                                        text = if (isGreek) "Επιλογή / Προσθήκη στον Χάρτη" else "Select / Add on Map",
+                                        style = MaterialTheme.typography.bodyMedium,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface
+                                    )
+                                },
+                                leadingIcon = {
+                                    Surface(
+                                        shape = RoundedCornerShape(10.dp),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Icon(
+                                                imageVector = Icons.Default.Map,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                },
+                                onClick = {
+                                    showMenu = false
+                                    showFarAwayMapPicker = true
+                                },
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(14.dp))
+                                    .testTag("menu_select_add_spot_map")
+                            )
+                        }
+
                         HorizontalDivider(
                             modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp),
                             color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.25f)
                         )
 
-                        // 3. Mark Car Found
+                        // 4. Mark Car Found
                         DropdownMenuItem(
                             text = {
                                 Text(
@@ -617,71 +679,169 @@ fun CompassRadarScreen(
                 }
             }
 
-            // BLUETOOTH PROXIMITY FINDER ACTIVE BANNER
+            // BLUETOOTH PRECISION PROXIMITY FINDER TELEMETRY BANNER
             AnimatedVisibility(
                 visible = isBtMode,
                 enter = fadeIn() + slideInVertically { -it / 2 },
                 exit = fadeOut() + slideOutVertically { -it / 2 }
             ) {
+                val isImmediateOrVeryClose = btProximityState.signalTier == com.example.sensor.BtSignalTier.IMMEDIATE ||
+                    btProximityState.signalTier == com.example.sensor.BtSignalTier.VERY_CLOSE
+                val bannerContainerColor = if (isImmediateOrVeryClose) {
+                    PixelGreen.copy(alpha = 0.16f)
+                } else {
+                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                }
+                val bannerAccentColor = if (isImmediateOrVeryClose) {
+                    PixelGreen
+                } else {
+                    MaterialTheme.colorScheme.primary
+                }
                 Surface(
-                    onClick = { viewModel.stopBtProximityFinder() },
-                    shape = RoundedCornerShape(20.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
+                    shape = RoundedCornerShape(22.dp),
+                    color = bannerContainerColor,
+                    border = BorderStroke(1.dp, bannerAccentColor.copy(alpha = 0.28f)),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 6.dp)
+                        .padding(horizontal = 16.dp, vertical = 4.dp)
                         .testTag("bt_proximity_active_banner")
                 ) {
-                    Row(
-                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 14.dp, vertical = 10.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         Row(
+                            modifier = Modifier.fillMaxWidth(),
                             verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(10.dp),
-                            modifier = Modifier.weight(1f)
+                            horizontalArrangement = Arrangement.SpaceBetween
                         ) {
-                            Surface(
-                                shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(30.dp)
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                modifier = Modifier.weight(1f)
                             ) {
-                                Box(contentAlignment = Alignment.Center) {
-                                    Icon(
-                                        imageVector = Icons.Default.BluetoothSearching,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(16.dp)
+                                Surface(
+                                    shape = CircleShape,
+                                    color = bannerAccentColor,
+                                    modifier = Modifier.size(32.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.BluetoothSearching,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.onPrimary,
+                                            modifier = Modifier.size(17.dp)
+                                        )
+                                    }
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = btProximityState.signalSource,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = bannerAccentColor
+                                        )
+                                        if (btProximityState.hasSignalLock) {
+                                            Text(
+                                                text = "• ${btProximityState.smoothedRssi} dBm • ${btProximityState.signalStrengthPercent}%",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.SemiBold,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                    Text(
+                                        text = btProximityState.guidanceHint,
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
                                     )
                                 }
                             }
-                            Column {
-                                Text(
-                                    text = btProximityState.targetDevice?.name ?: "Bluetooth Proximity Finder",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    fontWeight = FontWeight.Bold,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = btProximityState.statusText,
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                )
+
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                if (btProximityState.hasSignalLock) {
+                                    Surface(
+                                        onClick = {
+                                            if (viewModel.calibrateBtProximityAt1Meter()) {
+                                                Toast.makeText(
+                                                    context,
+                                                    "Calibrated 1m reference (${btProximityState.smoothedRssi} dBm)",
+                                                    Toast.LENGTH_SHORT
+                                                ).show()
+                                            }
+                                        },
+                                        shape = RoundedCornerShape(12.dp),
+                                        color = MaterialTheme.colorScheme.surface.copy(alpha = 0.75f),
+                                        modifier = Modifier.testTag("bt_proximity_calibrate_1m_btn")
+                                    ) {
+                                        Text(
+                                            text = "1m Cal",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            fontWeight = FontWeight.Bold,
+                                            color = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 5.dp)
+                                        )
+                                    }
+                                }
+                                IconButton(
+                                    onClick = { viewModel.stopBtProximityFinder() },
+                                    modifier = Modifier
+                                        .size(30.dp)
+                                        .testTag("bt_proximity_close_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Exit Bluetooth Search",
+                                        tint = MaterialTheme.colorScheme.onSurface,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
                             }
                         }
 
-                        IconButton(
-                            onClick = { viewModel.stopBtProximityFinder() },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(
-                                imageVector = Icons.Default.Close,
-                                contentDescription = "Exit Bluetooth Search",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
+                        // Compact real-time RSSI sparkline bar when packets are flowing
+                        if (btProximityState.rssiHistory.size >= 2) {
+                            val sparkColor = bannerAccentColor
+                            val history = btProximityState.rssiHistory
+                            androidx.compose.foundation.Canvas(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(22.dp)
+                                    .clip(RoundedCornerShape(8.dp))
+                                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.45f))
+                            ) {
+                                val count = history.size
+                                val stepX = if (count > 1) size.width / (count - 1).toFloat() else size.width
+                                val path = androidx.compose.ui.graphics.Path()
+                                history.forEachIndexed { idx, rssi ->
+                                    val norm = ((rssi.coerceIn(-95, -38) + 95f) / 57f).coerceIn(0f, 1f)
+                                    val x = idx * stepX
+                                    val y = size.height - (norm * (size.height - 6.dp.toPx()) + 3.dp.toPx())
+                                    if (idx == 0) path.moveTo(x, y) else path.lineTo(x, y)
+                                }
+                                drawPath(
+                                    path = path,
+                                    color = sparkColor,
+                                    style = androidx.compose.ui.graphics.drawscope.Stroke(
+                                        width = 2.2.dp.toPx(),
+                                        cap = androidx.compose.ui.graphics.StrokeCap.Round,
+                                        join = androidx.compose.ui.graphics.StrokeJoin.Round
+                                    )
+                                )
+                            }
                         }
                     }
                 }
@@ -762,6 +922,18 @@ fun CompassRadarScreen(
                 telemetry.distanceCoveredProgress
             }
 
+            val btRadarAccent = if (isBtMode) {
+                when {
+                    !btProximityState.hasSignalLock -> MaterialTheme.colorScheme.secondary
+                    btProximityState.signalTier == com.example.sensor.BtSignalTier.IMMEDIATE ||
+                        btProximityState.signalTier == com.example.sensor.BtSignalTier.VERY_CLOSE -> PixelGreen
+                    btProximityState.trend == com.example.sensor.BtProximityTrend.MOVING_AWAY -> MaterialTheme.colorScheme.tertiary
+                    else -> MaterialTheme.colorScheme.primary
+                }
+            } else {
+                null
+            }
+
             // CENTER FIND MY DEVICE SCALLOPED PROXIMITY BADGE WITH FIXED DIRECTIONAL ARROW
             CompassRadarNeedle(
                 relativeArrowAngle = effectiveRelativeArrowAngle,
@@ -770,6 +942,10 @@ fun CompassRadarScreen(
                 isAlignedWithTarget = isAligned,
                 hasActiveTarget = effectiveHasTarget,
                 distanceCoveredProgress = distanceCoveredProgress,
+                isBtProximityMode = isBtMode,
+                polarSectorStrengths = if (isBtMode) btProximityState.sectorStrengths else null,
+                hasSignalLock = if (isBtMode) btProximityState.hasSignalLock else true,
+                accentColorOverride = btRadarAccent,
                 modifier = Modifier.size(adaptiveRadarSize)
             )
 
@@ -787,8 +963,12 @@ fun CompassRadarScreen(
 
             // CONFIGURED FLOOR (Displayed below the meters in active navigation)
             val configuredFloor = activeSpot?.floorLevel?.trim().orEmpty()
-            val isAutoBtOrWalkAway = activeSpot != null && (activeSpot.isBluetoothEntry || activeSpot.isGeofenceEntry)
-            if (activeSpot != null && !isAutoBtOrWalkAway && isFloorConfigured(configuredFloor)) {
+            val isLegacyFarAwayDefaultFloor = activeSpot != null &&
+                activeSpot.isCustomFarAwayEntry &&
+                (configuredFloor == "Ground Level" || configuredFloor == "Ισόγειο") &&
+                (activeSpot.note == "Dev Custom Coordinates" || activeSpot.note.contains("Shared Maps Link", ignoreCase = true))
+            val isAutoBtOrWalkAway = activeSpot != null && (activeSpot.isBluetoothEntry || activeSpot.isGeofenceEntry || isLegacyFarAwayDefaultFloor)
+            if (!isBtMode && activeSpot != null && !isAutoBtOrWalkAway && isFloorConfigured(configuredFloor)) {
                 val displayFloor = localizeFloor(configuredFloor, strings)
                 Spacer(modifier = Modifier.height(4.dp))
                 Surface(
@@ -825,13 +1005,44 @@ fun CompassRadarScreen(
                     text = proximityStatus,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.SemiBold,
-                    color = if (telemetry.distanceMeters <= 5.0f && telemetry.hasActiveTarget) {
+                    color = if (isBtMode) {
+                        when {
+                            btProximityState.signalTier == com.example.sensor.BtSignalTier.IMMEDIATE ||
+                                btProximityState.signalTier == com.example.sensor.BtSignalTier.VERY_CLOSE ||
+                                btProximityState.trend == com.example.sensor.BtProximityTrend.GETTING_CLOSER -> PixelGreen
+                            btProximityState.trend == com.example.sensor.BtProximityTrend.MOVING_AWAY -> MaterialTheme.colorScheme.error
+                            else -> MaterialTheme.colorScheme.primary
+                        }
+                    } else if (telemetry.distanceMeters <= 5.0f && telemetry.hasActiveTarget) {
                         PixelGreen
                     } else {
                         MaterialTheme.colorScheme.primary
                     },
                     textAlign = TextAlign.Center
                 )
+            }
+
+            if (isBtMode && btProximityState.hasSignalLock) {
+                Spacer(modifier = Modifier.height(6.dp))
+                val confPct = (btProximityState.directionConfidence * 100f).toInt().coerceIn(0, 100)
+                val trendDeltaText = when (btProximityState.trend) {
+                    com.example.sensor.BtProximityTrend.GETTING_CLOSER -> "Hotter (+${String.format(java.util.Locale.US, "%.1f", btProximityState.trendDeltaDbm)} dBm)"
+                    com.example.sensor.BtProximityTrend.MOVING_AWAY -> "Colder (${String.format(java.util.Locale.US, "%.1f", btProximityState.trendDeltaDbm)} dBm)"
+                    else -> "Direction confidence: $confPct%"
+                }
+                Surface(
+                    shape = CircleShape,
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier.testTag("bt_proximity_trend_chip")
+                ) {
+                    Text(
+                        text = trendDeltaText,
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 4.dp)
+                    )
+                }
             }
 
             Spacer(modifier = Modifier.height(6.dp))
@@ -952,8 +1163,15 @@ fun CompassRadarScreen(
                 viewModel.openParkingTimer()
             },
             onDismiss = { showEditNoteDialog = false },
-            onSave = { name, floor, note, _, _, _ ->
-                viewModel.updateSpotDetails(activeSpot.id, name, floor, note)
+            onSave = { name, floor, note, _, _, _, photoUri ->
+                viewModel.updateSpotDetails(
+                    id = activeSpot.id,
+                    newName = name,
+                    newFloor = floor,
+                    newNote = note,
+                    photoUri = photoUri,
+                    updatePhoto = true
+                )
                 showEditNoteDialog = false
             }
         )
@@ -1077,6 +1295,19 @@ fun CompassRadarScreen(
                 }
             },
             containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        )
+    }
+
+    AnimatedVisibility(
+        visible = showFarAwayMapPicker,
+        enter = fadeIn(animationSpec = tween(240)),
+        exit = fadeOut(animationSpec = tween(200))
+    ) {
+        HistoryHeatmapMapScreen(
+            viewModel = viewModel,
+            spots = allSpots,
+            onBack = { showFarAwayMapPicker = false },
+            isFarAwayPickerMode = true
         )
     }
 }

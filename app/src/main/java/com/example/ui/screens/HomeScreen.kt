@@ -2,8 +2,14 @@ package com.example.ui.screens
 
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.slideInVertically
+import androidx.compose.runtime.LaunchedEffect
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -87,6 +93,7 @@ import com.example.data.entity.isBluetoothEntry
 import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import com.example.data.entity.isUndergroundFallback
+import com.example.data.entity.undergroundEntrySource
 import com.example.ui.components.CustomFarAwayIcon
 import com.example.ui.components.EditSpotDialog
 import com.example.ui.components.GeofenceIcon
@@ -301,8 +308,16 @@ fun HomeScreen(
             viewModel = viewModel,
             onOpenTimer = { viewModel.openParkingTimer() },
             onDismiss = { showNewParkDialog = false },
-            onSave = { name, floor, note, customLat, customLng, customAddress ->
-                viewModel.saveCurrentLocationAsParking(name, floor, note, customLat, customLng, customAddress)
+            onSave = { name, floor, note, customLat, customLng, customAddress, photoUri ->
+                viewModel.saveCurrentLocationAsParking(
+                    spotName = name,
+                    floorLevel = floor,
+                    note = note,
+                    customLat = customLat,
+                    customLng = customLng,
+                    customAddress = customAddress,
+                    photoUri = photoUri
+                )
             }
         )
     }
@@ -321,7 +336,7 @@ fun EmptyParkingStateCard(
     currentLocation: android.location.Location?,
     currentAddress: String,
     isGpsRefreshing: Boolean,
-    carBadgeStyle: com.example.ui.components.CarBadgeStyle = com.example.ui.components.CarBadgeStyle.CINEMATIC,
+    carBadgeStyle: com.example.ui.components.CarBadgeStyle = com.example.ui.components.CarBadgeStyle.MATERIAL,
     capyVariant: com.example.ui.components.CapyVariant = com.example.ui.components.CapyVariant.BABY,
     isTimerRunning: Boolean = false,
     timerRemainingSeconds: Long = 0L,
@@ -373,18 +388,50 @@ fun EmptyParkingStateCard(
                 )
             }
 
-            Text(
-                text = if (hasActiveSpot) {
-                    if (activeSpot?.isUndergroundFallback == true) (activeSpot?.note?.ifBlank { null } ?: strings.undergroundSafeguardNotificationTitle)
-                    else if (activeSpot?.isCustomFarAwayEntry == true) strings.customFarAwaySaved
-                    else if (activeSpot?.isGeofenceEntry == true) strings.autoSavedViaGeofence
-                    else if (activeSpot?.isBluetoothEntry == true || activeSpot?.isAutoSaved == true) strings.autoSavedViaBt
-                    else strings.gpsLocationSaved
-                } else strings.noActiveSpotSubtitle,
-                fontSize = 13.sp,
-                color = if (activeSpot?.isUndergroundFallback == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(vertical = 6.dp)
-            )
+            val selectedTab = viewModel?.selectedTab?.collectAsStateWithLifecycle()?.value ?: AppTab.DASHBOARD
+            val isHomeActive = selectedTab == AppTab.DASHBOARD
+            var showNoActiveSubtitle by remember { mutableStateOf(true) }
+
+            LaunchedEffect(isHomeActive, hasActiveSpot) {
+                if (isHomeActive && !hasActiveSpot) {
+                    showNoActiveSubtitle = true
+                    delay(10000L)
+                    showNoActiveSubtitle = false
+                } else if (!isHomeActive) {
+                    showNoActiveSubtitle = true
+                }
+            }
+
+            val smoothSubtitleEasing = remember {
+                androidx.compose.animation.core.CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
+            }
+
+            AnimatedVisibility(
+                visible = hasActiveSpot || showNoActiveSubtitle,
+                enter = fadeIn(tween(durationMillis = 600, easing = smoothSubtitleEasing)) +
+                    expandVertically(
+                        animationSpec = tween(durationMillis = 600, easing = smoothSubtitleEasing),
+                        expandFrom = Alignment.Top
+                    ),
+                exit = fadeOut(tween(durationMillis = 850, easing = smoothSubtitleEasing)) +
+                    shrinkVertically(
+                        animationSpec = tween(durationMillis = 900, easing = smoothSubtitleEasing),
+                        shrinkTowards = Alignment.Top
+                    )
+            ) {
+                Text(
+                    text = if (hasActiveSpot) {
+                        if (activeSpot?.isUndergroundFallback == true) (activeSpot?.note?.ifBlank { null } ?: strings.undergroundSafeguardNotificationTitle)
+                        else if (activeSpot?.isCustomFarAwayEntry == true) strings.customFarAwaySaved
+                        else if (activeSpot?.isGeofenceEntry == true) strings.autoSavedViaGeofence
+                        else if (activeSpot?.isBluetoothEntry == true || activeSpot?.isAutoSaved == true) strings.autoSavedViaBt
+                        else strings.gpsLocationSaved
+                    } else strings.noActiveSpotSubtitle,
+                    fontSize = 13.sp,
+                    color = if (activeSpot?.isUndergroundFallback == true) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 6.dp)
+                )
+            }
 
             // Real-Time Live GPS Status Strip
             Surface(
@@ -546,7 +593,8 @@ fun RecentSpotItem(
                     Box(contentAlignment = Alignment.Center) {
                         if (isUnderground) {
                             UndergroundParkingIcon(
-                                modifier = Modifier.size(22.dp),
+                                source = spot.undergroundEntrySource,
+                                modifier = Modifier.size(24.dp),
                                 tint = MaterialTheme.colorScheme.primary
                             )
                         } else if (isFarAway) {
@@ -605,6 +653,33 @@ fun RecentSpotItem(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!spot.photoUri.isNullOrBlank()) {
+                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
+                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
+                        photoUri = spot.photoUri,
+                        maxDimensionPx = 240
+                    )
+                    if (thumbBitmap != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.foundation.Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = "Parking spot photo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(14.dp))
+                                .clickable { showPhotoViewer = true }
+                                .testTag("recent_spot_photo_thumb_${spot.id}")
+                        )
+                    }
+                    if (showPhotoViewer) {
+                        com.example.ui.components.SpotPhotoLightboxDialog(
+                            photoUri = spot.photoUri,
+                            onDismiss = { showPhotoViewer = false }
+                        )
+                    }
                 }
             }
         }

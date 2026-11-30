@@ -9,7 +9,10 @@
 /.idea/navEditor.xml
 /.idea/assetWizardSettings.xml
 .DS_Store
-/build
+build/
+.build-outputs/
+public/
+app/src/main/assets/wear-release.apk
 /captures
 .externalNativeBuild
 .cxx

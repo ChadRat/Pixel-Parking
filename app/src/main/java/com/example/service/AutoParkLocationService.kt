@@ -22,6 +22,7 @@ import com.example.data.entity.ParkingSpot
 import com.example.notification.ParkingNotificationHelper
 import com.example.receiver.BluetoothDisconnectReceiver
 import com.example.sensor.LocationHelper
+import com.example.sensor.UndergroundEntranceTracker
 import com.example.ui.i18n.getAppStrings
 import com.example.util.BluetoothDeviceHelper
 import kotlinx.coroutines.CoroutineScope
@@ -89,6 +90,7 @@ class AutoParkLocationService : Service() {
             ACTION_STOP_MONITORING -> {
                 isMonitoring = false
                 isWatching = false
+                UndergroundEntranceTracker.stopDrivingMonitor(this)
                 safeCleanupAndStop()
                 return START_NOT_STICKY
             }
@@ -104,6 +106,9 @@ class AutoParkLocationService : Service() {
                 val watchingNotification = ParkingNotificationHelper.buildCarConnectionNotification(this, carName)
                 startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, watchingNotification)
 
+                UndergroundEntranceTracker.clearPendingEntrance(this)
+                UndergroundEntranceTracker.startDrivingMonitor(this)
+
                 serviceScope.launch {
                     try {
                         LocationHelper.warmUpLocation(this@AutoParkLocationService)
@@ -114,6 +119,7 @@ class AutoParkLocationService : Service() {
 
             ACTION_STOP_WATCHING -> {
                 isWatching = false
+                UndergroundEntranceTracker.stopDrivingMonitor(this)
                 if (isMonitoringEnabled(this)) {
                     val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this, null)
                     startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
@@ -325,13 +331,30 @@ class AutoParkLocationService : Service() {
             LocationHelper.getLocationForAutoPark(this) ?: LocationHelper.getBestAvailableInstantFix(this)
         }
 
-        var lat = instantFix?.latitude ?: 0.0
-        var lng = instantFix?.longitude ?: 0.0
-        var alt = instantFix?.altitude ?: 0.0
-        var accuracy = instantFix?.accuracy ?: 60f
+        val referenceSpot = repository.getActiveSpotDirect() ?: repository.getMostRecentSpotDirect()
+        val undergroundResolution = if (simLat == 0.0 && simLng == 0.0) {
+            UndergroundEntranceTracker.resolveUndergroundEntranceForParking(
+                context = this,
+                currentLoc = instantFix,
+                referenceSpotTimestamp = referenceSpot?.timestamp ?: 0L
+            )
+        } else {
+            com.example.sensor.ResolvedUndergroundParking(isUnderground = false)
+        }
+        UndergroundEntranceTracker.stopDrivingMonitor(this)
+
+        val isUndergroundFallback = undergroundResolution.isUnderground
+        var lat = if (isUndergroundFallback) undergroundResolution.latitude else (instantFix?.latitude ?: 0.0)
+        var lng = if (isUndergroundFallback) undergroundResolution.longitude else (instantFix?.longitude ?: 0.0)
+        var alt = if (isUndergroundFallback) undergroundResolution.altitude else (instantFix?.altitude ?: 0.0)
+        var accuracy = if (isUndergroundFallback) undergroundResolution.accuracy else (instantFix?.accuracy ?: 60f)
 
         val spotFloor = ""
-        val spotNote = strings.bluetoothDisconnectNote
+        val spotNote = if (isUndergroundFallback) {
+            String.format(strings.undergroundBtFallbackNote, accuracy.toInt().coerceAtLeast(1))
+        } else {
+            strings.bluetoothDisconnectNote
+        }
 
         var savedSpotId: Long = 0L
         var savedSpot: ParkingSpot? = null
@@ -364,6 +387,7 @@ class AutoParkLocationService : Service() {
             savedSpotId = repository.saveNewParkingSpot(spot)
             savedSpot = spot.copy(id = savedSpotId)
 
+            UndergroundEntranceTracker.clearPendingEntrance(this)
             if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(this)) {
                 com.example.geofence.GeofenceManager.clearGpsBuffer(this)
                 com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(this, lat, lng)
@@ -374,7 +398,12 @@ class AutoParkLocationService : Service() {
             } catch (_: Throwable) {}
 
             ParkingNotificationHelper.showCarParkedNotification(this, savedSpot)
-            Log.d(TAG, "Stage 1 instant auto-save completed: Spot ID $savedSpotId saved at $initialDisplayAddress (±${accuracy}m)")
+            Log.d(TAG, "Stage 1 instant auto-save completed (underground=$isUndergroundFallback): Spot ID $savedSpotId saved at $initialDisplayAddress (±${accuracy}m)")
+        }
+
+        // If underground entrance was already resolved and saved, never overwrite it with a degraded indoor Stage 2 fix
+        if (isUndergroundFallback && savedSpot != null) {
+            return
         }
 
         // Stage 2: Background GPS Refinement (up to 2.5s)
@@ -468,6 +497,9 @@ class AutoParkLocationService : Service() {
 
     private fun safeCleanupAndStop() {
         try {
+            UndergroundEntranceTracker.stopDrivingMonitor(this)
+        } catch (_: Throwable) {}
+        try {
             BluetoothDisconnectReceiver.resetProcessingState()
         } catch (_: Throwable) {}
         try {
@@ -484,6 +516,9 @@ class AutoParkLocationService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         serviceScope.cancel()
+        try {
+            UndergroundEntranceTracker.stopDrivingMonitor(this)
+        } catch (_: Throwable) {}
         try {
             BluetoothDisconnectReceiver.resetProcessingState()
         } catch (_: Throwable) {}

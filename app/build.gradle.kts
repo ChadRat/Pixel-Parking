@@ -17,8 +17,8 @@ android {
     applicationId = "com.PixelParking.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 70
-    versionName = "0.72"
+    versionCode = 72
+    versionName = "0.74"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
@@ -138,6 +138,7 @@ dependencies {
   // implementation(libs.okhttp)
   implementation(libs.play.services.location)
   implementation(libs.play.services.wearable)
+  implementation(libs.play.services.auth)
   implementation(libs.androidx.work.runtime.ktx)
   // implementation(libs.retrofit)
   testImplementation(libs.androidx.compose.ui.test.junit4)

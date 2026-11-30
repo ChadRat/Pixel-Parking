@@ -18,6 +18,7 @@ import com.example.data.entity.BluetoothCarDevice
 import com.example.data.entity.ParkingSpot
 import com.example.notification.ParkingNotificationHelper
 import com.example.sensor.LocationHelper
+import com.example.sensor.UndergroundEntranceTracker
 import com.example.ui.i18n.getAppStrings
 import com.example.util.BluetoothDeviceHelper
 import kotlinx.coroutines.CoroutineScope
@@ -254,6 +255,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
 
                     if (isCarOrMonitored) {
                         val activeCarName = matched?.name ?: connName ?: "Car Bluetooth"
+                        UndergroundEntranceTracker.clearPendingEntrance(context)
                         com.example.service.AutoParkLocationService.startWatching(context, activeCarName, connAddress)
                     }
 
@@ -463,24 +465,9 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         ) ?: LocationHelper.getBestAvailableInstantFix(context)
                     }
 
-                    var lat = 0.0
-                    var lng = 0.0
-                    var alt = 0.0
-                    var accuracy = 0f
-
-                    if (location != null && (location.latitude != 0.0 || location.longitude != 0.0)) {
-                        lat = location.latitude
-                        lng = location.longitude
-                        alt = location.altitude
-                        accuracy = location.accuracy
-                    } else {
-                        Log.w(TAG, "No valid fresh location fix available for auto-park. Aborting auto-save to avoid saving previous/incorrect location.")
-                        return@withTimeoutOrNull
-                    }
-
                     // In-Transit Motion Safeguard:
                     // If vehicle is moving at driving speed (>= 2.5 m/s ~ 9 km/h), user is actively driving.
-                    if (!isSimulatedDisconnect && location.hasSpeed() && location.speed >= 2.5f) {
+                    if (!isSimulatedDisconnect && location != null && location.hasSpeed() && location.speed >= 2.5f) {
                         Log.w(TAG, "Aborting auto-park: vehicle is moving at driving speed (${location.speed} m/s).")
                         return@withTimeoutOrNull
                     }
@@ -499,29 +486,43 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    // Underground Parking Safeguard Check:
-                    // Only backtrack to entrance fix if:
-                    // 1) GPS accuracy is genuinely degraded (> 80m or satellite lost inside concrete garage)
-                    // 2) There is a reliable entrance fix from the CURRENT drive
-                    // 3) The entrance fix is physically near the current location (< 350m)!
-                    val isDegraded = accuracy > 80.0f
-                    val reliableEntranceFix = if (isDegraded && com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
-                        val fix = com.example.geofence.GeofenceManager.getLastReliableFix(context)
-                        if (fix != null && (referenceSpot == null || fix.timestamp > referenceSpot.timestamp)) {
-                            val dist = FloatArray(1)
-                            Location.distanceBetween(lat, lng, fix.latitude, fix.longitude, dist)
-                            if (dist[0] <= 350f) fix else null
-                        } else null
-                    } else null
-                    val isUndergroundFallback = isDegraded && reliableEntranceFix != null
-                    val origAcc = accuracy
+                    // Underground Parking Entrance Resolution (works for BT disconnect even if Walk Away is OFF,
+                    // and even when GPS has completely blacked out inside a concrete garage!):
+                    val undergroundResolution = if (!isSimulatedDisconnect) {
+                        UndergroundEntranceTracker.resolveUndergroundEntranceForParking(
+                            context = context,
+                            currentLoc = location,
+                            referenceSpotTimestamp = referenceSpot?.timestamp ?: 0L
+                        )
+                    } else {
+                        com.example.sensor.ResolvedUndergroundParking(isUnderground = false)
+                    }
+                    UndergroundEntranceTracker.stopDrivingMonitor(context)
 
-                    if (isUndergroundFallback && reliableEntranceFix != null) {
-                        lat = reliableEntranceFix.latitude
-                        lng = reliableEntranceFix.longitude
-                        alt = reliableEntranceFix.altitude
-                        accuracy = reliableEntranceFix.accuracy
-                        Log.w(TAG, "Bluetooth Disconnect: Underground safeguard active. Degraded accuracy (${origAcc}m). Falling back to entrance fix: ($lat, $lng, ±${accuracy}m)")
+                    val isUndergroundFallback = undergroundResolution.isUnderground
+                    var lat = 0.0
+                    var lng = 0.0
+                    var alt = 0.0
+                    var accuracy = 0f
+
+                    if (isUndergroundFallback) {
+                        lat = undergroundResolution.latitude
+                        lng = undergroundResolution.longitude
+                        alt = undergroundResolution.altitude
+                        accuracy = undergroundResolution.accuracy
+                        Log.w(
+                            TAG,
+                            "Bluetooth Disconnect: Underground entrance confirmed (${undergroundResolution.reason}). " +
+                                "Committing pinpoint entrance: ($lat, $lng, ±${accuracy}m)"
+                        )
+                    } else if (location != null && (location.latitude != 0.0 || location.longitude != 0.0)) {
+                        lat = location.latitude
+                        lng = location.longitude
+                        alt = location.altitude
+                        accuracy = location.accuracy
+                    } else {
+                        Log.w(TAG, "No valid fresh location fix or underground entrance available for auto-park. Aborting auto-save.")
+                        return@withTimeoutOrNull
                     }
 
                     val strings = context.getAppStrings()
@@ -532,7 +533,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     } ?: LocationHelper.formatCoordinates(lat, lng)
 
                     val spotNote = if (isUndergroundFallback) {
-                        String.format(strings.undergroundFallbackNote, origAcc.toInt(), accuracy.toInt())
+                        String.format(strings.undergroundBtFallbackNote, accuracy.toInt().coerceAtLeast(1))
                     } else {
                         strings.bluetoothDisconnectNote
                     }
@@ -563,21 +564,11 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     val newId = repository.saveNewParkingSpot(spot)
                     val savedSpot = spot.copy(id = newId)
 
+                    // Clear temporary underground entrance & rolling buffer now that spot is safely saved
+                    UndergroundEntranceTracker.clearPendingEntrance(context)
                     if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
-                        // Clear the rolling GPS buffer now that car is parked so old entrance fixes do not pollute next trip
                         com.example.geofence.GeofenceManager.clearGpsBuffer(context)
-
-                        // Arm geofence tracking around the Bluetooth-saved parking location
                         com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(context, lat, lng)
-                    }
-
-                    // If underground safeguard was triggered, inform the user
-                    if (isUndergroundFallback) {
-                        try {
-                            val notifTitle = strings.undergroundSafeguardNotificationTitle
-                            val notifMsg = String.format(strings.undergroundSafeguardNotificationText, accuracy.toInt())
-                            ParkingNotificationHelper.showSystemNotification(context, notifTitle, notifMsg)
-                        } catch (_: Throwable) {}
                     }
 
                     // Immediately sync active parking spot to Wear OS companion
@@ -585,9 +576,9 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         com.example.wear.WearDataLayerBridge.getInstance(context).syncParkingSpot(savedSpot)
                     } catch (_: Throwable) {}
 
-                    // Emit exactly ONE clean notification immediately showing street name (or coordinates if remote)
+                    // Emit ONE clear notification (special Underground Entrance explanation when underground, else standard BT saved)
                     ParkingNotificationHelper.showCarParkedNotification(context, savedSpot)
-                    Log.d(TAG, "Successfully auto-parked vehicle '$effectiveDeviceName' ($effectiveDeviceAddress) with ID: $newId at $resolvedAddress (±${accuracy}m)")
+                    Log.d(TAG, "Successfully auto-parked vehicle '$effectiveDeviceName' ($effectiveDeviceAddress) [underground=$isUndergroundFallback] with ID: $newId at $resolvedAddress (±${accuracy}m)")
 
                     // If initial save fell back to coordinates due to network delay, resolve in background and update notification
                     if (LocationHelper.isCoordinatesString(resolvedAddress)) {

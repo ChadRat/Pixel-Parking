@@ -141,6 +141,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        com.example.ui.components.CarBluetoothBannerSession.resetSession()
         enableEdgeToEdge()
         configureHighRefreshRate()
 
@@ -158,6 +159,10 @@ class MainActivity : ComponentActivity() {
             val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
             val textWeight by viewModel.devTextWeight.collectAsStateWithLifecycle()
             val isSimpleScrollEnabled by viewModel.isDevSimpleScrollEnabled.collectAsStateWithLifecycle()
+            val isSmoothThemeTransitionEnabled by viewModel.isDevSmoothThemeTransitionEnabled.collectAsStateWithLifecycle()
+            val isFadeThemeTransitionEnabled by viewModel.isDevFadeThemeTransitionEnabled.collectAsStateWithLifecycle()
+            val isDynamicArtworkEnabled by viewModel.isDevDynamicArtworkEnabled.collectAsStateWithLifecycle()
+            val isArtwork3dHueShiftEnabled by viewModel.isDevArtwork3dHueShiftEnabled.collectAsStateWithLifecycle()
             val strings = remember(appLanguage) { getAppStrings(appLanguage) }
 
             CompositionLocalProvider(
@@ -170,7 +175,11 @@ class MainActivity : ComponentActivity() {
                     oledMode = oledMode,
                     autoSunTheme = autoSunTheme,
                     isDaytime = isDaytime,
-                    textWeight = textWeight
+                    textWeight = textWeight,
+                    smoothThemeTransition = isSmoothThemeTransitionEnabled,
+                    fadeThemeTransition = isFadeThemeTransitionEnabled,
+                    dynamicArtworkEnabled = isDynamicArtworkEnabled,
+                    artwork3dHueShiftEnabled = isArtwork3dHueShiftEnabled
                 ) {
                     PixelParkingApp(viewModel)
                 }
@@ -196,6 +205,9 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        if (!isChangingConfigurations) {
+            com.example.ui.components.CarBluetoothBannerSession.resetSession()
+        }
         viewModel.stopLocationTracking()
         viewModel.stopCompass()
         com.example.ui.screens.MapTileEngine.clearMemoryCache()
@@ -299,6 +311,11 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun PixelParkingApp(viewModel: ParkingViewModel) {
     val context = LocalContext.current
+    val drawer3dPalette = com.example.ui.components.rememberDrawer3dPalette()
+    LaunchedEffect(drawer3dPalette) {
+        delay(120L)
+        com.example.ui.components.Drawer3dEngine.prewarm(drawer3dPalette)
+    }
     val selectedTab by viewModel.selectedTab.collectAsStateWithLifecycle()
     val activeSpot by viewModel.activeSpot.collectAsStateWithLifecycle()
     val allSpots by viewModel.allSpots.collectAsStateWithLifecycle()
@@ -548,7 +565,11 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                             isNavBarVisible = isNavBarVisible,
                             isTabSelected = (selectedTab == AppTab.COMPASS_RADAR),
                             onBack = { viewModel.selectTab(AppTab.DASHBOARD) },
-                            onUserInteraction = { registerWaypointInteraction() }
+                            onUserInteraction = { registerWaypointInteraction() },
+                            onMapOpenChanged = { isOpen ->
+                                isHistoryMapOpen = isOpen
+                                isNavBarVisible = !isOpen
+                            }
                         )
                     }
 
@@ -668,33 +689,67 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
 
 
     gpsSignalError?.let { errorInfo ->
+        val dialogStrings = LocalAppStrings.current
         GpsSignalErrorDialog(
             errorInfo = errorInfo,
             onDismiss = { viewModel.dismissGpsSignalErrorDialog() },
             onTryAgain = {
                 viewModel.dismissGpsSignalErrorDialog()
-                viewModel.refreshCurrentLocation { freshLoc ->
-                    if (freshLoc != null) {
-                        viewModel.saveCurrentLocationAsParking(
-                            spotName = errorInfo.spotName,
-                            floorLevel = errorInfo.floorLevel,
-                            note = errorInfo.note,
-                            customAddress = errorInfo.customAddress
-                        )
-                    }
+                viewModel.refreshCurrentLocation(forceFresh = true) {
+                    viewModel.saveCurrentLocationAsParking(
+                        spotName = errorInfo.spotName,
+                        floorLevel = errorInfo.floorLevel,
+                        note = errorInfo.note,
+                        customAddress = errorInfo.customAddress,
+                        photoUri = errorInfo.photoUri
+                    )
                 }
             },
             onSaveAnyway = {
                 viewModel.dismissGpsSignalErrorDialog()
+                val undergroundFallbackNote = if (
+                    errorInfo.type == com.example.ui.viewmodel.GpsSignalErrorType.UNDERGROUND &&
+                    !errorInfo.note.contains("Underground", ignoreCase = true) &&
+                    !errorInfo.note.contains("Υπόγει", ignoreCase = true)
+                ) {
+                    val label = dialogStrings.undergroundFloorLevel
+                    if (errorInfo.note.isBlank()) label else "${errorInfo.note} • $label"
+                } else {
+                    errorInfo.note
+                }
                 viewModel.saveCurrentLocationAsParking(
                     spotName = errorInfo.spotName,
                     floorLevel = errorInfo.floorLevel,
-                    note = errorInfo.note,
+                    note = undergroundFallbackNote,
                     customLat = errorInfo.customLat,
                     customLng = errorInfo.customLng,
                     customAddress = errorInfo.customAddress,
-                    forceSaveAnyway = true
+                    forceSaveAnyway = true,
+                    photoUri = errorInfo.photoUri
                 )
+            },
+            onSaveEntrance = if (errorInfo.entranceLat != null && errorInfo.entranceLng != null) {
+                {
+                    viewModel.dismissGpsSignalErrorDialog()
+                    val entranceTag = dialogStrings.gpsSignalSaveEntrance
+                    val updatedNote = if (errorInfo.note.isBlank()) {
+                        entranceTag
+                    } else {
+                        "${errorInfo.note} • $entranceTag"
+                    }
+                    viewModel.saveCurrentLocationAsParking(
+                        spotName = errorInfo.spotName,
+                        floorLevel = errorInfo.floorLevel,
+                        note = updatedNote,
+                        customLat = errorInfo.entranceLat,
+                        customLng = errorInfo.entranceLng,
+                        customAddress = errorInfo.customAddress,
+                        forceSaveAnyway = true,
+                        photoUri = errorInfo.photoUri
+                    )
+                }
+            } else {
+                null
             }
         )
     }

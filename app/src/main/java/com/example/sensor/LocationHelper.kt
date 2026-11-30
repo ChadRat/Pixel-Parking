@@ -502,26 +502,33 @@ object LocationHelper {
     }
 
     @SuppressLint("MissingPermission")
-    suspend fun getCurrentLocation(context: Context): Location? = withContext(Dispatchers.IO) {
+    suspend fun getCurrentLocation(
+        context: Context,
+        forceFresh: Boolean = false
+    ): Location? = withContext(Dispatchers.IO) {
         // 1. Try Google Play Services FusedLocationProviderClient
         try {
             val fusedClient: FusedLocationProviderClient = LocationServices.getFusedLocationProviderClient(context)
             
-            // Check fresh cached location first
-            val lastLoc = withTimeoutOrNull(1500L) {
-                suspendCancellableCoroutine<Location?> { cont ->
-                    fusedClient.lastLocation
-                        .addOnSuccessListener { loc ->
-                            if (cont.isActive) cont.resume(loc)
-                        }
-                        .addOnFailureListener {
-                            if (cont.isActive) cont.resume(null)
-                        }
+            // Check fresh cached location first (skipped when forcing an instant fresh retry)
+            val lastLoc = if (!forceFresh) {
+                withTimeoutOrNull(1500L) {
+                    suspendCancellableCoroutine<Location?> { cont ->
+                        fusedClient.lastLocation
+                            .addOnSuccessListener { loc ->
+                                if (cont.isActive) cont.resume(loc)
+                            }
+                            .addOnFailureListener {
+                                if (cont.isActive) cont.resume(null)
+                            }
+                    }
                 }
+            } else {
+                null
             }
 
-            // If last location is very recent (< 2 minutes old), return it immediately
-            if (lastLoc != null && (System.currentTimeMillis() - lastLoc.time) < 120_000L) {
+            // If last location is very recent (< 2 minutes old) and accurate, return it immediately
+            if (!forceFresh && lastLoc != null && (System.currentTimeMillis() - lastLoc.time) < 120_000L) {
                 persistLocation(context, lastLoc)
                 return@withContext lastLoc
             }
@@ -581,25 +588,27 @@ object LocationHelper {
         try {
             val locationManager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
             if (locationManager != null) {
-                val providers = listOf(
-                    LocationManager.GPS_PROVIDER,
-                    LocationManager.NETWORK_PROVIDER,
-                    LocationManager.PASSIVE_PROVIDER
-                )
-                val validLocs = providers.mapNotNull { provider ->
-                    try {
-                        if (locationManager.isProviderEnabled(provider)) {
-                            locationManager.getLastKnownLocation(provider)
-                        } else null
-                    } catch (e: Exception) {
-                        null
+                if (!forceFresh) {
+                    val providers = listOf(
+                        LocationManager.GPS_PROVIDER,
+                        LocationManager.NETWORK_PROVIDER,
+                        LocationManager.PASSIVE_PROVIDER
+                    )
+                    val validLocs = providers.mapNotNull { provider ->
+                        try {
+                            if (locationManager.isProviderEnabled(provider)) {
+                                locationManager.getLastKnownLocation(provider)
+                            } else null
+                        } catch (e: Exception) {
+                            null
+                        }
                     }
-                }
-                if (validLocs.isNotEmpty()) {
-                    val bestLoc = validLocs.minByOrNull { it.accuracy }
-                    if (bestLoc != null) {
-                        persistLocation(context, bestLoc)
-                        return@withContext bestLoc
+                    if (validLocs.isNotEmpty()) {
+                        val bestLoc = validLocs.minByOrNull { it.accuracy }
+                        if (bestLoc != null) {
+                            persistLocation(context, bestLoc)
+                            return@withContext bestLoc
+                        }
                     }
                 }
 

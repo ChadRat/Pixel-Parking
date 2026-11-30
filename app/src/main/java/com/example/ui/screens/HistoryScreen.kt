@@ -101,6 +101,7 @@ import com.example.data.entity.isBluetoothEntry
 import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import com.example.data.entity.isUndergroundFallback
+import com.example.data.entity.undergroundEntrySource
 import com.example.ui.components.CustomFarAwayIcon
 import com.example.ui.components.EditSpotDialog
 import com.example.ui.components.GeofenceIcon
@@ -448,7 +449,7 @@ fun HistoryScreen(
             viewModel = viewModel,
             onOpenTimer = { viewModel.openParkingTimer() },
             onDismiss = { editingSpot = null },
-            onSave = { name, floor, note, customLat, customLng, customAddress ->
+            onSave = { name, floor, note, customLat, customLng, customAddress, photoUri ->
                 editingSpot?.let { spot ->
                     viewModel.updateHistorySpot(
                         id = spot.id,
@@ -457,7 +458,9 @@ fun HistoryScreen(
                         note = note,
                         customLat = customLat,
                         customLng = customLng,
-                        customAddress = customAddress
+                        customAddress = customAddress,
+                        photoUri = photoUri,
+                        updatePhoto = true
                     )
                 }
                 editingSpot = null
@@ -802,7 +805,8 @@ fun HistorySpotCardContent(
                     Box(contentAlignment = Alignment.Center) {
                         if (isUnderground) {
                             UndergroundParkingIcon(
-                                modifier = Modifier.size(20.dp),
+                                source = spot.undergroundEntrySource,
+                                modifier = Modifier.size(22.dp),
                                 tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
                             )
                         } else if (isFarAway) {
@@ -871,6 +875,33 @@ fun HistorySpotCardContent(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!spot.photoUri.isNullOrBlank()) {
+                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
+                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
+                        photoUri = spot.photoUri,
+                        maxDimensionPx = 240
+                    )
+                    if (thumbBitmap != null) {
+                        Spacer(modifier = Modifier.width(10.dp))
+                        androidx.compose.foundation.Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = "Parking spot photo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(44.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showPhotoViewer = true }
+                                .testTag("history_spot_photo_thumb_${spot.id}")
+                        )
+                    }
+                    if (showPhotoViewer) {
+                        com.example.ui.components.SpotPhotoLightboxDialog(
+                            photoUri = spot.photoUri,
+                            onDismiss = { showPhotoViewer = false }
+                        )
+                    }
                 }
             }
 

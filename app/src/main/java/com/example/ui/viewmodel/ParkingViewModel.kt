@@ -6,6 +6,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.location.Location
+import android.location.LocationManager
 import android.net.Uri
 import android.provider.Settings
 import android.widget.Toast
@@ -16,6 +17,7 @@ import com.example.data.entity.BluetoothCarDevice
 import com.example.data.entity.ParkingSpot
 import com.example.data.entity.isBluetoothEntry
 import com.example.data.entity.isGeofenceEntry
+import com.example.data.entity.isUndergroundFallback
 import com.example.data.repository.ParkingRepository
 import com.example.notification.ParkingNotificationHelper
 import com.example.sensor.BluetoothProximityManager
@@ -29,6 +31,7 @@ import com.example.sensor.HapticPatternEvent
 import com.example.sensor.HardwareSensorProfiler
 import com.example.sensor.LocationHelper
 import com.example.sensor.SunCalculator
+import com.example.sensor.UndergroundEntranceTracker
 import com.example.sensor.WaypointHapticMode
 import com.example.service.ParkingRadarService
 import com.example.service.WaypointHapticService
@@ -104,9 +107,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     private val _carBadgeStyle = MutableStateFlow(
         try {
-            CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.CAPY.name) ?: CarBadgeStyle.CAPY.name)
+            CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
         } catch (_: Exception) {
-            CarBadgeStyle.CAPY
+            CarBadgeStyle.MATERIAL
         }
     )
     val carBadgeStyle: StateFlow<CarBadgeStyle> = _carBadgeStyle.asStateFlow()
@@ -255,9 +258,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private val _isDevFunSettingsIcons = MutableStateFlow(prefs.getBoolean("dev_fun_settings_icons", true))
     val isDevFunSettingsIcons: StateFlow<Boolean> = _isDevFunSettingsIcons.asStateFlow()
 
-    // Developer Custom Far Away Coordinates Options (Default disabled)
+    // Developer Smooth Dark/Light Mode Transition Option (Default enabled)
+    private val _isDevSmoothThemeTransitionEnabled = MutableStateFlow(prefs.getBoolean("dev_smooth_theme_transition", true))
+    val isDevSmoothThemeTransitionEnabled: StateFlow<Boolean> = _isDevSmoothThemeTransitionEnabled.asStateFlow()
+
+    // Grounded stock app features (permanently configured, no longer exposed in Developer Options)
+    val isDevFadeThemeTransitionEnabled: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    val isDevDynamicArtworkEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+    val isDevArtwork3dHueShiftEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+
+    // Developer Custom Far Away Coordinates Options (Default enabled)
     private val _isCustomFarAwayCoordsEnabled = MutableStateFlow(
-        prefs.getBoolean("dev_custom_far_away_coords_enabled", false)
+        prefs.getBoolean("dev_custom_far_away_coords_enabled", true)
     )
     val isCustomFarAwayCoordsEnabled: StateFlow<Boolean> = _isCustomFarAwayCoordsEnabled.asStateFlow()
 
@@ -266,12 +278,42 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     )
     val customFarAwayCoordsInput: StateFlow<String> = _customFarAwayCoordsInput.asStateFlow()
 
+    // Grounded stock map & liquid glass visual options (permanently configured)
+    val isDevModernMapStyleEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+    val isDevMaterial3ExpressiveMapEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+    val isDevMapButtons3dHueEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+    val isDevMapButtonsLensWarpEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+    val isDevMapButtonsEdgeScoopEnabled: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+    val isDevMapButtonsLiquidGlassEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
+
+    // Automatic Backup Schedule State (OFF, DAILY, WEEKLY, MONTHLY)
+    private val _autoBackupFrequency = MutableStateFlow(
+        com.example.util.BackupRestoreManager.getSavedAutoBackupFrequency(application)
+    )
+    val autoBackupFrequency: StateFlow<com.example.util.AutoBackupFrequency> = _autoBackupFrequency.asStateFlow()
+
+    private val _lastAutoBackupTimestamp = MutableStateFlow(
+        com.example.util.BackupRestoreManager.getLastAutoBackupTimestamp(application)
+    )
+    val lastAutoBackupTimestamp: StateFlow<Long> = _lastAutoBackupTimestamp.asStateFlow()
+
+    // Exclusive Google Drive Automatic Backup State
+    private val _googleDriveStatus = MutableStateFlow(
+        com.example.util.GoogleDriveBackupManager.getStatus(application)
+    )
+    val googleDriveStatus: StateFlow<com.example.util.GoogleDriveBackupStatus> = _googleDriveStatus.asStateFlow()
+
+    private val _isGoogleDriveBusy = MutableStateFlow(false)
+    val isGoogleDriveBusy: StateFlow<Boolean> = _isGoogleDriveBusy.asStateFlow()
+
     // Developer Waypoint Proximity Fill Simulator State (null = use real GPS progress)
     private val _devSimulatedProgress = MutableStateFlow<Float?>(null)
     val devSimulatedProgress: StateFlow<Float?> = _devSimulatedProgress.asStateFlow()
 
-    // Active Bluetooth Proximity Tracking
+    // Active Bluetooth Proximity Tracking & Live Nearby Device Scanner
     val btProximityState: StateFlow<BtProximityState> = bluetoothProximityManager.proximityState
+    val nearbyBtDevices: StateFlow<List<com.example.sensor.NearbyBtDevice>> = bluetoothProximityManager.nearbyDevices
+    val isNearbyBtScanning: StateFlow<Boolean> = bluetoothProximityManager.isNearbyScanning
 
     val activeBtProximityDevice: StateFlow<BluetoothCarDevice?> = bluetoothProximityManager.proximityState
         .map { it.targetDevice }
@@ -367,6 +409,30 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun dismissGpsSignalErrorDialog() {
         _gpsSignalErrorInfo.value = null
+    }
+
+    fun triggerDevGpsSignalErrorDialog(
+        type: GpsSignalErrorType = GpsSignalErrorType.NO_SIGNAL,
+        accuracyMeters: Float = 100f
+    ) {
+        val currentLoc = _currentLocation.value
+        val devEntranceLat = if (type == GpsSignalErrorType.UNDERGROUND) {
+            lastReliableOutdoorFix?.latitude ?: currentLoc?.latitude
+        } else null
+        val devEntranceLng = if (type == GpsSignalErrorType.UNDERGROUND) {
+            lastReliableOutdoorFix?.longitude ?: currentLoc?.longitude
+        } else null
+        val devEntranceAcc = if (devEntranceLat != null && devEntranceLng != null) {
+            (lastReliableOutdoorFix?.accuracy ?: currentLoc?.accuracy ?: 10f).coerceAtMost(20f)
+        } else null
+
+        _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
+            type = type,
+            accuracyMeters = accuracyMeters,
+            entranceLat = devEntranceLat,
+            entranceLng = devEntranceLng,
+            entranceAccuracyMeters = devEntranceAcc
+        )
     }
 
     private val _isEditSpotSheetOpen = MutableStateFlow(false)
@@ -554,11 +620,128 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private var lastGeocodedLat: Double = Double.NaN
     private var lastGeocodedLng: Double = Double.NaN
     private var lastGeocodedTimeMs: Long = 0L
+    private var lastReliableOutdoorFix: Location? = null
+    private var lastReliableOutdoorFixTimeMs: Long = 0L
+
+    private fun recordReliableOutdoorFix(loc: Location) {
+        UndergroundEntranceTracker.onLocationSample(getApplication(), loc)
+        if (loc.accuracy in 0.001f..20f) {
+            lastReliableOutdoorFix = loc
+            lastReliableOutdoorFixTimeMs = System.currentTimeMillis()
+        }
+    }
+
+    private data class UndergroundDetectionResult(
+        val isUnderground: Boolean,
+        val entranceLat: Double? = null,
+        val entranceLng: Double? = null,
+        val entranceAccuracyMeters: Float? = null
+    )
+
+    private fun detectUndergroundSignal(
+        currentLoc: Location?,
+        floorLevel: String
+    ): UndergroundDetectionResult {
+        val app = getApplication<Application>()
+        val nowMs = System.currentTimeMillis()
+        val trackerResolution = UndergroundEntranceTracker.resolveUndergroundEntranceForParking(
+            context = app,
+            currentLoc = currentLoc
+        )
+        val trackerBestFix = UndergroundEntranceTracker.getBestEntranceFix(app, currentLoc)
+        val geofenceFix = com.example.geofence.GeofenceManager.getLastReliableFix(app)
+        val memFix = lastReliableOutdoorFix?.takeIf {
+            (nowMs - lastReliableOutdoorFixTimeMs) < 15 * 60 * 1000L
+        }
+
+        val entranceLat: Double?
+        val entranceLng: Double?
+        val entranceAlt: Double
+        val entranceAcc: Float?
+        if (trackerResolution.isUnderground) {
+            entranceLat = trackerResolution.latitude
+            entranceLng = trackerResolution.longitude
+            entranceAlt = trackerResolution.altitude
+            entranceAcc = trackerResolution.accuracy
+        } else if (trackerBestFix != null) {
+            entranceLat = trackerBestFix.latitude
+            entranceLng = trackerBestFix.longitude
+            entranceAlt = trackerBestFix.altitude
+            entranceAcc = trackerBestFix.accuracy
+        } else if (geofenceFix != null && (memFix == null || geofenceFix.timestamp >= lastReliableOutdoorFixTimeMs)) {
+            entranceLat = geofenceFix.latitude
+            entranceLng = geofenceFix.longitude
+            entranceAlt = geofenceFix.altitude
+            entranceAcc = geofenceFix.accuracy
+        } else if (memFix != null) {
+            entranceLat = memFix.latitude
+            entranceLng = memFix.longitude
+            entranceAlt = if (memFix.hasAltitude()) memFix.altitude else 0.0
+            entranceAcc = memFix.accuracy
+        } else {
+            entranceLat = null
+            entranceLng = null
+            entranceAlt = 0.0
+            entranceAcc = null
+        }
+
+        val entranceIsNearby = entranceLat != null && entranceLng != null && (
+            currentLoc == null || LocationHelper.calculateDistanceMeters(
+                entranceLat,
+                entranceLng,
+                currentLoc.latitude,
+                currentLoc.longitude
+            ) <= 450f
+        )
+        val validEntranceLat = if (entranceIsNearby) entranceLat else null
+        val validEntranceLng = if (entranceIsNearby) entranceLng else null
+        val validEntranceAcc = if (entranceIsNearby) entranceAcc else null
+
+        val locationManager = app.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+        val isGpsProviderEnabled = try {
+            locationManager?.isProviderEnabled(LocationManager.GPS_PROVIDER) == true
+        } catch (_: Exception) {
+            false
+        }
+
+        val normalizedFloor = floorLevel.trim().lowercase()
+        val isBasementFloorSelected = normalizedFloor.contains("underground") ||
+            normalizedFloor.contains("υπόγει") ||
+            normalizedFloor.contains("basement") ||
+            normalizedFloor.startsWith("b") ||
+            normalizedFloor.startsWith("-") ||
+            normalizedFloor.startsWith("p-")
+
+        val satelliteCount = currentLoc?.extras?.getInt("satellites", -1) ?: -1
+        val isNonGpsCoarseFallback = currentLoc != null &&
+            currentLoc.provider != LocationManager.GPS_PROVIDER &&
+            currentLoc.accuracy >= 85f
+        val hasZeroSatellites = currentLoc != null && satelliteCount == 0 && currentLoc.accuracy > 65f
+        val hasAltitudeDrop = entranceIsNearby &&
+            currentLoc != null &&
+            currentLoc.hasAltitude() &&
+            entranceAlt != 0.0 &&
+            (entranceAlt - currentLoc.altitude) >= 3.0
+
+        val isUnderground = trackerResolution.isUnderground ||
+            entranceIsNearby ||
+            hasAltitudeDrop ||
+            isBasementFloorSelected ||
+            (isGpsProviderEnabled && (isNonGpsCoarseFallback || hasZeroSatellites))
+
+        return UndergroundDetectionResult(
+            isUnderground = isUnderground,
+            entranceLat = validEntranceLat,
+            entranceLng = validEntranceLng,
+            entranceAccuracyMeters = validEntranceAcc
+        )
+    }
 
     fun startLocationTracking() {
         if (locationCallback != null) return
         locationCallback = LocationHelper.startContinuousLocationUpdates(getApplication(), 4000L) { loc ->
             _currentLocation.value = loc
+            recordReliableOutdoorFix(loc)
             updateDaytimeState()
             if (_isGeofenceAutoParkEnabled.value) {
                 com.example.geofence.GeofenceManager.recordCarLocation(
@@ -753,51 +936,83 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         compassSensorManager.dismissCalibration()
     }
 
-    fun refreshCurrentLocation(onComplete: ((Location?) -> Unit)? = null) {
+    fun refreshCurrentLocation(forceFresh: Boolean = false, onComplete: ((Location?) -> Unit)? = null) {
         viewModelScope.launch {
             _isGpsRefreshing.value = true
-            val loc = LocationHelper.getCurrentLocation(getApplication())
+            val loc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = forceFresh)
             if (loc != null) {
                 LocationHelper.persistLocation(getApplication(), loc)
                 _currentLocation.value = loc
+                recordReliableOutdoorFix(loc)
                 updateDaytimeState()
                 val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
                 _currentAddress.value = addr
             }
             _isGpsRefreshing.value = false
-            onComplete?.invoke(_currentLocation.value)
+            onComplete?.invoke(loc ?: _currentLocation.value)
         }
     }
 
     fun saveCurrentLocationAsParking(
         spotName: String = "My Parked Car",
-        floorLevel: String = "Ground Level",
+        floorLevel: String = "",
         note: String = "",
         customLat: Double? = null,
         customLng: Double? = null,
         customAddress: String? = null,
-        forceSaveAnyway: Boolean = false
+        forceSaveAnyway: Boolean = false,
+        photoUri: String? = null
     ) {
         viewModelScope.launch {
             _isGpsRefreshing.value = true
-            val loc = if (customLat != null && customLng != null) {
+            val isCustomCoord = customLat != null && customLng != null
+
+            // Attempt 1: Acquire current location
+            var loc = if (isCustomCoord) {
                 _currentLocation.value
             } else {
                 _currentLocation.value ?: LocationHelper.getCurrentLocation(getApplication())
             }
+
+            // If Attempt 1 failed to acquire an accurate location (null or > 65m accuracy),
+            // immediately retry once (zero delay) with a fresh high-accuracy GPS query before showing any popup.
+            val attempt1Failed = !isCustomCoord && (loc == null || (!forceSaveAnyway && loc.accuracy > 65f))
+            if (attempt1Failed) {
+                val retryLoc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = true)
+                if (retryLoc != null) {
+                    val bestLoc = if (loc == null || retryLoc.accuracy <= loc.accuracy) retryLoc else loc
+                    loc = bestLoc
+                    LocationHelper.persistLocation(getApplication(), bestLoc)
+                    _currentLocation.value = bestLoc
+                    recordReliableOutdoorFix(bestLoc)
+                    updateDaytimeState()
+                }
+            }
+
             val lat = customLat ?: loc?.latitude
             val lng = customLng ?: loc?.longitude
 
+            // Second failure (still no signal after instant retry) -> check underground telemetry, else No Signal popup
             if (lat == null || lng == null) {
+                val underground = if (!isCustomCoord) {
+                    detectUndergroundSignal(loc, floorLevel)
+                } else {
+                    UndergroundDetectionResult(isUnderground = false)
+                }
                 _isGpsRefreshing.value = false
                 _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
-                    type = GpsSignalErrorType.NO_SIGNAL,
+                    type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.NO_SIGNAL,
+                    accuracyMeters = 0f,
                     spotName = spotName,
                     floorLevel = floorLevel,
                     note = note,
                     customLat = customLat,
                     customLng = customLng,
-                    customAddress = customAddress
+                    customAddress = customAddress,
+                    photoUri = photoUri,
+                    entranceLat = underground.entranceLat,
+                    entranceLng = underground.entranceLng,
+                    entranceAccuracyMeters = underground.entranceAccuracyMeters
                 )
                 withContext(Dispatchers.Main) {
                     com.example.notification.ParkingNotificationHelper.showSystemNotification(
@@ -816,18 +1031,27 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 loc?.accuracy ?: 0f
             }
 
-            // Inform user via popup if signal is weak (> 65m accuracy) unless bypassed
+            // Second failure (still weak accuracy > 65m after instant retry) -> check underground telemetry, else Weak Signal popup
             if (!forceSaveAnyway && accuracy > 65f) {
+                val underground = if (!isCustomCoord) {
+                    detectUndergroundSignal(loc, floorLevel)
+                } else {
+                    UndergroundDetectionResult(isUnderground = false)
+                }
                 _isGpsRefreshing.value = false
                 _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
-                    type = GpsSignalErrorType.WEAK_SIGNAL,
+                    type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.WEAK_SIGNAL,
                     accuracyMeters = accuracy,
                     spotName = spotName,
                     floorLevel = floorLevel,
                     note = note,
                     customLat = customLat,
                     customLng = customLng,
-                    customAddress = customAddress
+                    customAddress = customAddress,
+                    photoUri = photoUri,
+                    entranceLat = underground.entranceLat,
+                    entranceLng = underground.entranceLng,
+                    entranceAccuracyMeters = underground.entranceAccuracyMeters
                 )
                 return@launch
             }
@@ -847,8 +1071,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 accuracyMeters = accuracy,
                 address = address,
                 spotName = spotName.ifBlank { "Parked Car" },
-                floorLevel = floorLevel.ifBlank { "Ground Level" },
+                floorLevel = floorLevel.trim(),
                 note = note,
+                photoUri = photoUri?.takeIf { it.isNotBlank() },
                 timestamp = System.currentTimeMillis(),
                 isAutoSaved = false,
                 bluetoothDeviceName = if (customLat != null) "Custom Location" else "Manual GPS Entry",
@@ -858,20 +1083,25 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             val id = repository.saveNewParkingSpot(spot)
             val saved = spot.copy(id = id)
 
+            UndergroundEntranceTracker.clearPendingEntrance(getApplication())
+
             _currentAddress.value = address
             if (loc != null) {
                 _currentLocation.value = loc
+                recordReliableOutdoorFix(loc)
             }
 
             ParkingNotificationHelper.showCarParkedNotification(getApplication(), saved)
             _isGpsRefreshing.value = false
 
-            withContext(Dispatchers.Main) {
-                com.example.notification.ParkingNotificationHelper.showSystemNotification(
-                    getApplication(),
-                    currentStrings.notificationParkingLocationSaved,
-                    address
-                )
+            if (!saved.isUndergroundFallback) {
+                withContext(Dispatchers.Main) {
+                    com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                        getApplication(),
+                        currentStrings.notificationParkingLocationSaved,
+                        address
+                    )
+                }
             }
         }
     }
@@ -881,17 +1111,20 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         newName: String,
         newFloor: String,
         newNote: String,
-        meterMinutes: Int? = null
+        meterMinutes: Int? = null,
+        photoUri: String? = null,
+        updatePhoto: Boolean = false
     ) {
         viewModelScope.launch {
-            val current = activeSpot.value
-            if (current != null && current.id == id) {
+            val current = repository.getSpotById(id) ?: activeSpot.value?.takeIf { it.id == id }
+            if (current != null) {
                 val meterExpiry = meterMinutes?.let { System.currentTimeMillis() + (it * 60 * 1000L) }
                     ?: current.meterExpiryTimestamp
                 val updated = current.copy(
                     spotName = newName,
                     floorLevel = newFloor,
                     note = newNote,
+                    photoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else current.photoUri,
                     meterExpiryTimestamp = meterExpiry
                 )
                 repository.updateParkingSpot(updated)
@@ -912,7 +1145,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         note: String,
         customLat: Double? = null,
         customLng: Double? = null,
-        customAddress: String? = null
+        customAddress: String? = null,
+        photoUri: String? = null,
+        updatePhoto: Boolean = false
     ) {
         viewModelScope.launch {
             val spot = repository.getSpotById(id)
@@ -921,6 +1156,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     spotName = name,
                     floorLevel = floor,
                     note = note,
+                    photoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else spot.photoUri,
                     latitude = customLat ?: spot.latitude,
                     longitude = customLng ?: spot.longitude,
                     address = customAddress ?: spot.address
@@ -965,8 +1201,17 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         if (_devSimulatedProgress.value != null) {
             return _devSimulatedProgress.value!!
         }
+        if (isBtMode) {
+            val state = btProximityState.value
+            if (!state.hasSignalLock) return 0.05f
+            // Blend logarithmic distance progress (0.7m..16m) with real-time RSSI signal %
+            // so the scalloped shape inflates smoothly just like AirTag / Find Hub proximity
+            val distProgress = ((16f - currentDistance.coerceIn(0.7f, 16f)) / (16f - 0.7f)).coerceIn(0f, 1f)
+            val sigProgress = (state.signalStrengthPercent / 100f).coerceIn(0f, 1f)
+            return (distProgress * 0.55f + sigProgress * 0.45f).coerceIn(0.08f, 1.0f)
+        }
         if (currentDistance <= 2.5f) return 1.0f
-        val key = if (isBtMode) "max_dist_bt_proximity" else "max_dist_spot_${spotId ?: 0L}"
+        val key = "max_dist_spot_${spotId ?: 0L}"
         val savedMax = prefs.getFloat(key, 0f)
         val maxDist = if (currentDistance > savedMax) {
             prefs.edit().putFloat(key, currentDistance).apply()
@@ -1388,7 +1633,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _isDevCapyCarsEnabled.value = enabled
         prefs.edit().putBoolean("dev_capy_cars_enabled", enabled).apply()
         if (!enabled && _carBadgeStyle.value == CarBadgeStyle.CAPY) {
-            setCarBadgeStyle(CarBadgeStyle.CINEMATIC)
+            setCarBadgeStyle(CarBadgeStyle.MATERIAL)
         }
     }
 
@@ -1421,6 +1666,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun setDevFunSettingsIcons(enabled: Boolean) {
         _isDevFunSettingsIcons.value = enabled
         prefs.edit().putBoolean("dev_fun_settings_icons", enabled).apply()
+    }
+
+    fun setDevSmoothThemeTransitionEnabled(enabled: Boolean) {
+        _isDevSmoothThemeTransitionEnabled.value = enabled
+        prefs.edit().putBoolean("dev_smooth_theme_transition", enabled).apply()
     }
 
     fun setDevCustomFarAwayCoordsEnabled(enabled: Boolean) {
@@ -1465,7 +1715,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 accuracyMeters = 5.0f,
                 address = address,
                 spotName = spotName,
-                floorLevel = "Ground Level",
+                floorLevel = "",
                 note = "Dev Custom Coordinates",
                 timestamp = System.currentTimeMillis(),
                 isAutoSaved = false,
@@ -1546,7 +1796,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 accuracyMeters = 5.0f,
                 address = address,
                 spotName = spotName,
-                floorLevel = "Ground Level",
+                floorLevel = "",
                 note = "Far Away Spot (Shared Maps Link)",
                 timestamp = System.currentTimeMillis(),
                 isAutoSaved = false,
@@ -1588,19 +1838,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         autoParkPrefs.edit().putBoolean(com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED, enabled).apply()
         if (enabled) {
             com.example.geofence.GeofenceManager.startGeofenceWalkingAutoPark(getApplication())
-            viewModelScope.launch(Dispatchers.IO) {
-                // If there is already an active parking spot, arm the perimeter around it
-                activeSpot.value?.let { spot ->
-                    if (spot.latitude != 0.0 || spot.longitude != 0.0) {
-                        com.example.geofence.GeofenceManager.registerCarPerimeterGeofence(
-                            getApplication(),
-                            spot.latitude,
-                            spot.longitude,
-                            com.example.geofence.GeofenceManager.DEFAULT_PERIMETER_RADIUS_METERS
-                        )
-                    }
-                }
-            }
         } else {
             com.example.geofence.GeofenceManager.stopGeofenceWalkingAutoPark(getApplication())
         }
@@ -1620,15 +1857,26 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun startBtProximityFinder(device: BluetoothCarDevice): Boolean {
+    fun startBtProximityFinder(device: BluetoothCarDevice, useActiveSpotGps: Boolean = true): Boolean {
         val curLoc = _currentLocation.value
-        val spot = activeSpot.value
+        val spot = if (useActiveSpotGps) {
+            activeSpot.value?.takeIf { s ->
+                val addrMatch = !s.bluetoothDeviceAddress.isNullOrBlank() &&
+                    s.bluetoothDeviceAddress.equals(device.address, ignoreCase = true)
+                val nameMatch = !s.bluetoothDeviceName.isNullOrBlank() &&
+                    s.bluetoothDeviceName.equals(device.name, ignoreCase = true)
+                addrMatch || nameMatch || device.isMonitoredCar
+            }
+        } else {
+            null
+        }
         val started = bluetoothProximityManager.startProximityFinder(
             device = device,
             currentPhoneLat = curLoc?.latitude,
             currentPhoneLng = curLoc?.longitude,
             spotLat = spot?.latitude,
-            spotLng = spot?.longitude
+            spotLng = spot?.longitude,
+            locationProvider = { _currentLocation.value }
         )
         if (started) {
             startCompass()
@@ -1639,6 +1887,22 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun stopBtProximityFinder() {
         prefs.edit().remove("max_dist_bt_proximity").apply()
         bluetoothProximityManager.stopProximityFinder()
+    }
+
+    fun startNearbyBtScan() {
+        bluetoothProximityManager.startNearbyScan()
+    }
+
+    fun stopNearbyBtScan() {
+        bluetoothProximityManager.stopNearbyScan()
+    }
+
+    fun calibrateBtProximityAt1Meter(): Boolean {
+        return bluetoothProximityManager.calibrateAtOneMeter()
+    }
+
+    fun hasBluetoothScanPermissions(): Boolean {
+        return bluetoothProximityManager.hasBluetoothPermissions()
     }
 
     // --- Parking & Charging Timer Methods ---
@@ -2028,8 +2292,409 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _whatsNewMessage.value = com.example.util.WhatsNewManager.CURRENT_MESSAGE
     }
 
+    /**
+     * Reloads all in-memory StateFlows from SharedPreferences after a backup file is imported.
+     */
+    fun reloadSettingsFromPreferences() {
+        val app = getApplication<Application>()
+        _themeMode.value = try {
+            AppThemeMode.valueOf(prefs.getString("theme_mode", AppThemeMode.SYSTEM.name) ?: AppThemeMode.SYSTEM.name)
+        } catch (_: Exception) {
+            AppThemeMode.SYSTEM
+        }
+        _oledMode.value = prefs.getBoolean("oled_mode", false)
+        _autoSunTheme.value = prefs.getBoolean("auto_sun_theme", false)
+        updateDaytimeState()
+        _dynamicColor.value = prefs.getBoolean("dynamic_color", true)
+        _carBadgeStyle.value = try {
+            CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
+        } catch (_: Exception) {
+            CarBadgeStyle.MATERIAL
+        }
+        _capyVariant.value = try {
+            CapyVariant.valueOf(prefs.getString("capy_variant", CapyVariant.BABY.name) ?: CapyVariant.BABY.name)
+        } catch (_: Exception) {
+            CapyVariant.BABY
+        }
+        _appLanguage.value = try {
+            val saved = prefs.getString("app_language", null)
+            if (saved != null) {
+                AppLanguage.valueOf(saved)
+            } else {
+                val sysLang = java.util.Locale.getDefault().language.lowercase()
+                if (sysLang == "el" || sysLang == "gr") AppLanguage.GREEK else AppLanguage.ENGLISH
+            }
+        } catch (_: Exception) {
+            AppLanguage.ENGLISH
+        }
+        _distanceUnit.value = try {
+            DistanceUnit.valueOf(prefs.getString("distance_unit", DistanceUnit.METRIC.name) ?: DistanceUnit.METRIC.name)
+        } catch (_: Exception) {
+            DistanceUnit.METRIC
+        }
+        _wearCrownOnRight.value = prefs.getBoolean("wear_crown_on_right", true)
+        _hapticProfile.value = try {
+            HapticProfile.valueOf(prefs.getString("haptic_profile", HapticProfile.AUTO.name) ?: HapticProfile.AUTO.name)
+        } catch (_: Exception) {
+            HapticProfile.AUTO
+        }
+        compassSensorManager.hapticProfile = _hapticProfile.value
+        _waypointHapticMode.value = try {
+            WaypointHapticMode.valueOf(prefs.getString("waypoint_haptic_mode", WaypointHapticMode.AUTO_ADAPTIVE.name) ?: WaypointHapticMode.AUTO_ADAPTIVE.name)
+        } catch (_: Exception) {
+            WaypointHapticMode.AUTO_ADAPTIVE
+        }
+        compassSensorManager.waypointHapticMode = _waypointHapticMode.value
+
+        _isDeveloperUnlocked.value = prefs.getBoolean("dev_mode_unlocked", false)
+        _isDevMockGpsEnabled.value = prefs.getBoolean("dev_mock_gps", false)
+        _isBtProximityEnabled.value = prefs.getBoolean("bt_proximity_enabled", false)
+        _isBtDisconnectTestEnabled.value = prefs.getBoolean("bt_disconnect_test_enabled", false)
+        _isDevHapticDiagnostics.value = prefs.getBoolean("dev_haptic_diag", false)
+        _isParkingTimerFeatureEnabled.value = prefs.getBoolean("parking_timer_feature_enabled", true)
+        _isGeofenceAutoParkEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED, false)
+        _isDevCapyCarsEnabled.value = prefs.getBoolean("dev_capy_cars_enabled", true)
+        _isDevCapyGameEnabled.value = prefs.getBoolean("dev_capy_game_enabled", false)
+        _isDevGeofenceAfterBtEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
+        _devTextWeight.value = prefs.getInt("dev_text_weight", 400).coerceIn(100, 900)
+        _isDevSimpleScrollEnabled.value = prefs.getBoolean("dev_simple_scroll_enabled", false)
+        _isDevFunWalkAwayIcon.value = prefs.getBoolean("dev_fun_walk_away_icon", false)
+        _isDevFunSettingsIcons.value = prefs.getBoolean("dev_fun_settings_icons", true)
+        _isDevSmoothThemeTransitionEnabled.value = prefs.getBoolean("dev_smooth_theme_transition", true)
+        _isCustomFarAwayCoordsEnabled.value = prefs.getBoolean("dev_custom_far_away_coords_enabled", true)
+        _customFarAwayCoordsInput.value = prefs.getString("dev_custom_far_away_coords_input", "") ?: ""
+        _autoBackupFrequency.value = com.example.util.BackupRestoreManager.getSavedAutoBackupFrequency(app)
+        _lastAutoBackupTimestamp.value = com.example.util.BackupRestoreManager.getLastAutoBackupTimestamp(app)
+        com.example.util.BackupRestoreManager.scheduleOrCancelAutoBackup(app, _autoBackupFrequency.value)
+
+        _pinnedSpotIds.value = try {
+            prefs.getStringSet("pinned_spot_ids", emptySet())
+                ?.mapNotNull { it.toLongOrNull() }
+                ?.toSet() ?: emptySet()
+        } catch (_: Exception) {
+            emptySet()
+        }
+
+        _timerTotalSeconds.value = prefs.getLong("parking_timer_total_seconds", 0L).coerceIn(0L, 24 * 3600L)
+        _timerRemainingSeconds.value = prefs.getLong("parking_timer_remaining_seconds", 0L).coerceIn(0L, 24 * 3600L)
+        _timerRemindersMinutes.value = prefs.getString("parking_timer_reminders", "60,30,15")
+            ?.split(",")
+            ?.mapNotNull { it.trim().toIntOrNull() }
+            ?.filter { it > 0 }
+            ?.take(3)
+            ?.ifEmpty { listOf(60, 30, 15) }
+            ?: listOf(60, 30, 15)
+
+        _alarmSoundTitle.value = com.example.util.AlarmSoundHelper.getAlarmTitle(app)
+        _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(app, currentStrings)
+        wearDataLayerBridge.syncCrownPosition(_wearCrownOnRight.value)
+    }
+
+    fun setAutoBackupFrequency(
+        frequency: com.example.util.AutoBackupFrequency,
+        onBackupTriggered: ((com.example.util.BackupExportSummary) -> Unit)? = null
+    ) {
+        val app = getApplication<Application>()
+        _autoBackupFrequency.value = frequency
+        prefs.edit().putString(com.example.util.BackupRestoreManager.KEY_AUTO_BACKUP_FREQUENCY, frequency.name).apply()
+        com.example.util.BackupRestoreManager.scheduleOrCancelAutoBackup(app, frequency)
+
+        if (frequency != com.example.util.AutoBackupFrequency.OFF) {
+            val now = System.currentTimeMillis()
+            val lastRun = _lastAutoBackupTimestamp.value
+            if (lastRun <= 0L || (now - lastRun) >= frequency.intervalMs) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    val summary = com.example.util.BackupRestoreManager.performScheduledAutoBackup(app, repository)
+                    val updatedTime = com.example.util.BackupRestoreManager.getLastAutoBackupTimestamp(app)
+                    withContext(Dispatchers.Main) {
+                        _lastAutoBackupTimestamp.value = updatedTime
+                        onBackupTriggered?.invoke(summary)
+                    }
+                }
+            }
+        }
+    }
+
+    fun exportBackupToUri(
+        context: Context,
+        targetUri: Uri,
+        onResult: (com.example.util.BackupExportSummary) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = com.example.util.BackupRestoreManager.exportBackupToUri(context, repository, targetUri)
+            withContext(Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
+    fun exportBackupToDownloads(
+        context: Context,
+        onResult: (com.example.util.BackupExportSummary) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = com.example.util.BackupRestoreManager.exportBackupToDownloads(context, repository)
+            withContext(Dispatchers.Main) {
+                onResult(result)
+            }
+        }
+    }
+
+    fun shareBackupFile(
+        context: Context,
+        onResult: ((com.example.util.BackupExportSummary) -> Unit)? = null
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = com.example.util.BackupRestoreManager.shareBackupFile(context, repository)
+            withContext(Dispatchers.Main) {
+                onResult?.invoke(result)
+            }
+        }
+    }
+
+    fun importBackupFromUri(
+        context: Context,
+        sourceUri: Uri,
+        mergeHistory: Boolean = false,
+        onResult: (com.example.util.BackupRestoreSummary) -> Unit
+    ) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = com.example.util.BackupRestoreManager.importBackupFromUri(
+                context = context,
+                repository = repository,
+                sourceUri = sourceUri,
+                mergeHistory = mergeHistory
+            )
+            withContext(Dispatchers.Main) {
+                if (result.success) {
+                    reloadSettingsFromPreferences()
+                }
+                onResult(result)
+            }
+        }
+    }
+
+    fun refreshGoogleDriveStatus() {
+        val app = getApplication<Application>()
+        _googleDriveStatus.value = com.example.util.GoogleDriveBackupManager.getStatus(app)
+        if (_googleDriveStatus.value.isConnected) {
+            viewModelScope.launch(Dispatchers.IO) {
+                val refreshed = com.example.util.GoogleDriveBackupManager.refreshCloudBackupInfo(app)
+                withContext(Dispatchers.Main) {
+                    _googleDriveStatus.value = refreshed
+                }
+            }
+        }
+    }
+
+    fun startGoogleDriveConnect(
+        context: Context,
+        onNeedsResolution: (android.app.PendingIntent) -> Unit,
+        onConnected: (com.example.util.GoogleDriveBackupStatus, com.example.util.BackupExportSummary?) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        if (_isGoogleDriveBusy.value) return
+        _isGoogleDriveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = com.example.util.GoogleDriveBackupManager.beginAuthorization(context)
+            when (outcome) {
+                is com.example.util.GoogleDriveAuthOutcome.NeedsResolution -> {
+                    withContext(Dispatchers.Main) {
+                        _isGoogleDriveBusy.value = false
+                        onNeedsResolution(outcome.pendingIntent)
+                    }
+                }
+                is com.example.util.GoogleDriveAuthOutcome.Connected -> {
+                    val app = getApplication<Application>()
+                    // Ensure an automatic backup schedule is active when connecting Google Drive
+                    if (_autoBackupFrequency.value == com.example.util.AutoBackupFrequency.OFF) {
+                        prefs.edit().putString(
+                            com.example.util.BackupRestoreManager.KEY_AUTO_BACKUP_FREQUENCY,
+                            com.example.util.AutoBackupFrequency.DAILY.name
+                        ).apply()
+                        com.example.util.BackupRestoreManager.scheduleOrCancelAutoBackup(
+                            app,
+                            com.example.util.AutoBackupFrequency.DAILY
+                        )
+                        withContext(Dispatchers.Main) {
+                            _autoBackupFrequency.value = com.example.util.AutoBackupFrequency.DAILY
+                        }
+                    }
+                    val uploadSummary = com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
+                        context = app,
+                        repository = repository,
+                        accessTokenOverride = outcome.accessToken
+                    )
+                    val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(app)
+                    withContext(Dispatchers.Main) {
+                        _googleDriveStatus.value = updatedStatus
+                        _isGoogleDriveBusy.value = false
+                        onConnected(updatedStatus, uploadSummary)
+                    }
+                }
+                is com.example.util.GoogleDriveAuthOutcome.Error -> {
+                    withContext(Dispatchers.Main) {
+                        _isGoogleDriveBusy.value = false
+                        onError(outcome.message)
+                    }
+                }
+            }
+        }
+    }
+
+    fun handleGoogleDriveAuthResult(
+        context: Context,
+        resultIntent: android.content.Intent?,
+        onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null,
+        onConnected: (com.example.util.GoogleDriveBackupStatus, com.example.util.BackupExportSummary?) -> Unit,
+        onError: (String) -> Unit
+    ) {
+        _isGoogleDriveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val outcome = com.example.util.GoogleDriveBackupManager.handleAuthorizationIntent(context, resultIntent)
+            when (outcome) {
+                is com.example.util.GoogleDriveAuthOutcome.Connected -> {
+                    val app = getApplication<Application>()
+                    if (_autoBackupFrequency.value == com.example.util.AutoBackupFrequency.OFF) {
+                        prefs.edit().putString(
+                            com.example.util.BackupRestoreManager.KEY_AUTO_BACKUP_FREQUENCY,
+                            com.example.util.AutoBackupFrequency.DAILY.name
+                        ).apply()
+                        com.example.util.BackupRestoreManager.scheduleOrCancelAutoBackup(
+                            app,
+                            com.example.util.AutoBackupFrequency.DAILY
+                        )
+                        withContext(Dispatchers.Main) {
+                            _autoBackupFrequency.value = com.example.util.AutoBackupFrequency.DAILY
+                        }
+                    }
+                    val uploadSummary = com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
+                        context = app,
+                        repository = repository,
+                        accessTokenOverride = outcome.accessToken,
+                        onNeedsReauthorization = onNeedsResolution?.let { cb ->
+                            { pi -> viewModelScope.launch(Dispatchers.Main) { cb(pi) } }
+                        }
+                    )
+                    val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(app)
+                    withContext(Dispatchers.Main) {
+                        _googleDriveStatus.value = updatedStatus
+                        _isGoogleDriveBusy.value = false
+                        onConnected(updatedStatus, uploadSummary)
+                    }
+                }
+                is com.example.util.GoogleDriveAuthOutcome.Error -> {
+                    withContext(Dispatchers.Main) {
+                        _isGoogleDriveBusy.value = false
+                        onError(outcome.message)
+                    }
+                }
+                is com.example.util.GoogleDriveAuthOutcome.NeedsResolution -> {
+                    withContext(Dispatchers.Main) {
+                        _isGoogleDriveBusy.value = false
+                        if (onNeedsResolution != null) {
+                            onNeedsResolution(outcome.pendingIntent)
+                        } else {
+                            onError("Additional Google authorization required")
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun setGoogleDriveAutoBackupEnabled(enabled: Boolean) {
+        val app = getApplication<Application>()
+        _googleDriveStatus.value = com.example.util.GoogleDriveBackupManager.setAutoBackupEnabled(app, enabled)
+        if (enabled && _autoBackupFrequency.value == com.example.util.AutoBackupFrequency.OFF) {
+            setAutoBackupFrequency(com.example.util.AutoBackupFrequency.DAILY)
+        }
+    }
+
+    fun backupNowToGoogleDrive(
+        context: Context,
+        onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null,
+        onResult: (com.example.util.BackupExportSummary) -> Unit
+    ) {
+        if (_isGoogleDriveBusy.value) return
+        _isGoogleDriveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var triggeredReauth = false
+            val result = com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
+                context = context,
+                repository = repository,
+                onNeedsReauthorization = onNeedsResolution?.let { cb ->
+                    { pi ->
+                        triggeredReauth = true
+                        viewModelScope.launch(Dispatchers.Main) { cb(pi) }
+                    }
+                }
+            )
+            val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(context)
+            withContext(Dispatchers.Main) {
+                _googleDriveStatus.value = updatedStatus
+                _isGoogleDriveBusy.value = false
+                if (!triggeredReauth) {
+                    onResult(result)
+                }
+            }
+        }
+    }
+
+    fun restoreFromGoogleDrive(
+        context: Context,
+        mergeHistory: Boolean = false,
+        onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null,
+        onResult: (com.example.util.BackupRestoreSummary) -> Unit
+    ) {
+        if (_isGoogleDriveBusy.value) return
+        _isGoogleDriveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            var triggeredReauth = false
+            val result = com.example.util.GoogleDriveBackupManager.restoreLatestBackupFromDrive(
+                context = context,
+                repository = repository,
+                mergeHistory = mergeHistory,
+                onNeedsReauthorization = onNeedsResolution?.let { cb ->
+                    { pi ->
+                        triggeredReauth = true
+                        viewModelScope.launch(Dispatchers.Main) { cb(pi) }
+                    }
+                }
+            )
+            val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(context)
+            withContext(Dispatchers.Main) {
+                _googleDriveStatus.value = updatedStatus
+                _isGoogleDriveBusy.value = false
+                if (result.success) {
+                    reloadSettingsFromPreferences()
+                }
+                if (!triggeredReauth) {
+                    onResult(result)
+                }
+            }
+        }
+    }
+
+    fun disconnectGoogleDrive(
+        context: Context,
+        onDone: () -> Unit = {}
+    ) {
+        if (_isGoogleDriveBusy.value) return
+        _isGoogleDriveBusy.value = true
+        viewModelScope.launch(Dispatchers.IO) {
+            val updatedStatus = com.example.util.GoogleDriveBackupManager.disconnect(context)
+            withContext(Dispatchers.Main) {
+                _googleDriveStatus.value = updatedStatus
+                _isGoogleDriveBusy.value = false
+                onDone()
+            }
+        }
+    }
+
     override fun onCleared() {
         super.onCleared()
+        bluetoothProximityManager.stopNearbyScan()
         bluetoothProximityManager.stopProximityFinder()
         stopLocationTracking()
         compassSensorManager.stopListening()

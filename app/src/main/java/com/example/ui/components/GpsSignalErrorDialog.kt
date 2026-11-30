@@ -16,12 +16,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.GpsNotFixed
+import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocationOff
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -41,26 +44,47 @@ import com.example.ui.viewmodel.GpsSignalErrorType
 
 /**
  * Material 3 AlertDialog informing the user when a location save fails
- * due to no GPS satellite signal or weak GPS accuracy.
+ * due to no GPS satellite signal, weak GPS accuracy, or underground signal attenuation.
  */
 @Composable
 fun GpsSignalErrorDialog(
     errorInfo: GpsSignalErrorInfo,
     onDismiss: () -> Unit,
     onTryAgain: () -> Unit,
-    onSaveAnyway: () -> Unit
+    onSaveAnyway: () -> Unit,
+    onSaveEntrance: (() -> Unit)? = null
 ) {
     val strings = LocalAppStrings.current
     val isNoSignal = errorInfo.type == GpsSignalErrorType.NO_SIGNAL
+    val isUnderground = errorInfo.type == GpsSignalErrorType.UNDERGROUND
+    val hasEntranceFix = errorInfo.entranceLat != null && errorInfo.entranceLng != null
 
-    val title = if (isNoSignal) strings.gpsNoSignalTitle else strings.gpsWeakSignalTitle
-    val message = if (isNoSignal) {
-        strings.gpsNoSignalMessage
-    } else {
-        String.format(strings.gpsWeakSignalMessage, errorInfo.accuracyMeters.toInt())
+    val title = when (errorInfo.type) {
+        GpsSignalErrorType.NO_SIGNAL -> strings.gpsNoSignalTitle
+        GpsSignalErrorType.WEAK_SIGNAL -> strings.gpsWeakSignalTitle
+        GpsSignalErrorType.UNDERGROUND -> strings.gpsUndergroundTitle
+    }
+    val message = when (errorInfo.type) {
+        GpsSignalErrorType.NO_SIGNAL -> strings.gpsNoSignalMessage
+        GpsSignalErrorType.WEAK_SIGNAL -> String.format(
+            strings.gpsWeakSignalMessage,
+            errorInfo.accuracyMeters.toInt()
+        )
+        GpsSignalErrorType.UNDERGROUND -> if (hasEntranceFix) {
+            String.format(
+                strings.gpsUndergroundWithEntranceMessage,
+                (errorInfo.entranceAccuracyMeters ?: 12f).toInt().coerceAtLeast(1)
+            )
+        } else {
+            strings.gpsUndergroundMessage
+        }
     }
 
-    val iconVector = if (isNoSignal) Icons.Default.LocationOff else Icons.Default.GpsNotFixed
+    val iconVector = when (errorInfo.type) {
+        GpsSignalErrorType.NO_SIGNAL -> Icons.Default.LocationOff
+        GpsSignalErrorType.WEAK_SIGNAL -> Icons.Default.GpsNotFixed
+        GpsSignalErrorType.UNDERGROUND -> Icons.Default.Layers
+    }
     val iconContainerColor = if (isNoSignal) {
         MaterialTheme.colorScheme.errorContainer
     } else {
@@ -85,12 +109,21 @@ fun GpsSignalErrorDialog(
                     .background(iconContainerColor),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
-                    imageVector = iconVector,
-                    contentDescription = null,
-                    tint = iconContentColor,
-                    modifier = Modifier.size(28.dp)
-                )
+                if (isUnderground) {
+                    UndergroundParkingIcon(
+                        source = UndergroundEntrySource.MANUAL,
+                        tint = iconContentColor,
+                        modifier = Modifier.size(28.dp),
+                        contentDescription = null
+                    )
+                } else {
+                    Icon(
+                        imageVector = iconVector,
+                        contentDescription = null,
+                        tint = iconContentColor,
+                        modifier = Modifier.size(28.dp)
+                    )
+                }
             }
         },
         title = {
@@ -118,14 +151,38 @@ fun GpsSignalErrorDialog(
                 modifier = Modifier.fillMaxWidth(),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                // If weak signal, offer the user the option to save anyway
-                if (!isNoSignal) {
+                // If underground with a recently recorded outdoor garage entrance fix, offer saving the entrance
+                if (isUnderground && hasEntranceFix && onSaveEntrance != null) {
+                    FilledTonalButton(
+                        onClick = onSaveEntrance,
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 48.dp)
+                            .testTag("gps_error_save_entrance_btn")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.LocationOn,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = strings.gpsSignalSaveEntrance,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 13.sp
+                        )
+                    }
+                }
+
+                // Offer saving degraded coordinates when weak signal or underground with coarse fix available
+                if (!isNoSignal && (!isUnderground || errorInfo.accuracyMeters > 0f)) {
                     OutlinedButton(
                         onClick = onSaveAnyway,
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("gps_error_save_anyway_btn")
                     ) {
                         Icon(
@@ -152,7 +209,7 @@ fun GpsSignalErrorDialog(
                         shape = RoundedCornerShape(20.dp),
                         modifier = Modifier
                             .weight(1f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("gps_error_dismiss_btn")
                     ) {
                         Text(
@@ -171,7 +228,7 @@ fun GpsSignalErrorDialog(
                         ),
                         modifier = Modifier
                             .weight(1.3f)
-                            .heightIn(min = 44.dp)
+                            .heightIn(min = 48.dp)
                             .testTag("gps_error_try_again_btn")
                     ) {
                         Icon(

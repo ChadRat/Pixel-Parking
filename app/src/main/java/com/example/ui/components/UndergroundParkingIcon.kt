@@ -1,119 +1,92 @@
 package com.example.ui.components
 
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.DirectionsWalk
+import androidx.compose.material.icons.filled.Bluetooth
+import androidx.compose.material.icons.filled.DirectionsCar
+import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
 
 /**
- * Unique icon for underground learning detection & underground safeguard entries.
- * Features a subterranean garage representation:
- * - Upper street/ground level with diagonal ceiling hatchings
- * - Downward subterranean entrance ramp
- * - Parked car silhouette stationed securely below the ground layer
+ * Identifies how an underground parking entry was recorded so its icon displays
+ * the matching symbol beneath the straight underground floor line:
+ * - MANUAL: Front-view car (matching manual entry icon) under a straight floor line
+ * - WALK_AWAY: Walking figure (matching Walk Away icon) under a straight floor line
+ * - BLUETOOTH: Bluetooth symbol (matching BT disconnect icon) under a straight floor line
+ */
+enum class UndergroundEntrySource {
+    MANUAL,
+    WALK_AWAY,
+    BLUETOOTH
+}
+
+/**
+ * Clean Material 3 underground parking entry icon featuring a crisp straight horizontal
+ * floor line on top with the entry's corresponding icon (car, walk-away figure, or Bluetooth)
+ * positioned directly beneath it.
  */
 @Composable
 fun UndergroundParkingIcon(
-    modifier: Modifier = Modifier.size(20.dp),
+    modifier: Modifier = Modifier.size(22.dp),
     tint: Color = MaterialTheme.colorScheme.primary,
-    contentDescription: String? = "Underground Detection Entry"
+    source: UndergroundEntrySource = UndergroundEntrySource.MANUAL,
+    contentDescription: String? = when (source) {
+        UndergroundEntrySource.WALK_AWAY -> "Underground Walk Away Entry"
+        UndergroundEntrySource.BLUETOOTH -> "Underground Bluetooth Entry"
+        UndergroundEntrySource.MANUAL -> "Underground Manual Entry"
+    }
 ) {
-    Canvas(modifier = modifier) {
-        val w = size.width
-        val h = size.height
-        val minDim = minOf(w, h)
-        val strokeThick = (minDim * 0.085f).coerceIn(1.8f, 3.8f)
-        val strokeMed = (minDim * 0.065f).coerceIn(1.4f, 2.8f)
+    val subIcon = when (source) {
+        UndergroundEntrySource.WALK_AWAY -> Icons.AutoMirrored.Filled.DirectionsWalk
+        UndergroundEntrySource.BLUETOOTH -> Icons.Default.Bluetooth
+        UndergroundEntrySource.MANUAL -> Icons.Default.DirectionsCar
+    }
 
-        // 1. Street level horizontal ground line
-        val groundY = h * 0.30f
-        drawLine(
-            color = tint,
-            start = Offset(w * 0.08f, groundY),
-            end = Offset(w * 0.92f, groundY),
-            strokeWidth = strokeThick,
-            cap = StrokeCap.Round
-        )
-
-        // 2. Subterranean earth hatch marks above ground level
-        val hatchOffsets = listOf(0.18f, 0.36f, 0.54f, 0.72f, 0.88f)
-        for (hx in hatchOffsets) {
+    BoxWithConstraints(
+        modifier = modifier,
+        contentAlignment = Alignment.BottomCenter
+    ) {
+        val boxMin = if (maxWidth < maxHeight) maxWidth else maxHeight
+        // Draw the crisp straight horizontal floor line along the top
+        Canvas(modifier = Modifier.fillMaxSize()) {
+            val w = size.width
+            val h = size.height
+            val floorY = h * 0.14f
+            val strokeW = (minOf(w, h) * 0.095f).coerceIn(2.0f, 5.0f)
             drawLine(
-                color = tint.copy(alpha = 0.75f),
-                start = Offset(w * (hx - 0.07f), groundY - h * 0.16f),
-                end = Offset(w * hx, groundY - h * 0.02f),
-                strokeWidth = strokeMed,
+                color = tint,
+                start = Offset(w * 0.07f, floorY),
+                end = Offset(w * 0.93f, floorY),
+                strokeWidth = strokeW,
                 cap = StrokeCap.Round
             )
         }
 
-        // 3. Underground ramp descending into subterranean floor
-        val rampPath = Path().apply {
-            moveTo(w * 0.15f, groundY + h * 0.02f)
-            lineTo(w * 0.35f, h * 0.65f)
-            lineTo(w * 0.44f, h * 0.65f)
+        // Draw the matching source icon cleanly beneath the straight floor line
+        val iconScale = when (source) {
+            UndergroundEntrySource.MANUAL -> 0.76f
+            UndergroundEntrySource.WALK_AWAY -> 0.74f
+            UndergroundEntrySource.BLUETOOTH -> 0.72f
         }
-        drawPath(
-            path = rampPath,
-            color = tint.copy(alpha = 0.60f),
-            style = Stroke(width = strokeMed, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // 4. Downward entrance direction arrow
-        val arrowPath = Path().apply {
-            moveTo(w * 0.22f, groundY + h * 0.16f)
-            lineTo(w * 0.28f, groundY + h * 0.32f)
-            lineTo(w * 0.34f, groundY + h * 0.24f)
-        }
-        drawPath(
-            path = arrowPath,
-            color = tint,
-            style = Stroke(width = strokeMed, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // 5. Stylized subterranean parked car silhouette
-        val carBody = Path().apply {
-            // Front bumper
-            moveTo(w * 0.46f, h * 0.82f)
-            // Hood
-            lineTo(w * 0.55f, h * 0.82f)
-            // Windshield
-            lineTo(w * 0.62f, h * 0.64f)
-            // Roof
-            lineTo(w * 0.77f, h * 0.64f)
-            // Rear glass
-            lineTo(w * 0.84f, h * 0.76f)
-            // Trunk / rear
-            lineTo(w * 0.90f, h * 0.76f)
-            lineTo(w * 0.90f, h * 0.84f)
-            lineTo(w * 0.46f, h * 0.84f)
-            close()
-        }
-        drawPath(
-            path = carBody,
-            color = tint,
-            style = Stroke(width = strokeMed, cap = StrokeCap.Round, join = StrokeJoin.Round)
-        )
-
-        // Car wheels
-        val wheelRadius = minDim * 0.065f
-        drawCircle(
-            color = tint,
-            radius = wheelRadius,
-            center = Offset(w * 0.56f, h * 0.85f)
-        )
-        drawCircle(
-            color = tint,
-            radius = wheelRadius,
-            center = Offset(w * 0.80f, h * 0.85f)
+        Icon(
+            imageVector = subIcon,
+            contentDescription = contentDescription,
+            tint = tint,
+            modifier = Modifier
+                .size(boxMin * iconScale)
+                .offset(y = (boxMin * 0.03f))
         )
     }
 }

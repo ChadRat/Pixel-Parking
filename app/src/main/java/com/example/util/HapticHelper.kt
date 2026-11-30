@@ -133,6 +133,53 @@ object HapticHelper {
         } catch (_: Exception) {}
     }
 
+    /**
+     * AirTag / Find Hub style precision proximity heartbeat pulse.
+     * Intensity scales from 0.25f (moderate signal) to 1.0f (right next to the device).
+     */
+    fun performProximityPulse(context: Context, intensity: Float, isImmediate: Boolean = false) {
+        val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
+        val clamped = intensity.coerceIn(0.25f, 1.0f)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                if (isImmediate) {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.95f, 55)
+                } else if (clamped >= 0.72f) {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, clamped, 0)
+                } else {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, clamped, 0)
+                }
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val amp = (clamped * 255f).toInt().coerceIn(55, 255)
+                if (isImmediate) {
+                    vibrator.vibrate(
+                        VibrationEffect.createWaveform(
+                            longArrayOf(0, 22, 48, 26),
+                            intArrayOf(0, amp, 0, amp),
+                            -1
+                        )
+                    )
+                } else {
+                    val dur = (14 + clamped * 16f).toLong()
+                    vibrator.vibrate(VibrationEffect.createOneShot(dur, amp))
+                }
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(if (isImmediate) 28 else 16)
+            }
+        } catch (_: Exception) {}
+    }
+
     fun performConfirmationHaptic(context: Context, profile: HapticProfile) {
         val vibrator = getVibrator(context) ?: return
         if (!vibrator.hasVibrator()) return

@@ -30,7 +30,7 @@ data class AppStrings(
     val shareSpot: String,
     val noActiveSpotSubtitle: String,
     val autoSavedViaBt: String,
-    val autoSavedViaGeofence: String = "Auto-saved via Geofence",
+    val autoSavedViaGeofence: String = "Auto-saved via Walk Away",
     val customFarAwaySaved: String = "Custom far away location",
     val gpsLocationSaved: String,
     val noActiveParking: String,
@@ -191,10 +191,11 @@ data class AppStrings(
     val checkWhatsNew: String = "Check Whats New",
     val checkWhatsNewSubtitle: String = "See recent features and improvements in this release",
     val whatsNewMessage: String =
-        "• Added a map in the history tab to display all the locations in a fun and functional way\n" +
-        "• Improved the functionality of the walk away feature.\n" +
-        "• Improved haptics and animations\n" +
-        "• Various Bug fixes",
+        "• Big improvements and optimization on the Walk Away feature\n" +
+        "• Redesigned interface of the history tab map\n" +
+        "• Added user data backup option in the about window\n" +
+        "• Animation improvements\n" +
+        "• Bug fixes",
 
     // Sub-groups to avoid hitting the 254 parameter limit
     val timerStrings: TimerStrings = TimerStrings(),
@@ -312,13 +313,46 @@ data class AppStrings(
     val wearOsSyncActive: String get() = if (languageSection == "Γλώσσα") "Γέφυρα DataLayer Ενεργή" else "DataLayer Bridge Active"
     val wearOsSyncNow: String get() = if (languageSection == "Γλώσσα") "Συγχρονισμός στο Ρολόι" else "Sync to Watch"
     val wearOsPreviewWatch: String get() = if (languageSection == "Γλώσσα") "Προεπισκόπηση Ρολογιού" else "Preview Watch Screen"
-    val wearOsApkOptionTitle: String get() = if (languageSection == "Γλώσσα") "Wear OS APK (Sideload)" else "Wear OS Companion APK"
-    val wearOsApkOptionSubtitle: String get() = if (languageSection == "Γλώσσα") "Λήψη ή sideload του APK για το smartwatch" else "Download or sideload watch app"
+    val wearOsApkOptionTitle: String get() = if (languageSection == "Γλώσσα") "Εφαρμογή Συνοδού Wear OS" else "Wear OS Companion APK"
+    val wearOsApkOptionSubtitle: String get() = if (languageSection == "Γλώσσα") "Λήψη ή εγκατάσταση εφαρμογής ρολογιού" else "Download or sideload watch app"
     val wearOsApkDialogTitle: String get() = if (languageSection == "Γλώσσα") "Εφαρμογή Wear OS" else "Wear OS Companion APK"
     val wearOsApkDialogDesc: String get() = if (languageSection == "Γλώσσα") "Εγκαταστήστε την εφαρμογή Pixel Parking στο smartwatch σας (Wear OS 3.0+) για πλοήγηση κατευθείαν στον καρπό σας." else "Install the Pixel Parking companion on your smartwatch (Wear OS 3.0+) for glanceable compass navigation on your wrist."
     val wearOsApkDownloadButton: String get() = if (languageSection == "Γλώσσα") "Αποθήκευση στις Λήψεις" else "Save to Downloads"
     val wearOsApkShareButton: String get() = if (languageSection == "Γλώσσα") "Αποστολή σε Εφαρμογή Sideload" else "Share to Sideload App"
     val wearOsApkHowToSideload: String get() = if (languageSection == "Γλώσσα") "Οδηγίες Εγκατάστασης (Sideload)" else "How to Sideload"
+
+    // Car Bluetooth Hero & Pill Strings (English & Greek)
+    fun btSelectedVehiclesPill(count: Int): String = if (languageSection == "Γλώσσα") {
+        when (count) {
+            0 -> "Κανένα Επιλεγμένο Όχημα"
+            1 -> "1 Επιλεγμένο Όχημα"
+            else -> "$count Επιλεγμένα Οχήματα"
+        }
+    } else {
+        when (count) {
+            0 -> "No Selected Vehicles"
+            1 -> "1 Selected Vehicle"
+            else -> "$count Selected Vehicles"
+        }
+    }
+
+    val btHeroConfiguredDesc: String get() = if (languageSection == "Γλώσσα") {
+        "Όταν αποσυνδεθεί το Bluetooth του αυτοκινήτου σας, η τοποθεσία στάθμευσης αποθηκεύεται αυτόματα."
+    } else {
+        "When your car's Bluetooth disconnects, your parking location is automatically saved."
+    }
+
+    val btHeroUnconfiguredDesc: String get() = if (languageSection == "Γλώσσα") {
+        "Ενεργοποιήστε οποιοδήποτε όχημα παρακάτω για αυτόματη αποθήκευση στάθμευσης κατά την αποσύνδεση."
+    } else {
+        "Toggle on any vehicles below to enable instant automatic parking on disconnect."
+    }
+
+    val btAutoParksOnDisconnect: String get() = if (languageSection == "Γλώσσα") {
+        "Αυτόματη στάθμευση κατά την αποσύνδεση"
+    } else {
+        "Auto-parks on disconnect"
+    }
 
     // Background Diagnostic & Reliability Strings
     val backgroundDiagnosticTitle: String get() = if (languageSection == "Γλώσσα") "Ρύθμιση αυτόματης αποθήκευσης" else "Background Auto-Save Setup"
@@ -346,6 +380,16 @@ data class AppStrings(
     val gpsWeakSignalMessage: String get() = if (languageSection == "Γλώσσα") "Το σήμα GPS είναι ασθενές με εκτιμώμενη απόκλιση ±%d μ. Η αποθήκευση τώρα ενδέχεται να μην είναι ακριβής. Επιθυμείτε να δοκιμάσετε ξανά ή να αποθηκεύσετε όπως είναι;" else "GPS signal is currently weak with an estimated accuracy of ±%d m. Saving now might not pinpoint your vehicle accurately. Would you like to wait for a stronger signal or save anyway?"
     val gpsSignalTryAgain: String get() = if (languageSection == "Γλώσσα") "Δοκιμή Ξανά" else "Try Again"
     val gpsSignalSaveAnyway: String get() = if (languageSection == "Γλώσσα") "Αποθήκευση όπως είναι" else "Save Anyway"
+    val gpsUndergroundTitle: String get() = if (languageSection == "Γλώσσα") "Φαίνεται πως είστε σε υπόγειο" else "You Must Be Underground"
+    val gpsUndergroundMessage: String get() = if (languageSection == "Γλώσσα") "Τα δεδομένα σήματος GPS δείχνουν ότι βρίσκεστε σε υπόγειο ή κλειστό γκαράζ όπου μπλοκάρεται το δορυφορικό σήμα. Μετακινηθείτε προς την έξοδο ή ανοιχτό σημείο για ακριβή εντοπισμό." else "GPS signal data suggests you are underground or inside a covered garage where satellite signals are blocked. Move toward an exit or open area for an accurate location lock."
+    val gpsUndergroundWithEntranceMessage: String get() = if (languageSection == "Γλώσσα") "Τα δεδομένα σήματος GPS δείχνουν ότι βρίσκεστε σε υπόγειο ή κλειστό γκαράζ. Καταγράψαμε την τελευταία ακριβή θέση εισόδου (±%d μ.) — μπορείτε να αποθηκεύσετε την είσοδο του γκαράζ, να δοκιμάσετε ξανά ή να αποθηκεύσετε την κατά προσέγγιση θέση." else "GPS signal data suggests you are underground or inside a covered garage. We recorded your last accurate outdoor entrance location (±%d m) — you can save the garage entrance, try again, or save your approximate spot."
+    val gpsSignalSaveEntrance: String get() = if (languageSection == "Γλώσσα") "Αποθήκευση Εισόδου Γκαράζ" else "Save Garage Entrance"
+    val undergroundSavedNotificationTitle: String get() = if (languageSection == "Γλώσσα") "Αποθηκεύτηκε Είσοδος Υπόγειου Πάρκινγκ" else "Underground Parking Entrance Saved"
+    val undergroundSavedBtMessage: String get() = if (languageSection == "Γλώσσα") "Εντοπίστηκε ότι εισήλθατε σε υπόγειο πάρκινγκ — αποθηκεύτηκε αυτόματα η είσοδος του γκαράζ (%s, ±%d μ.) κατά την αποσύνδεση του %s." else "Underground parking detected — automatically saved the garage entrance (%s, ±%d m) when %s disconnected."
+    val undergroundSavedWalkAwayMessage: String get() = if (languageSection == "Γλώσσα") "Εντοπίστηκε ότι εισήλθατε σε υπόγειο πάρκινγκ — αποθηκεύτηκε αυτόματα η είσοδος του γκαράζ (%s, ±%d μ.) μόλις ξεκινήσατε να περπατάτε." else "Underground parking detected — automatically saved the garage entrance (%s, ±%d m) as you started walking away."
+    val undergroundSavedManualMessage: String get() = if (languageSection == "Γλώσσα") "Αποθηκεύτηκε η είσοδος του υπόγειου γκαράζ (%s, ±%d μ.)." else "Saved your underground garage entrance (%s, ±%d m)."
+    val undergroundBtFallbackNote: String get() = if (languageSection == "Γλώσσα") "Υπόγειο πάρκινγκ (Bluetooth): Αποθηκεύτηκε αυτόματα η είσοδος του γκαράζ (±%d μ.) κατά την αποσύνδεση." else "Underground parking (Bluetooth): Automatically saved garage entrance (±%d m) on vehicle disconnect."
+    val undergroundWalkAwayFallbackNote: String get() = if (languageSection == "Γλώσσα") "Υπόγειο πάρκινγκ (Walk Away): Αποθηκεύτηκε αυτόματα η είσοδος του γκαράζ (±%d μ.) μόλις ξεκινήσατε να περπατάτε." else "Underground parking (Walk Away): Automatically saved garage entrance (±%d m) as you walked away."
 
     // Always-On Display (AOD) Battery Indicator Strings
     val aodSectionTitle: String get() = if (languageSection == "Γλώσσα") "Οθόνη Πάντα Ενεργή (AOD)" else "Always-On Display (AOD)"
@@ -385,7 +429,7 @@ data class DialogStrings(
     val savedParkingCoordinatesHeader: String = "SAVED PARKING COORDINATES",
     val recordedParkingSpot: String = "Recorded Parking Spot",
     val currentVehicleLocation: String = "Current vehicle location",
-    val spotNameOrVehicleLabel: String = "Spot Name / Vehicle",
+    val spotNameOrVehicleLabel: String = "Spot Name",
     val floorOrParkingLevelLabel: String = "Floor / Parking Level",
     val notesOrPillarLabel: String = "Pillar #, Section, or Notes",
     val notesOrPillarPlaceholder: String = "e.g., Near Pillar 42C, Blue elevator",
@@ -494,7 +538,7 @@ val EnglishStrings = AppStrings(
     shareSpot = "Share Spot",
     noActiveSpotSubtitle = "Your parking spot will save automatically when your car's Bluetooth disconnects, or tap below to record your parking spot manually.",
     autoSavedViaBt = "Auto-saved via Bluetooth disconnect",
-    autoSavedViaGeofence = "Auto-saved via Geofence",
+    autoSavedViaGeofence = "Auto-saved via Walk Away",
     customFarAwaySaved = "Custom far away location",
     gpsLocationSaved = "GPS location saved",
     noActiveParking = "No Active Parking",
@@ -680,7 +724,7 @@ val GreekStrings = AppStrings(
     shareSpot = "Κοινοποίηση",
     noActiveSpotSubtitle = "Η τοποθεσία στάθμευσης θα αποθηκευτεί αυτόματα μόλις αποσυνδεθεί το Bluetooth του αυτοκινήτου σας, ή πατήστε παρακάτω για να την καταγράψετε χειροκίνητα.",
     autoSavedViaBt = "Αποθηκεύτηκε αυτόματα μέσω Bluetooth",
-    autoSavedViaGeofence = "Αποθηκεύτηκε αυτόματα μέσω Geofence",
+    autoSavedViaGeofence = "Αποθηκεύτηκε αυτόματα μέσω Walk Away",
     customFarAwaySaved = "Προσαρμοσμένη απομακρυσμένη τοποθεσία",
     gpsLocationSaved = "Η τοποθεσία GPS αποθηκεύτηκε",
     noActiveParking = "Δεν υπάρχει ενεργή στάθμευση",
@@ -819,7 +863,7 @@ val GreekStrings = AppStrings(
     updateAvailable = "Μια νέα ενημέρωση είναι διαθέσιμη",
     download = "Λήψη",
     aboutSettingsSubtitle = "Ρυθμίσεις",
-    reportAnIssueTitle = "Αναφορά σφάλματος",
+    reportAnIssueTitle = "Αναφορά bug",
     reportAnIssueUrl = "issues.new",
     carBadgeStyleTitle = "Στιλ Γραφικών Αυτοκινήτων",
     carBadgeStyleSubtitle = "Επιλέξτε ανάμεσα σε λιτά διανυσματικά γραφικά Material ή δυναμική κινηματογραφική απεικόνιση",
@@ -837,10 +881,11 @@ val GreekStrings = AppStrings(
     checkWhatsNew = "Δείτε τι νέο υπάρχει",
     checkWhatsNewSubtitle = "Δείτε τα νέα χαρακτηριστικά και τις βελτιώσεις της έκδοσης",
     whatsNewMessage =
-        "• Προστέθηκε χάρτης στην καρτέλα ιστορικού για να εμφανίζονται όλες οι τοποθεσίες με διασκεδαστικό και λειτουργικό τρόπο\n" +
-        "• Βελτιώθηκε η λειτουργικότητα της δυνατότητας Walk Away.\n" +
-        "• Βελτιωμένη απτική ανάδραση και κινούμενα σχέδια\n" +
-        "• Διάφορες διορθώσεις σφαλμάτων",
+        "• Μεγάλες βελτιώσεις και βελτιστοποίηση στη λειτουργία Walk Away\n" +
+        "• Επανασχεδιασμένη διεπαφή του χάρτη στην καρτέλα Ιστορικού\n" +
+        "• Προστέθηκε επιλογή αντιγράφου ασφαλείας δεδομένων χρήστη στο παράθυρο Σχετικά\n" +
+        "• Βελτιώσεις στα κινούμενα σχέδια\n" +
+        "• Διορθώσεις bugs",
 
     timerStrings = TimerStrings(
         parkingTimerTitle = "Χρονόμετρο Στάθμευσης",
@@ -866,7 +911,7 @@ val GreekStrings = AppStrings(
         savedParkingCoordinatesHeader = "ΑΠΟΘΗΚΕΥΜΕΝΕΣ ΣΥΝΤΕΤΑΓΜΕΝΕΣ",
         recordedParkingSpot = "Καταγεγραμμένη Θέση Στάθμευσης",
         currentVehicleLocation = "Τρέχουσα τοποθεσία οχήματος",
-        spotNameOrVehicleLabel = "Όνομα Θέσης / Όχημα",
+        spotNameOrVehicleLabel = "Όνομα Θέσης",
         floorOrParkingLevelLabel = "Όροφος / Επίπεδο Στάθμευσης",
         notesOrPillarLabel = "Αρ. Κολώνας, Τομέας ή Σημειώσεις",
         notesOrPillarPlaceholder = "π.χ. Κοντά στην κολώνα 42C, Μπλε ασανσέρ",
@@ -924,8 +969,8 @@ val GreekStrings = AppStrings(
     devGeofenceStrings = DevGeofenceStrings(
         devGeofenceAutoParkTitle = "Walk Away",
         devGeofenceAutoParkSubtitle = "Εντοπίζει πότε οδηγείτε ή κινείστε γρήγορα με όχημα και αποθηκεύει αυτόματα τη θέση στάθμευσης μόλις αντιληφθεί ότι ξεκινήσατε να περπατάτε. Λειτουργεί αξιόπιστα σε κάθε περίσταση—χωρίς να απαιτείται σύνδεση Bluetooth.",
-        devSimulateGeofenceExit = "Προσομοίωση απομάκρυνσης μετά την οδήγηση",
-        geofenceExitNote = "Αυτόματη αποθήκευση τοποθεσίας όταν απομακρυνθήκατε μετά το αυτοκίνητο.",
+        devSimulateGeofenceExit = "Προσομοίωση Walk Away μετά την οδήγηση",
+        geofenceExitNote = "Αυτόματη αποθήκευση μέσω Walk Away μετά την οδήγηση.",
         notificationGeofenceSaved = "Η τοποθεσία του αυτοκινήτου αποθηκεύτηκε καθώς απομακρυνθήκατε: %s",
         geofenceSavedSpotDefaultName = "Τοποθεσία Αυτοκινήτου",
         undergroundFallbackNote = "Προστασία υπόγειου πάρκινγκ: Αδύναμο GPS στο γκαράζ (±%dm). Αποθηκεύτηκαν συντεταγμένες εισόδου (±%dm).",

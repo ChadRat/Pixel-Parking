@@ -5,6 +5,9 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.OnBackPressedDispatcherOwner
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.LocalOnBackPressedDispatcherOwner
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.IntentSenderRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.findViewTreeOnBackPressedDispatcherOwner
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.Crossfade
@@ -49,12 +52,30 @@ import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BugReport
+import androidx.compose.material.icons.filled.CalendarMonth
+import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudDone
+import androidx.compose.material.icons.filled.CloudDownload
+import androidx.compose.material.icons.filled.CloudOff
+import androidx.compose.material.icons.filled.CloudUpload
 import androidx.compose.material.icons.filled.Code
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.DateRange
+import androidx.compose.material.icons.filled.Download
+import androidx.compose.material.icons.filled.EventRepeat
+import androidx.compose.material.icons.filled.FileOpen
 import androidx.compose.material.icons.filled.Gavel
 import androidx.compose.material.icons.filled.Info
+import androidx.compose.material.icons.filled.LinkOff
+import androidx.compose.material.icons.filled.SaveAlt
+import androidx.compose.material.icons.filled.SettingsBackupRestore
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material.icons.filled.Today
 import androidx.compose.material.icons.filled.Watch
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -73,6 +94,7 @@ import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
@@ -121,6 +143,9 @@ import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.theme.ProvideAdaptiveDimensions
 import com.example.ui.viewmodel.ParkingViewModel
+import com.example.util.AutoBackupFrequency
+import com.example.util.BackupRestoreManager
+import com.example.util.HapticHelper
 import com.example.util.UpdateCheckResult
 import com.example.util.UpdateManager
 import kotlinx.coroutines.launch
@@ -130,7 +155,8 @@ import kotlin.math.sin
 private enum class AboutSubPage {
     MAIN,
     LICENSE,
-    WEAR_SIDELOAD
+    WEAR_SIDELOAD,
+    BACKUP_RESTORE
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -146,7 +172,7 @@ fun AboutSheet(
         val isInSubPage = currentSubPage != AboutSubPage.MAIN
 
         val configuration = LocalConfiguration.current
-        val sheetHeight = (configuration.screenHeightDp.dp * 0.88f).coerceAtLeast(360.dp)
+        val sheetHeight = (configuration.screenHeightDp.dp * 0.94f).coerceAtLeast(360.dp)
 
         val scheme = MaterialTheme.colorScheme
         val isDark = scheme.background.luminance() < 0.5f
@@ -245,6 +271,10 @@ fun AboutSheet(
                         onToggleWearSideloadDetail = { show ->
                             currentSubPage = if (show) AboutSubPage.WEAR_SIDELOAD else AboutSubPage.MAIN
                         },
+                        showBackupRestoreDetail = currentSubPage == AboutSubPage.BACKUP_RESTORE,
+                        onToggleBackupRestoreDetail = { show ->
+                            currentSubPage = if (show) AboutSubPage.BACKUP_RESTORE else AboutSubPage.MAIN
+                        },
                         onClose = {
                             coroutineScope.launch {
                                 sheetState.hide()
@@ -289,6 +319,8 @@ fun AboutContent(
     onToggleLicenseDetail: (Boolean) -> Unit,
     showWearSideloadDetail: Boolean = false,
     onToggleWearSideloadDetail: (Boolean) -> Unit = {},
+    showBackupRestoreDetail: Boolean = false,
+    onToggleBackupRestoreDetail: (Boolean) -> Unit = {},
     onClose: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -345,12 +377,14 @@ fun AboutContent(
     val activeSubPage = when {
         showLicenseDetail -> AboutSubPage.LICENSE
         showWearSideloadDetail -> AboutSubPage.WEAR_SIDELOAD
+        showBackupRestoreDetail -> AboutSubPage.BACKUP_RESTORE
         else -> AboutSubPage.MAIN
     }
 
     BackHandler(enabled = activeSubPage != AboutSubPage.MAIN) {
         if (showLicenseDetail) onToggleLicenseDetail(false)
         if (showWearSideloadDetail) onToggleWearSideloadDetail(false)
+        if (showBackupRestoreDetail) onToggleBackupRestoreDetail(false)
     }
 
     Crossfade(
@@ -475,7 +509,7 @@ fun AboutContent(
                         Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 18.dp, vertical = 16.dp)
+                                .padding(horizontal = 18.dp, vertical = 14.dp)
                         ) {
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -506,7 +540,7 @@ fun AboutContent(
                                         text = if (isCheckingUpdates) {
                                             if (isGreek) "Έλεγχος για ενημερώσεις..." else "Checking for updates..."
                                         } else if (isGreek) {
-                                            "Δείτε την εγκατεστημένη έκδοση, την τελευταία κυκλοφορία και το συμβατό APK"
+                                            "Δείτε την τρέχουσα έκδοση, την τελευταία κυκλοφορία και το APK"
                                         } else {
                                             "See the installed build, latest release and compatible APK"
                                         },
@@ -706,14 +740,38 @@ fun AboutContent(
                         testTag = "about_item_check_whats_new"
                     )
 
-                    // Item 4: Wear OS Companion APK
+                    // Item 4: Backup & Restore (Settings + Parking History)
+                    AboutProjectRowCard(
+                        title = if (isGreek) "Αντίγραφο ασφαλείας & Επαναφορά" else "Backup & Restore",
+                        subtitle = if (isGreek) {
+                            "Εξαγωγή ή εισαγωγή αρχείου με όλες τις ρυθμίσεις και το ιστορικό στάθμευσης"
+                        } else {
+                            "Export or import a backup file with all settings and parking history"
+                        },
+                        icon = Icons.Default.SettingsBackupRestore,
+                        iconShape = getSettingsIconContainerShapeForIndex(
+                            enabled = isDevFunSettingsIcons,
+                            index = 4,
+                            defaultCornerDp = 14
+                        ),
+                        shape = middleCardShape,
+                        cardBg = itemCardBg,
+                        iconBoxBg = iconBoxBg,
+                        iconTint = iconBoxTint,
+                        onClick = {
+                            onToggleBackupRestoreDetail(true)
+                        },
+                        testTag = "about_item_backup_restore"
+                    )
+
+                    // Item 5: Wear OS Companion APK
                     AboutProjectRowCard(
                         title = strings.wearOsApkOptionTitle,
                         subtitle = strings.wearOsApkOptionSubtitle,
                         icon = Icons.Default.Watch,
                         iconShape = getSettingsIconContainerShapeForIndex(
                             enabled = isDevFunSettingsIcons,
-                            index = 4,
+                            index = 5,
                             defaultCornerDp = 14
                         ),
                         shape = middleCardShape,
@@ -726,9 +784,9 @@ fun AboutContent(
                         testTag = "about_item_wear_os"
                     )
 
-                    // Item 5: Report a bug
+                    // Item 6: Report a bug
                     AboutProjectRowCard(
-                        title = if (isGreek) "Αναφορά σφάλματος" else "Report a bug",
+                        title = if (isGreek) "Αναφορά bug" else "Report a bug",
                         subtitle = if (isGreek) {
                             "Ανοίξτε ένα νέο ζήτημα στο GitHub"
                         } else {
@@ -737,7 +795,7 @@ fun AboutContent(
                         icon = Icons.Default.BugReport,
                         iconShape = getSettingsIconContainerShapeForIndex(
                             enabled = isDevFunSettingsIcons,
-                            index = 5,
+                            index = 6,
                             defaultCornerDp = 14
                         ),
                         shape = bottomCardShape,
@@ -758,6 +816,23 @@ fun AboutContent(
                 Spacer(modifier = Modifier.height(14.dp))
             }
             }
+            }
+            AboutSubPage.BACKUP_RESTORE -> {
+                BackupRestoreSubPageContent(
+                    viewModel = viewModel,
+                    isGreek = isGreek,
+                    isDevFunSettingsIcons = isDevFunSettingsIcons,
+                    heroCardBg = heroCardBg,
+                    heroAccentColor = heroAccentColor,
+                    heroTitleColor = heroTitleColor,
+                    heroPillTextColor = heroPillTextColor,
+                    itemCardBg = itemCardBg,
+                    iconBoxBg = iconBoxBg,
+                    iconBoxTint = iconBoxTint,
+                    infoBannerBg = infoBannerBg,
+                    infoBannerContent = infoBannerContent,
+                    onBack = { onToggleBackupRestoreDetail(false) }
+                )
             }
             AboutSubPage.WEAR_SIDELOAD -> {
                 WearSideloadContent(
@@ -1073,7 +1148,7 @@ private fun AboutProjectRowCard(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 16.dp),
+                .padding(horizontal = 18.dp, vertical = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AboutProjectIconBox(
@@ -1209,6 +1284,1114 @@ private fun AboutSealBadge(
                 .fillMaxSize()
                 .scale(1.06f)
         )
+    }
+}
+
+@Composable
+private fun BackupRestoreSubPageContent(
+    viewModel: ParkingViewModel,
+    isGreek: Boolean,
+    isDevFunSettingsIcons: Boolean,
+    heroCardBg: Color,
+    heroAccentColor: Color,
+    heroTitleColor: Color,
+    heroPillTextColor: Color,
+    itemCardBg: Color,
+    iconBoxBg: Color,
+    iconBoxTint: Color,
+    infoBannerBg: Color,
+    infoBannerContent: Color,
+    onBack: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val scheme = MaterialTheme.colorScheme
+    val scrollState = rememberScrollState()
+    val allSpots by viewModel.allSpots.collectAsStateWithLifecycle()
+    val allDevices by viewModel.allDevices.collectAsStateWithLifecycle()
+    val autoBackupFrequency by viewModel.autoBackupFrequency.collectAsStateWithLifecycle()
+    val lastAutoBackupTimestamp by viewModel.lastAutoBackupTimestamp.collectAsStateWithLifecycle()
+    val googleDriveStatus by viewModel.googleDriveStatus.collectAsStateWithLifecycle()
+    val isGoogleDriveBusy by viewModel.isGoogleDriveBusy.collectAsStateWithLifecycle()
+    val photosAttachedCount = remember(allSpots) { allSpots.count { !it.photoUri.isNullOrBlank() } }
+
+    LaunchedEffect(Unit) {
+        viewModel.refreshGoogleDriveStatus()
+    }
+
+    var mergeHistory by remember { mutableStateOf(false) }
+    var statusBannerText by remember { mutableStateOf<String?>(null) }
+    var statusIsError by remember { mutableStateOf(false) }
+
+    var pendingDriveReauthLauncher: ((android.app.PendingIntent) -> Unit)? = null
+
+    val driveAuthLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult()
+    ) { activityResult ->
+        viewModel.handleGoogleDriveAuthResult(
+            context = context,
+            resultIntent = activityResult.data,
+            onNeedsResolution = { pendingIntent ->
+                pendingDriveReauthLauncher?.invoke(pendingIntent)
+            },
+            onConnected = { status, uploadSummary ->
+                if (uploadSummary != null && !uploadSummary.success) {
+                    statusIsError = true
+                    statusBannerText = uploadSummary.message
+                } else {
+                    statusIsError = false
+                    statusBannerText = if (uploadSummary != null && uploadSummary.success) {
+                        if (isGreek) {
+                            "Συνδέθηκε το Google Drive (${status.accountEmail.ifBlank { "OK" }}) • Ανέβηκαν ${uploadSummary.spotsCount} θέσεις & ${uploadSummary.photosCount} φωτογραφίες"
+                        } else {
+                            "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Backed up ${uploadSummary.spotsCount} spots & ${uploadSummary.photosCount} photos"
+                        }
+                    } else {
+                        if (isGreek) {
+                            "Συνδέθηκε το Google Drive (καμία πρόσβαση πέρα από εγγραφή)"
+                        } else {
+                            "Google Drive connected (no access beyond writing)"
+                        }
+                    }
+                }
+                Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+            },
+            onError = { errMsg ->
+                statusIsError = true
+                statusBannerText = errMsg
+                Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+            }
+        )
+    }
+
+    pendingDriveReauthLauncher = { pendingIntent ->
+        try {
+            driveAuthLauncher.launch(
+                IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+            )
+        } catch (e: Exception) {
+            statusIsError = true
+            statusBannerText = e.localizedMessage ?: "Unable to launch Google authorization"
+        }
+    }
+
+    val exportFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json")
+    ) { targetUri ->
+        if (targetUri != null) {
+            viewModel.exportBackupToUri(context, targetUri) { summary ->
+                statusIsError = !summary.success
+                statusBannerText = if (summary.success) {
+                    if (isGreek) {
+                        "Εξήχθησαν επιτυχώς ${summary.spotsCount} θέσεις (${summary.photosCount} φωτογραφίες) και ${summary.settingsCount} ρυθμίσεις"
+                    } else {
+                        "Exported ${summary.spotsCount} spots (${summary.photosCount} full photos) and ${summary.settingsCount} settings"
+                    }
+                } else {
+                    summary.message
+                }
+                Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val importFileLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { sourceUri ->
+        if (sourceUri != null) {
+            viewModel.importBackupFromUri(
+                context = context,
+                sourceUri = sourceUri,
+                mergeHistory = mergeHistory
+            ) { result ->
+                statusIsError = !result.success
+                statusBannerText = if (result.success) {
+                    if (isGreek) {
+                        "Επαναφέρθηκαν ${result.spotsRestored} θέσεις (${result.photosRestored} φωτογραφίες) και ${result.settingsRestored} ρυθμίσεις"
+                    } else {
+                        "Restored ${result.spotsRestored} spots (${result.photosRestored} full photos) and ${result.settingsRestored} settings"
+                    }
+                } else {
+                    result.message
+                }
+                Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    val topCardShape = RoundedCornerShape(
+        topStart = 22.dp,
+        topEnd = 22.dp,
+        bottomStart = 6.dp,
+        bottomEnd = 6.dp
+    )
+    val middleCardShape = RoundedCornerShape(6.dp)
+    val bottomCardShape = RoundedCornerShape(
+        topStart = 6.dp,
+        topEnd = 6.dp,
+        bottomStart = 22.dp,
+        bottomEnd = 22.dp
+    )
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        horizontalAlignment = Alignment.CenterHorizontally
+    ) {
+        // 1. Stationary Hero Card matching About Window UI
+        Surface(
+            shape = RoundedCornerShape(26.dp),
+            color = heroCardBg,
+            modifier = Modifier
+                .fillMaxWidth()
+                .testTag("card_backup_restore_hero")
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 20.dp)
+            ) {
+                IconButton(
+                    onClick = onBack,
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .size(40.dp)
+                        .clip(CircleShape)
+                        .testTag("backup_restore_back_button")
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = iconBoxBg,
+                        modifier = Modifier.fillMaxSize()
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.ArrowBack,
+                                contentDescription = "Back",
+                                tint = iconBoxTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 8.dp, vertical = 4.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally
+                ) {
+                    WearSealIconBadge(
+                        badgeColor = heroAccentColor,
+                        icon = Icons.Default.SettingsBackupRestore,
+                        iconTint = heroPillTextColor,
+                        badgeSize = 68.dp
+                    )
+
+                    Spacer(modifier = Modifier.height(14.dp))
+
+                    Text(
+                        text = if (isGreek) "Αντίγραφο Ασφαλείας & Επαναφορά" else "Backup & Restore",
+                        fontSize = 22.sp,
+                        fontWeight = FontWeight.ExtraBold,
+                        color = heroTitleColor,
+                        textAlign = TextAlign.Center
+                    )
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    Surface(
+                        shape = RoundedCornerShape(percent = 50),
+                        color = heroAccentColor
+                    ) {
+                        Text(
+                            text = if (isGreek) {
+                                "${allSpots.size} Θέσεις • $photosAttachedCount Φωτογραφίες • Όλες οι Ρυθμίσεις"
+                            } else {
+                                "${allSpots.size} Spots • $photosAttachedCount Photos • All Settings"
+                            },
+                            fontSize = 13.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = heroPillTextColor,
+                            modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+
+        // 2. Scrollable Body for Backup & Restore Actions
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f, fill = false)
+                .verticalScroll(scrollState)
+                .padding(bottom = 8.dp),
+            horizontalAlignment = Alignment.CenterHorizontally
+        ) {
+            AnimatedVisibility(
+                visible = statusBannerText != null,
+                enter = fadeIn() + expandVertically(),
+                exit = fadeOut() + shrinkVertically()
+            ) {
+                statusBannerText?.let { msg ->
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = if (statusIsError) scheme.errorContainer else heroCardBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 12.dp)
+                            .testTag("backup_restore_status_banner")
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = if (statusIsError) Icons.Default.Info else Icons.Default.CheckCircle,
+                                contentDescription = null,
+                                tint = if (statusIsError) scheme.onErrorContainer else heroAccentColor,
+                                modifier = Modifier.size(22.dp)
+                            )
+                            Spacer(modifier = Modifier.width(12.dp))
+                            Text(
+                                text = msg,
+                                fontSize = 13.5.sp,
+                                lineHeight = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = if (statusIsError) scheme.onErrorContainer else heroTitleColor,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+
+            // Section 0: AUTOMATIC BACKUP SCHEDULE (Compact Floor-Style Segmented Buttons)
+            Text(
+                text = if (isGreek) "ΑΥΤΟΜΑΤΟ ΑΝΤΙΓΡΑΦΟ ΑΣΦΑΛΕΙΑΣ" else "AUTOMATIC BACKUP",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp,
+                color = heroAccentColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, bottom = 10.dp)
+            )
+
+            Surface(
+                shape = RoundedCornerShape(22.dp),
+                color = itemCardBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_auto_backup_schedule")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    // Header Row matching the Floor Selector header in EditSpotDialog
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                imageVector = Icons.Default.EventRepeat,
+                                contentDescription = null,
+                                tint = iconBoxTint,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isGreek) "Συχνότητα αντιγράφου" else "Backup schedule",
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = scheme.onSurface
+                            )
+                        }
+
+                        val activeFrequencyLabel = when (autoBackupFrequency) {
+                            AutoBackupFrequency.OFF -> if (isGreek) "Ανενεργό" else "Off"
+                            AutoBackupFrequency.DAILY -> if (isGreek) "Κάθε Μέρα" else "Every Day"
+                            AutoBackupFrequency.WEEKLY -> if (isGreek) "Κάθε Εβδομάδα" else "Every Week"
+                            AutoBackupFrequency.MONTHLY -> if (isGreek) "Κάθε Μήνα" else "Every Month"
+                        }
+
+                        Surface(
+                            color = heroAccentColor,
+                            shape = RoundedCornerShape(12.dp),
+                            modifier = Modifier.testTag("pill_auto_backup_active_frequency")
+                        ) {
+                            Text(
+                                text = activeFrequencyLabel,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = heroPillTextColor,
+                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 3.dp)
+                            )
+                        }
+                    }
+
+                    // Compact Segmented Line of Buttons styled after the Floor Level buttons in EditSpotDialog:
+                    // - Far left button: outer left corners heavily rounded (20.dp pill cap), inner right corners 6.dp
+                    // - Inner buttons: all corners 6.dp
+                    // - Far right button: inner left corners 6.dp, outer right corners heavily rounded (20.dp pill cap)
+                    val scheduleOptions = remember(isGreek) {
+                        listOf(
+                            Triple(
+                                AutoBackupFrequency.OFF,
+                                Icons.Default.Close,
+                                if (isGreek) "Όχι" else "Off"
+                            ),
+                            Triple(
+                                AutoBackupFrequency.DAILY,
+                                Icons.Default.Today,
+                                if (isGreek) "Μέρα" else "Day"
+                            ),
+                            Triple(
+                                AutoBackupFrequency.WEEKLY,
+                                Icons.Default.DateRange,
+                                if (isGreek) "Εβδ." else "Week"
+                            ),
+                            Triple(
+                                AutoBackupFrequency.MONTHLY,
+                                Icons.Default.CalendarMonth,
+                                if (isGreek) "Μήνας" else "Month"
+                            )
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        scheduleOptions.forEachIndexed { index, (freq, iconVec, shortLabel) ->
+                            val isSelected = autoBackupFrequency == freq
+                            val buttonShape = when (index) {
+                                0 -> RoundedCornerShape(
+                                    topStart = 20.dp,
+                                    bottomStart = 20.dp,
+                                    topEnd = 6.dp,
+                                    bottomEnd = 6.dp
+                                )
+                                scheduleOptions.lastIndex -> RoundedCornerShape(
+                                    topStart = 6.dp,
+                                    bottomStart = 6.dp,
+                                    topEnd = 20.dp,
+                                    bottomEnd = 20.dp
+                                )
+                                else -> RoundedCornerShape(6.dp)
+                            }
+
+                            val bgColor = if (isSelected) {
+                                heroAccentColor
+                            } else {
+                                scheme.surfaceContainerHighest
+                            }
+
+                            val contentColor = if (isSelected) {
+                                heroPillTextColor
+                            } else {
+                                scheme.onSurfaceVariant.copy(alpha = 0.78f)
+                            }
+
+                            Surface(
+                                onClick = {
+                                    HapticHelper.performFloorButtonClick(context)
+                                    viewModel.setAutoBackupFrequency(freq) { summary ->
+                                        if (summary.success) {
+                                            statusIsError = false
+                                            statusBannerText = if (isGreek) {
+                                                "Το αυτόματο αντίγραφο ασφαλείας ενεργοποιήθηκε (${summary.spotsCount} θέσεις)"
+                                            } else {
+                                                "Automatic backup active (${summary.spotsCount} spots backed up)"
+                                            }
+                                        }
+                                    }
+                                },
+                                shape = buttonShape,
+                                color = bgColor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(40.dp)
+                                    .testTag("auto_backup_chip_${freq.name.lowercase()}")
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Icon(
+                                        imageVector = iconVec,
+                                        contentDescription = shortLabel,
+                                        tint = contentColor,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    val scheduleHint = remember(autoBackupFrequency, lastAutoBackupTimestamp, isGreek) {
+                        if (autoBackupFrequency == AutoBackupFrequency.OFF) {
+                            if (isGreek) {
+                                "Επιλέξτε Ημέρα, Εβδομάδα ή Μήνα για αυτόματη αποθήκευση αντιγράφου στις Λήψεις"
+                            } else {
+                                "Select Day, Week, or Month to automatically save backups to your Downloads folder"
+                            }
+                        } else if (lastAutoBackupTimestamp > 0L) {
+                            val formattedDate = java.text.SimpleDateFormat(
+                                "dd MMM yyyy, HH:mm",
+                                if (isGreek) java.util.Locale("el", "GR") else java.util.Locale.US
+                            ).format(java.util.Date(lastAutoBackupTimestamp))
+                            if (isGreek) {
+                                "Τελευταίο αυτόματο αντίγραφο: $formattedDate"
+                            } else {
+                                "Last automatic backup: $formattedDate"
+                            }
+                        } else {
+                            if (isGreek) {
+                                "Το αυτόματο αντίγραφο ασφαλείας είναι προγραμματισμένο"
+                            } else {
+                                "Automatic backup is scheduled and active"
+                            }
+                        }
+                    }
+
+                    Text(
+                        text = scheduleHint,
+                        fontSize = 12.sp,
+                        lineHeight = 16.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = scheme.onSurfaceVariant
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Section 0.5: GOOGLE DRIVE AUTOMATIC BACKUPS (Exclusively for backups)
+            Text(
+                text = if (isGreek) "GOOGLE DRIVE (ΜΟΝΟ ΓΙΑ ΑΝΤΙΓΡΑΦΑ)" else "GOOGLE DRIVE BACKUPS",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp,
+                color = heroAccentColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, bottom = 10.dp)
+            )
+
+            if (!googleDriveStatus.isConnected) {
+                Surface(
+                    shape = RoundedCornerShape(22.dp),
+                    color = itemCardBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(22.dp))
+                        .clickable(enabled = !isGoogleDriveBusy) {
+                            HapticHelper.performFloorButtonClick(context)
+                            viewModel.startGoogleDriveConnect(
+                                context = context,
+                                onNeedsResolution = { pendingIntent ->
+                                    try {
+                                        driveAuthLauncher.launch(
+                                            IntentSenderRequest.Builder(pendingIntent.intentSender).build()
+                                        )
+                                    } catch (e: Exception) {
+                                        statusIsError = true
+                                        statusBannerText = e.localizedMessage ?: "Unable to launch Google authorization"
+                                    }
+                                },
+                                onConnected = { status, uploadSummary ->
+                                    if (uploadSummary != null && !uploadSummary.success) {
+                                        statusIsError = true
+                                        statusBannerText = uploadSummary.message
+                                    } else {
+                                        statusIsError = false
+                                        statusBannerText = if (uploadSummary != null && uploadSummary.success) {
+                                            if (isGreek) {
+                                                "Συνδέθηκε το Google Drive (${status.accountEmail.ifBlank { "OK" }}) • Ανέβηκαν ${uploadSummary.spotsCount} θέσεις & ${uploadSummary.photosCount} φωτογραφίες"
+                                            } else {
+                                                "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Backed up ${uploadSummary.spotsCount} spots & ${uploadSummary.photosCount} photos"
+                                            }
+                                        } else {
+                                            if (isGreek) {
+                                                "Συνδέθηκε το Google Drive (καμία πρόσβαση πέρα από εγγραφή)"
+                                            } else {
+                                                "Google Drive connected (no access beyond writing)"
+                                            }
+                                        }
+                                    }
+                                    Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+                                },
+                                onError = { errMsg ->
+                                    statusIsError = true
+                                    statusBannerText = errMsg
+                                    Toast.makeText(context, errMsg, Toast.LENGTH_LONG).show()
+                                }
+                            )
+                        }
+                        .testTag("backup_item_connect_google_drive")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 16.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AboutProjectIconBox(
+                            icon = Icons.Default.CloudUpload,
+                            containerColor = iconBoxBg,
+                            iconTint = iconBoxTint,
+                            iconShape = getSettingsIconContainerShapeForIndex(
+                                enabled = isDevFunSettingsIcons,
+                                index = 5,
+                                defaultCornerDp = 14
+                            )
+                        )
+                        Spacer(modifier = Modifier.width(16.dp))
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isGreek) "Σύνδεση Google Drive" else "Connect Google Drive",
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = scheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(3.dp))
+                            Text(
+                                text = if (isGreek) {
+                                    "Η εφαρμογή δεν έχει καμία πρόσβαση στο Google Drive πέρα από την εγγραφή αντιγράφων."
+                                } else {
+                                    "The app has no access to your Google Drive beyond writing backups."
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 17.5.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(10.dp))
+                        if (isGoogleDriveBusy) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(22.dp),
+                                strokeWidth = 2.5.dp,
+                                color = heroAccentColor
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                contentDescription = null,
+                                tint = scheme.onSurfaceVariant,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        }
+                    }
+                }
+            } else {
+                Column(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    // Connected account status & auto-backup toggle
+                    Surface(
+                        shape = topCardShape,
+                        color = itemCardBg,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("backup_card_google_drive_connected")
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 18.dp, vertical = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                AboutProjectIconBox(
+                                    icon = if (googleDriveStatus.needsReauthorization) Icons.Default.CloudOff else Icons.Default.CloudDone,
+                                    containerColor = iconBoxBg,
+                                    iconTint = if (googleDriveStatus.needsReauthorization) scheme.error else iconBoxTint,
+                                    iconShape = getSettingsIconContainerShapeForIndex(
+                                        enabled = isDevFunSettingsIcons,
+                                        index = 5,
+                                        defaultCornerDp = 14
+                                    )
+                                )
+                                Spacer(modifier = Modifier.width(14.dp))
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = googleDriveStatus.accountEmail.ifBlank {
+                                            if (isGreek) "Συνδεδεμένο Google Drive" else "Google Drive Connected"
+                                        },
+                                        fontSize = 15.5.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = scheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = if (isGreek) {
+                                            "Καμία πρόσβαση πέρα από την εγγραφή"
+                                        } else {
+                                            "No access beyond writing"
+                                        },
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = heroAccentColor
+                                    )
+                                }
+                                if (isGoogleDriveBusy) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.4.dp,
+                                        color = heroAccentColor
+                                    )
+                                }
+                            }
+
+                            val lastDriveInfo = remember(googleDriveStatus, isGreek) {
+                                if (googleDriveStatus.lastBackupTimestamp > 0L) {
+                                    val fmt = java.text.SimpleDateFormat(
+                                        "dd MMM yyyy, HH:mm",
+                                        if (isGreek) java.util.Locale("el", "GR") else java.util.Locale.US
+                                    ).format(java.util.Date(googleDriveStatus.lastBackupTimestamp))
+                                    val sizeLabel = if (googleDriveStatus.lastBackupSizeBytes > 0L) {
+                                        val kb = googleDriveStatus.lastBackupSizeBytes / 1024.0
+                                        if (kb >= 1024.0) {
+                                            String.format(java.util.Locale.US, " • %.1f MB", kb / 1024.0)
+                                        } else {
+                                            String.format(java.util.Locale.US, " • %.0f KB", kb.coerceAtLeast(1.0))
+                                        }
+                                    } else ""
+                                    if (isGreek) "Τελευταίο αντίγραφο Drive: $fmt$sizeLabel"
+                                    else "Last Drive backup: $fmt$sizeLabel"
+                                } else {
+                                    if (isGreek) "Δεν έχει δημιουργηθεί ακόμη αντίγραφο στο Drive"
+                                    else "No Google Drive backup uploaded yet"
+                                }
+                            }
+
+                            Text(
+                                text = lastDriveInfo,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = scheme.onSurfaceVariant
+                            )
+
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clickable {
+                                        viewModel.setGoogleDriveAutoBackupEnabled(!googleDriveStatus.isAutoBackupEnabled)
+                                    },
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = if (isGreek) "Αυτόματη μεταφόρτωση στο Drive" else "Auto-upload backups to Drive",
+                                    fontSize = 14.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = scheme.onSurface,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Switch(
+                                    checked = googleDriveStatus.isAutoBackupEnabled,
+                                    onCheckedChange = { viewModel.setGoogleDriveAutoBackupEnabled(it) },
+                                    modifier = Modifier.testTag("switch_google_drive_auto_backup")
+                                )
+                            }
+                        }
+                    }
+
+                    // Back up to Google Drive now
+                    AboutProjectRowCard(
+                        title = if (isGreek) "Άμεσο αντίγραφο στο Google Drive" else "Back up to Google Drive now",
+                        subtitle = if (isGreek) {
+                            "Μεταφόρτωση όλων των ρυθμίσεων, ${allSpots.size} θέσεων και $photosAttachedCount φωτογραφιών"
+                        } else {
+                            "Upload all settings, ${allSpots.size} spots, and $photosAttachedCount full-resolution photos"
+                        },
+                        icon = Icons.Default.CloudUpload,
+                        iconShape = getSettingsIconContainerShapeForIndex(
+                            enabled = isDevFunSettingsIcons,
+                            index = 6,
+                            defaultCornerDp = 14
+                        ),
+                        shape = middleCardShape,
+                        cardBg = itemCardBg,
+                        iconBoxBg = iconBoxBg,
+                        iconTint = iconBoxTint,
+                        onClick = {
+                            if (!isGoogleDriveBusy) {
+                                viewModel.backupNowToGoogleDrive(
+                                    context = context,
+                                    onNeedsResolution = { pendingIntent ->
+                                        pendingDriveReauthLauncher?.invoke(pendingIntent)
+                                    }
+                                ) { summary ->
+                                    statusIsError = !summary.success
+                                    statusBannerText = if (summary.success) {
+                                        if (isGreek) {
+                                            "Ανέβηκαν στο Google Drive: ${summary.spotsCount} θέσεις & ${summary.photosCount} φωτογραφίες"
+                                        } else {
+                                            "Uploaded to Google Drive: ${summary.spotsCount} spots & ${summary.photosCount} full photos"
+                                        }
+                                    } else {
+                                        summary.message
+                                    }
+                                    Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        testTag = "backup_item_google_drive_now"
+                    )
+
+                    // Restore from Google Drive
+                    AboutProjectRowCard(
+                        title = if (isGreek) "Επαναφορά από το Google Drive" else "Restore from Google Drive",
+                        subtitle = if (isGreek) {
+                            "Η εφαρμογή δεν έχει καμία πρόσβαση πέρα από τα αντίγραφα που γράφει."
+                        } else {
+                            "The app has no access beyond the backups it writes."
+                        },
+                        icon = Icons.Default.CloudDownload,
+                        iconShape = getSettingsIconContainerShapeForIndex(
+                            enabled = isDevFunSettingsIcons,
+                            index = 7,
+                            defaultCornerDp = 14
+                        ),
+                        shape = middleCardShape,
+                        cardBg = itemCardBg,
+                        iconBoxBg = iconBoxBg,
+                        iconTint = iconBoxTint,
+                        onClick = {
+                            if (!isGoogleDriveBusy) {
+                                viewModel.restoreFromGoogleDrive(
+                                    context = context,
+                                    mergeHistory = mergeHistory,
+                                    onNeedsResolution = { pendingIntent ->
+                                        pendingDriveReauthLauncher?.invoke(pendingIntent)
+                                    }
+                                ) { result ->
+                                    statusIsError = !result.success
+                                    statusBannerText = if (result.success) {
+                                        if (isGreek) {
+                                            "Επαναφέρθηκαν από Drive: ${result.spotsRestored} θέσεις (${result.photosRestored} φωτογραφίες) & ${result.settingsRestored} ρυθμίσεις"
+                                        } else {
+                                            "Restored from Drive: ${result.spotsRestored} spots (${result.photosRestored} full photos) & ${result.settingsRestored} settings"
+                                        }
+                                    } else {
+                                        result.message
+                                    }
+                                    Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        },
+                        testTag = "backup_item_google_drive_restore"
+                    )
+
+                    // Disconnect Google Drive
+                    AboutProjectRowCard(
+                        title = if (isGreek) "Αποσύνδεση Google Drive" else "Disconnect Google Drive",
+                        subtitle = if (isGreek) {
+                            "Αφαίρεση σύνδεσης Google Drive από τα αυτόματα αντίγραφα ασφαλείας"
+                        } else {
+                            "Stop syncing backups with this Google account"
+                        },
+                        icon = Icons.Default.LinkOff,
+                        iconShape = getSettingsIconContainerShapeForIndex(
+                            enabled = isDevFunSettingsIcons,
+                            index = 8,
+                            defaultCornerDp = 14
+                        ),
+                        shape = bottomCardShape,
+                        cardBg = itemCardBg,
+                        iconBoxBg = iconBoxBg,
+                        iconTint = scheme.error,
+                        onClick = {
+                            if (!isGoogleDriveBusy) {
+                                viewModel.disconnectGoogleDrive(context) {
+                                    statusIsError = false
+                                    statusBannerText = if (isGreek) {
+                                        "Το Google Drive αποσυνδέθηκε"
+                                    } else {
+                                        "Google Drive disconnected"
+                                    }
+                                    Toast.makeText(context, statusBannerText, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        },
+                        testTag = "backup_item_google_drive_disconnect"
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Section 1: EXPORT BACKUP
+            Text(
+                text = if (isGreek) "ΕΞΑΓΩΓΗ ΑΝΤΙΓΡΑΦΟΥ ΑΣΦΑΛΕΙΑΣ" else "EXPORT BACKUP",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp,
+                color = heroAccentColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, bottom = 10.dp)
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                // Export to chosen folder via SAF
+                AboutProjectRowCard(
+                    title = if (isGreek) "Εξαγωγή αρχείου αντιγράφου" else "Export backup file",
+                    subtitle = if (isGreek) {
+                        "Επιλέξτε φάκελο για αποθήκευση όλων των ρυθμίσεων και του ιστορικού (${allSpots.size} θέσεις)"
+                    } else {
+                        "Choose where to save a full backup file of all settings and history (${allSpots.size} spots)"
+                    },
+                    icon = Icons.Default.SaveAlt,
+                    iconShape = getSettingsIconContainerShapeForIndex(
+                        enabled = isDevFunSettingsIcons,
+                        index = 0,
+                        defaultCornerDp = 14
+                    ),
+                    shape = topCardShape,
+                    cardBg = itemCardBg,
+                    iconBoxBg = iconBoxBg,
+                    iconTint = iconBoxTint,
+                    onClick = {
+                        exportFileLauncher.launch(BackupRestoreManager.generateDefaultBackupFileName())
+                    },
+                    testTag = "backup_item_export_file"
+                )
+
+                // Save directly to Downloads
+                AboutProjectRowCard(
+                    title = if (isGreek) "Αποθήκευση στις Λήψεις" else "Save to Downloads",
+                    subtitle = if (isGreek) {
+                        "Άμεση αποθήκευση του αρχείου αντιγράφου στον φάκελο Λήψεις της συσκευής"
+                    } else {
+                        "Directly save the importable backup file to your phone's Downloads folder"
+                    },
+                    icon = Icons.Default.Download,
+                    iconShape = getSettingsIconContainerShapeForIndex(
+                        enabled = isDevFunSettingsIcons,
+                        index = 1,
+                        defaultCornerDp = 14
+                    ),
+                    shape = middleCardShape,
+                    cardBg = itemCardBg,
+                    iconBoxBg = iconBoxBg,
+                    iconTint = iconBoxTint,
+                    onClick = {
+                        viewModel.exportBackupToDownloads(context) { summary ->
+                            statusIsError = !summary.success
+                            statusBannerText = if (summary.success) {
+                                if (isGreek) {
+                                    "Αποθηκεύτηκε στις Λήψεις: ${summary.fileName} (${summary.spotsCount} θέσεις, ${summary.photosCount} φωτογραφίες)"
+                                } else {
+                                    "Saved to Downloads: ${summary.fileName} (${summary.spotsCount} spots, ${summary.photosCount} full photos)"
+                                }
+                            } else {
+                                summary.message
+                            }
+                            Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+                        }
+                    },
+                    testTag = "backup_item_save_downloads"
+                )
+
+                // Share backup file
+                AboutProjectRowCard(
+                    title = if (isGreek) "Κοινοποίηση αρχείου αντιγράφου" else "Share backup file",
+                    subtitle = if (isGreek) {
+                        "Αποστολή του αρχείου αντιγράφου σε Google Drive, Email ή άλλη συσκευή"
+                    } else {
+                        "Send the importable backup file to Google Drive, Email, or another device"
+                    },
+                    icon = Icons.Default.Share,
+                    iconShape = getSettingsIconContainerShapeForIndex(
+                        enabled = isDevFunSettingsIcons,
+                        index = 2,
+                        defaultCornerDp = 14
+                    ),
+                    shape = bottomCardShape,
+                    cardBg = itemCardBg,
+                    iconBoxBg = iconBoxBg,
+                    iconTint = iconBoxTint,
+                    onClick = {
+                        viewModel.shareBackupFile(context) { summary ->
+                            if (!summary.success) {
+                                statusIsError = true
+                                statusBannerText = summary.message
+                                Toast.makeText(context, summary.message, Toast.LENGTH_SHORT).show()
+                            }
+                        }
+                    },
+                    testTag = "backup_item_share"
+                )
+            }
+
+            Spacer(modifier = Modifier.height(16.dp))
+
+            // Section 2: IMPORT / RESTORE BACKUP
+            Text(
+                text = if (isGreek) "ΕΙΣΑΓΩΓΗ & ΕΠΑΝΑΦΟΡΑ" else "IMPORT & RESTORE",
+                fontSize = 12.sp,
+                fontWeight = FontWeight.ExtraBold,
+                letterSpacing = 1.1.sp,
+                color = heroAccentColor,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 10.dp, bottom = 10.dp)
+            )
+
+            Column(
+                modifier = Modifier.fillMaxWidth(),
+                verticalArrangement = Arrangement.spacedBy(3.dp)
+            ) {
+                // Import Backup File
+                AboutProjectRowCard(
+                    title = if (isGreek) "Εισαγωγή αρχείου αντιγράφου" else "Import backup file",
+                    subtitle = if (isGreek) {
+                        "Επιλέξτε ένα εξαγόμενο αρχείο αντιγράφου (.json) για πλήρη επαναφορά"
+                    } else {
+                        "Select a previously exported backup file (.json) to restore settings and history"
+                    },
+                    icon = Icons.Default.FileOpen,
+                    iconShape = getSettingsIconContainerShapeForIndex(
+                        enabled = isDevFunSettingsIcons,
+                        index = 3,
+                        defaultCornerDp = 14
+                    ),
+                    shape = topCardShape,
+                    cardBg = itemCardBg,
+                    iconBoxBg = iconBoxBg,
+                    iconTint = iconBoxTint,
+                    onClick = {
+                        importFileLauncher.launch(arrayOf("application/json", "application/octet-stream", "*/*"))
+                    },
+                    testTag = "backup_item_import_file"
+                )
+
+                // Merge with existing history toggle
+                Surface(
+                    shape = bottomCardShape,
+                    color = itemCardBg,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(bottomCardShape)
+                        .clickable { mergeHistory = !mergeHistory }
+                        .testTag("backup_item_merge_toggle")
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        AboutProjectIconBox(
+                            icon = Icons.Default.SettingsBackupRestore,
+                            containerColor = iconBoxBg,
+                            iconTint = iconBoxTint,
+                            iconShape = getSettingsIconContainerShapeForIndex(
+                                enabled = isDevFunSettingsIcons,
+                                index = 4,
+                                defaultCornerDp = 14
+                            )
+                        )
+
+                        Spacer(modifier = Modifier.width(16.dp))
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = if (isGreek) "Συγχώνευση με υπάρχον ιστορικό" else "Merge with existing history",
+                                fontSize = 16.5.sp,
+                                fontWeight = FontWeight.ExtraBold,
+                                color = scheme.onSurface
+                            )
+                            Spacer(modifier = Modifier.height(2.dp))
+                            Text(
+                                text = if (isGreek) {
+                                    if (mergeHistory) "Διατήρηση των τρεχουσών θέσεων και προσθήκη όσων λείπουν"
+                                    else "Ακριβής επαναφορά του ιστορικού όπως ήταν στο αντίγραφο"
+                                } else {
+                                    if (mergeHistory) "Keep current parking spots and add imported spots"
+                                    else "Restore exact parking history state from the backup file"
+                                },
+                                fontSize = 13.sp,
+                                lineHeight = 17.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = scheme.onSurfaceVariant
+                            )
+                        }
+
+                        Spacer(modifier = Modifier.width(10.dp))
+
+                        Switch(
+                            checked = mergeHistory,
+                            onCheckedChange = { mergeHistory = it }
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.height(14.dp))
+
+            // Info Banner matching About Window style
+            Surface(
+                shape = RoundedCornerShape(24.dp),
+                color = infoBannerBg,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("card_backup_info_banner")
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 18.dp, vertical = 16.dp),
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Info,
+                        contentDescription = null,
+                        tint = infoBannerContent,
+                        modifier = Modifier
+                            .padding(top = 2.dp)
+                            .size(22.dp)
+                    )
+
+                    Spacer(modifier = Modifier.width(14.dp))
+
+                    Text(
+                        text = if (isGreek) {
+                            "Το αρχείο αντιγράφου ασφαλείας αποθηκεύει αξιόπιστα όλες τις ρυθμίσεις της εφαρμογής, τις επιλογές προγραμματιστή, τα επιλεγμένα οχήματα Bluetooth (${allDevices.size}) και ολόκληρο το ιστορικό στάθμευσης (${allSpots.size} θέσεις, σημειώσεις, ορόφους και φωτογραφίες)."
+                        } else {
+                            "The backup file reliably saves all app settings, developer options, configured Bluetooth vehicles (${allDevices.size}), and your complete parking history (${allSpots.size} spots, notes, floors, and photos)."
+                        },
+                        fontSize = 13.5.sp,
+                        lineHeight = 19.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = infoBannerContent,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+        }
     }
 }
 

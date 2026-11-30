@@ -110,7 +110,12 @@ val ParkingSpot.isBluetoothEntry: Boolean
 val ParkingSpot.isUndergroundFallback: Boolean
     get() = note.contains("Underground", ignoreCase = true) ||
             note.contains("entrance", ignoreCase = true) ||
+            note.contains("garage", ignoreCase = true) ||
             note.contains("Υπόγειο", ignoreCase = true) ||
+            note.contains("υπόγει", ignoreCase = true) ||
+            note.contains("εισόδου", ignoreCase = true) ||
+            note.contains("είσοδος", ignoreCase = true) ||
+            note.contains("γκαράζ", ignoreCase = true) ||
             floorLevel.contains("Underground", ignoreCase = true) ||
             floorLevel.contains("Υπόγειο", ignoreCase = true) ||
             spotName.contains("Underground", ignoreCase = true) ||
@@ -120,5 +125,12 @@ val ParkingSpot.isUndergroundFallback: Boolean
 
 val ParkingSpot.isUndergroundEntry: Boolean
     get() = isUndergroundFallback
+
+val ParkingSpot.undergroundEntrySource: com.example.ui.components.UndergroundEntrySource
+    get() = when {
+        isGeofenceEntry -> com.example.ui.components.UndergroundEntrySource.WALK_AWAY
+        isBluetoothEntry -> com.example.ui.components.UndergroundEntrySource.BLUETOOTH
+        else -> com.example.ui.components.UndergroundEntrySource.MANUAL
+    }
 
 

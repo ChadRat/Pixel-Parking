@@ -1,6 +1,8 @@
 package com.example.ui.components
 
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -34,6 +36,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
@@ -155,20 +158,72 @@ fun ParkingTimerButton(
 
     // Determine target pill color:
     // If stopped or holding to stop -> Red
-    // If running or has active time set or in edit mode -> Google Blue
+    // If running or has active time set or in edit mode -> follows the color hue of the stopwatch clock
     // Otherwise -> surface container gray
+    val clockHueHighlightColor = rememberStopwatchClockHighlightColor()
     val targetPillColor = when {
         effectiveIsStopped -> Color(0xFFD93025) // Warning Red
-        isRunning -> Color(0xFF1A73E8) // Google Blue
-        editMode != TimerPillEditMode.IDLE -> Color(0xFF1A73E8)
-        effectiveRemaining > 0 -> Color(0xFF1A73E8)
+        isRunning -> clockHueHighlightColor
+        editMode != TimerPillEditMode.IDLE -> clockHueHighlightColor
+        effectiveRemaining > 0 -> clockHueHighlightColor
         else -> MaterialTheme.colorScheme.surfaceContainer
     }
 
     val pillColor by animateColorAsState(
         targetValue = targetPillColor,
-        animationSpec = tween(durationMillis = 200),
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
         label = "timer_pill_bg"
+    )
+
+    val isPillHighlighted = isRunning || effectiveRemaining > 0 || editMode != TimerPillEditMode.IDLE || effectiveIsStopped
+    val digitBaseColor by animateColorAsState(
+        targetValue = if (isPillHighlighted) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+        animationSpec = tween(durationMillis = 320, easing = FastOutSlowInEasing),
+        label = "timer_digit_color"
+    )
+
+    val hoursIndicatorProgress by animateFloatAsState(
+        targetValue = if (editMode == TimerPillEditMode.SET_HOURS) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_hours_indicator"
+    )
+    val minutesIndicatorProgress by animateFloatAsState(
+        targetValue = if (editMode == TimerPillEditMode.SET_MINUTES) 1f else 0f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_minutes_indicator"
+    )
+    val hoursAlpha by animateFloatAsState(
+        targetValue = if (editMode == TimerPillEditMode.SET_MINUTES) 0.58f else 1f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_hours_alpha"
+    )
+    val minutesAlpha by animateFloatAsState(
+        targetValue = if (editMode == TimerPillEditMode.SET_HOURS) 0.58f else 1f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_minutes_alpha"
+    )
+    val colonAlpha by animateFloatAsState(
+        targetValue = if (isActivelyEditing) 0.76f else 1f,
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_colon_alpha"
+    )
+    val hoursScale by animateFloatAsState(
+        targetValue = when (editMode) {
+            TimerPillEditMode.SET_HOURS -> 1.05f
+            TimerPillEditMode.SET_MINUTES -> 0.96f
+            TimerPillEditMode.IDLE -> 1f
+        },
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_hours_scale"
+    )
+    val minutesScale by animateFloatAsState(
+        targetValue = when (editMode) {
+            TimerPillEditMode.SET_MINUTES -> 1.05f
+            TimerPillEditMode.SET_HOURS -> 0.96f
+            TimerPillEditMode.IDLE -> 1f
+        },
+        animationSpec = tween(durationMillis = 260, easing = FastOutSlowInEasing),
+        label = "timer_minutes_scale"
     )
 
     val finalModifier = if (isFullWidth) {
@@ -357,20 +412,28 @@ fun ParkingTimerButton(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.Center
                 ) {
-                    // Hours Box: fixed position digits with absolute top/bottom arrow overlays
+                    // Hours Box: fixed position digits with smoothly animated top/bottom arrow overlays
                     Box(
                         modifier = Modifier
                             .width(22.dp)
                             .height(28.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (editMode == TimerPillEditMode.SET_HOURS) {
+                        if (hoursIndicatorProgress > 0.01f) {
                             TriangularIndicator(
                                 isUp = true,
-                                color = Color.White,
+                                color = digitBaseColor,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 1.dp)
+                                    .graphicsLayer {
+                                        val p = hoursIndicatorProgress
+                                        alpha = p
+                                        val s = 0.6f + 0.4f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = (1f - p) * 2.dp.toPx()
+                                    }
                             )
                         }
 
@@ -379,19 +442,33 @@ fun ParkingTimerButton(
                             fontFamily = HeavyRoundFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
-                            color = if (isRunning || effectiveRemaining > 0 || editMode != TimerPillEditMode.IDLE || effectiveIsStopped) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = digitBaseColor,
                             letterSpacing = 0.5.sp,
                             maxLines = 1,
-                            modifier = Modifier.align(Alignment.Center)
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer {
+                                    alpha = hoursAlpha
+                                    scaleX = hoursScale
+                                    scaleY = hoursScale
+                                }
                         )
 
-                        if (editMode == TimerPillEditMode.SET_HOURS) {
+                        if (hoursIndicatorProgress > 0.01f) {
                             TriangularIndicator(
                                 isUp = false,
-                                color = Color.White,
+                                color = digitBaseColor,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(bottom = 1.dp)
+                                    .graphicsLayer {
+                                        val p = hoursIndicatorProgress
+                                        alpha = p
+                                        val s = 0.6f + 0.4f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = -(1f - p) * 2.dp.toPx()
+                                    }
                             )
                         }
                     }
@@ -401,24 +478,34 @@ fun ParkingTimerButton(
                         fontFamily = HeavyRoundFont,
                         fontWeight = FontWeight.Bold,
                         fontSize = 14.sp,
-                        color = if (isRunning || effectiveRemaining > 0 || editMode != TimerPillEditMode.IDLE || effectiveIsStopped) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.padding(horizontal = 1.dp)
+                        color = digitBaseColor,
+                        modifier = Modifier
+                            .padding(horizontal = 1.dp)
+                            .graphicsLayer { alpha = colonAlpha }
                     )
 
-                    // Minutes Box: fixed position digits with absolute top/bottom arrow overlays
+                    // Minutes Box: fixed position digits with smoothly animated top/bottom arrow overlays
                     Box(
                         modifier = Modifier
                             .width(22.dp)
                             .height(28.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        if (editMode == TimerPillEditMode.SET_MINUTES) {
+                        if (minutesIndicatorProgress > 0.01f) {
                             TriangularIndicator(
                                 isUp = true,
-                                color = Color.White,
+                                color = digitBaseColor,
                                 modifier = Modifier
                                     .align(Alignment.TopCenter)
                                     .padding(top = 1.dp)
+                                    .graphicsLayer {
+                                        val p = minutesIndicatorProgress
+                                        alpha = p
+                                        val s = 0.6f + 0.4f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = (1f - p) * 2.dp.toPx()
+                                    }
                             )
                         }
 
@@ -427,19 +514,33 @@ fun ParkingTimerButton(
                             fontFamily = HeavyRoundFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 14.sp,
-                            color = if (isRunning || effectiveRemaining > 0 || editMode != TimerPillEditMode.IDLE || effectiveIsStopped) Color.White else MaterialTheme.colorScheme.onSurfaceVariant,
+                            color = digitBaseColor,
                             letterSpacing = 0.5.sp,
                             maxLines = 1,
-                            modifier = Modifier.align(Alignment.Center)
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .graphicsLayer {
+                                    alpha = minutesAlpha
+                                    scaleX = minutesScale
+                                    scaleY = minutesScale
+                                }
                         )
 
-                        if (editMode == TimerPillEditMode.SET_MINUTES) {
+                        if (minutesIndicatorProgress > 0.01f) {
                             TriangularIndicator(
                                 isUp = false,
-                                color = Color.White,
+                                color = digitBaseColor,
                                 modifier = Modifier
                                     .align(Alignment.BottomCenter)
                                     .padding(bottom = 1.dp)
+                                    .graphicsLayer {
+                                        val p = minutesIndicatorProgress
+                                        alpha = p
+                                        val s = 0.6f + 0.4f * p
+                                        scaleX = s
+                                        scaleY = s
+                                        translationY = -(1f - p) * 2.dp.toPx()
+                                    }
                             )
                         }
                     }

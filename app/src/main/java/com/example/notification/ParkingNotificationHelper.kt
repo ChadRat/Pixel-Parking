@@ -12,6 +12,9 @@ import androidx.core.app.NotificationManagerCompat
 import com.example.MainActivity
 import com.example.R
 import com.example.data.entity.ParkingSpot
+import com.example.data.entity.isBluetoothEntry
+import com.example.data.entity.isGeofenceEntry
+import com.example.data.entity.isUndergroundFallback
 import com.example.receiver.ParkingAlarmDismissReceiver
 import com.example.receiver.ParkingTimerActionReceiver
 import com.example.sensor.LocationHelper
@@ -213,20 +216,13 @@ object ParkingNotificationHelper {
             PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
-        val savedHeader = if (!spot.bluetoothDeviceName.isNullOrBlank()) {
-            "${spot.bluetoothDeviceName} • ${strings.notificationParkingLocationSaved}"
-        } else {
-            strings.notificationParkingLocationSaved
-        }
         val addressText = spot.address.ifBlank {
             LocationHelper.formatCoordinates(spot.latitude, spot.longitude)
         }
-        val combinedText = "$savedHeader • $addressText"
+        val accMeters = spot.accuracyMeters.toInt().coerceAtLeast(1)
 
         val builder = NotificationCompat.Builder(context, CHANNEL_PARKING_ALERTS)
             .setSmallIcon(R.drawable.ic_notification_car)
-            .setContentText(combinedText)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(combinedText))
             .setPriority(NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
@@ -236,6 +232,41 @@ object ParkingNotificationHelper {
             .setContentIntent(pendingContentIntent)
             .addAction(android.R.drawable.ic_dialog_map, strings.notificationActionGoogleMaps, pendingMapIntent)
             .addAction(android.R.drawable.ic_menu_compass, strings.notificationActionWaypointDirection, pendingCompassIntent)
+
+        if (spot.isUndergroundFallback) {
+            val undergroundBody = when {
+                spot.isGeofenceEntry -> String.format(
+                    strings.undergroundSavedWalkAwayMessage,
+                    addressText,
+                    accMeters
+                )
+                spot.isBluetoothEntry -> String.format(
+                    strings.undergroundSavedBtMessage,
+                    addressText,
+                    accMeters,
+                    spot.bluetoothDeviceName?.ifBlank { "Bluetooth" } ?: "Bluetooth"
+                )
+                else -> String.format(
+                    strings.undergroundSavedManualMessage,
+                    addressText,
+                    accMeters
+                )
+            }
+            builder
+                .setContentTitle(strings.undergroundSavedNotificationTitle)
+                .setContentText(undergroundBody)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(undergroundBody))
+        } else {
+            val savedHeader = if (!spot.bluetoothDeviceName.isNullOrBlank()) {
+                "${spot.bluetoothDeviceName} • ${strings.notificationParkingLocationSaved}"
+            } else {
+                strings.notificationParkingLocationSaved
+            }
+            val combinedText = "$savedHeader • $addressText"
+            builder
+                .setContentText(combinedText)
+                .setStyle(NotificationCompat.BigTextStyle().bigText(combinedText))
+        }
 
         try {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager

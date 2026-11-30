@@ -61,7 +61,8 @@ internal enum class VectorRoadClass {
     SERVICE,
     PEDESTRIAN,
     FOOTPATH,
-    CYCLEWAY
+    CYCLEWAY,
+    STEPS
 }
 
 internal enum class VectorPoiCategory {
@@ -71,7 +72,17 @@ internal enum class VectorPoiCategory {
     HOTEL_LODGING,
     WORSHIP,
     LANDMARK_TOURISM,
+    MUSEUM,
+    HISTORIC_MONUMENT,
+    VIEWPOINT,
+    TOURIST_INFO,
     CULTURE_CINEMA,
+    TRANSIT_STATION,
+    FERRY_MARINA,
+    BEACH,
+    PUBLIC_TOILET,
+    DRINKING_WATER,
+    TOURIST_RENTAL,
     SHOP,
     FOOD_CAFE,
     PARKING,
@@ -100,6 +111,8 @@ internal data class VectorAreaPoly(
     val centerLng: Double,
     val isForestOrWood: Boolean,
     val isWaterOrPool: Boolean,
+    val isBeach: Boolean = false,
+    val isHistoricOrPlaza: Boolean = false,
     val name: String?,
     val poiCategory: VectorPoiCategory?
 )
@@ -119,7 +132,8 @@ internal data class VectorPoiNode(
     val lng: Double,
     val name: String?,
     val houseNumber: String?,
-    val category: VectorPoiCategory
+    val category: VectorPoiCategory,
+    val infoHint: String? = null
 )
 
 internal data class VectorMapCell(
@@ -150,14 +164,14 @@ private data class VectorCellRequest(
  */
 internal object HighZoomVectorEngine {
     private const val CELL_STEP_DEG = 0.008 // ~880m x 880m neighborhood cell
-    private const val VECTOR_BIN_CACHE_FOLDER = "osm_vector_hd_bin_v9"
-    private const val BIN_MAGIC = 0x564D4339 // "VMC9"
+    private const val VECTOR_BIN_CACHE_FOLDER = "osm_vector_hd_bin_v10"
+    private const val BIN_MAGIC = 0x564D433A // "VMC:"
     private const val MAX_CACHED_CELLS = 36
     private const val MAX_BUILDINGS_PER_CELL = 1100
-    private const val MAX_ROADS_PER_CELL = 450
-    private const val MAX_AREAS_PER_CELL = 140
-    private const val MAX_POIS_PER_CELL = 900
-    private const val MAX_MICRO_OR_UNNAMED_POIS_PER_CELL = 180
+    private const val MAX_ROADS_PER_CELL = 480
+    private const val MAX_AREAS_PER_CELL = 160
+    private const val MAX_POIS_PER_CELL = 960
+    private const val MAX_MICRO_OR_UNNAMED_POIS_PER_CELL = 240
     private const val MAX_VERTICES_PER_GEOMETRY = 384
 
     internal data class PriorityGreekPoi(
@@ -166,7 +180,9 @@ internal object HighZoomVectorEngine {
         val nameEl: String,
         val nameEn: String,
         val category: VectorPoiCategory,
-        val priorityRank: Int // -3 = top priority (Αρχοντικό Πανόραμα, La Gantem), -2 = Melivoia & Thessaloniki POIs
+        val priorityRank: Int, // -3 = top priority, -2 = curated landmark/POI
+        val infoHintEl: String? = null,
+        val infoHintEn: String? = null
     )
 
     // Curated priority POIs for Melivoia (Μελιβοία Λάρισας), Larissa (Λάρισα), Thessaloniki (Central, West & North),
@@ -2073,6 +2089,213 @@ internal object HighZoomVectorEngine {
             nameEn = "Airbnb Piraeus Marina Zeas Suite",
             category = VectorPoiCategory.HOTEL_LODGING,
             priorityRank = -2
+        ),
+        // --- Tourist Must-See Highlights: Ioannina, Athens, Thessaloniki, Kissavos Coast ---
+        PriorityGreekPoi(
+            lat = 39.670650,
+            lng = 20.862850,
+            nameEl = "Κάστρο Ιωαννίνων (Ιτς Καλέ)",
+            nameEn = "Ioannina Castle (Its Kale)",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2,
+            infoHintEl = "Κάστρο · Ελεύθερη είσοδος",
+            infoHintEn = "Castle · Free entry"
+        ),
+        PriorityGreekPoi(
+            lat = 39.673420,
+            lng = 20.859950,
+            nameEl = "Τζαμί Ασλάν Πασά & Δημοτικό Μουσείο",
+            nameEn = "Aslan Pasha Mosque & Municipal Museum",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2,
+            infoHintEl = "Μουσείο · Θέα λίμνης",
+            infoHintEn = "Museum · Lake View"
+        ),
+        PriorityGreekPoi(
+            lat = 39.669980,
+            lng = 20.862120,
+            nameEl = "Μουσείο Αργυροτεχνίας Ιωαννίνων",
+            nameEn = "Silversmithing Museum Ioannina",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2,
+            infoHintEl = "Πολιτιστικό Μουσείο",
+            infoHintEn = "Heritage Museum"
+        ),
+        PriorityGreekPoi(
+            lat = 39.664120,
+            lng = 20.857650,
+            nameEl = "Αρχαιολογικό Μουσείο Ιωαννίνων",
+            nameEn = "Archaeological Museum of Ioannina",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 39.673650,
+            lng = 20.858850,
+            nameEl = "Προβλήτα Νησιού (Καραβάκια)",
+            nameEn = "Ioannina Island Ferry Pier",
+            category = VectorPoiCategory.FERRY_MARINA,
+            priorityRank = -2,
+            infoHintEl = "Δρομολόγια ανά 30'",
+            infoHintEn = "Boats every 30 min"
+        ),
+        PriorityGreekPoi(
+            lat = 39.677650,
+            lng = 20.875250,
+            nameEl = "Νησί Λίμνης Παμβώτιδας",
+            nameEn = "Island of Lake Pamvotida",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2,
+            infoHintEl = "Μουσείο Αλή Πασά",
+            infoHintEn = "Ali Pasha Museum"
+        ),
+        PriorityGreekPoi(
+            lat = 39.695250,
+            lng = 20.846450,
+            nameEl = "Σπήλαιο Περάματος",
+            nameEn = "Perama Cave",
+            category = VectorPoiCategory.LANDMARK_TOURISM,
+            priorityRank = -2,
+            infoHintEl = "Ξενάγηση 45'",
+            infoHintEn = "Guided Tour 45m"
+        ),
+        PriorityGreekPoi(
+            lat = 37.971532,
+            lng = 23.725749,
+            nameEl = "Ακρόπολη Αθηνών & Παρθενώνας",
+            nameEn = "Acropolis of Athens & Parthenon",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2,
+            infoHintEl = "UNESCO · 08:00-20:00",
+            infoHintEn = "UNESCO · 08:00-20:00"
+        ),
+        PriorityGreekPoi(
+            lat = 37.968450,
+            lng = 23.728520,
+            nameEl = "Μουσείο Ακρόπολης",
+            nameEn = "Acropolis Museum",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2,
+            infoHintEl = "Κύριο Μουσείο",
+            infoHintEn = "Top Museum"
+        ),
+        PriorityGreekPoi(
+            lat = 37.974680,
+            lng = 23.722450,
+            nameEl = "Αρχαία Αγορά Αθηνών",
+            nameEn = "Ancient Agora of Athens",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 37.975560,
+            lng = 23.734820,
+            nameEl = "Πλατεία Συντάγματος & Μετρό",
+            nameEn = "Syntagma Square & Metro",
+            category = VectorPoiCategory.TRANSIT_STATION,
+            priorityRank = -2,
+            infoHintEl = "Μετρό M2 / M3",
+            infoHintEn = "Metro Line 2 & 3"
+        ),
+        PriorityGreekPoi(
+            lat = 37.976250,
+            lng = 23.725850,
+            nameEl = "Μοναστηράκι & Μετρό",
+            nameEn = "Monastiraki Square & Metro",
+            category = VectorPoiCategory.TRANSIT_STATION,
+            priorityRank = -2,
+            infoHintEl = "Μετρό M1 / M3 · Πλατεία",
+            infoHintEn = "Metro M1 / M3 · Market"
+        ),
+        PriorityGreekPoi(
+            lat = 37.981850,
+            lng = 23.743250,
+            nameEl = "Λόφος Λυκαβηττού (Θέα)",
+            nameEn = "Mount Lycabettus Viewpoint",
+            category = VectorPoiCategory.VIEWPOINT,
+            priorityRank = -2,
+            infoHintEl = "Πανόραμα 360°",
+            infoHintEn = "360° Panorama"
+        ),
+        PriorityGreekPoi(
+            lat = 37.968320,
+            lng = 23.741150,
+            nameEl = "Παναθηναϊκό Στάδιο (Καλλιμάρμαρο)",
+            nameEn = "Panathenaic Stadium",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 40.623880,
+            lng = 22.953950,
+            nameEl = "Αρχαιολογικό Μουσείο Θεσσαλονίκης",
+            nameEn = "Archaeological Museum Thessaloniki",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 40.623850,
+            lng = 22.955150,
+            nameEl = "Μουσείο Βυζαντινού Πολιτισμού",
+            nameEn = "Museum of Byzantine Culture",
+            category = VectorPoiCategory.MUSEUM,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 40.644250,
+            lng = 22.961450,
+            nameEl = "Πύργος Τριγωνίου (Θέα)",
+            nameEn = "Trigonion Tower Viewpoint",
+            category = VectorPoiCategory.VIEWPOINT,
+            priorityRank = -2,
+            infoHintEl = "Θέα Θεσσαλονίκης",
+            infoHintEn = "City Panorama"
+        ),
+        PriorityGreekPoi(
+            lat = 40.644850,
+            lng = 22.961950,
+            nameEl = "Επταπύργιο (Κάστρο)",
+            nameEn = "Heptapyrgion Fortress",
+            category = VectorPoiCategory.HISTORIC_MONUMENT,
+            priorityRank = -2
+        ),
+        PriorityGreekPoi(
+            lat = 40.631150,
+            lng = 22.935350,
+            nameEl = "Α Προβλήτα Λιμένα Θεσσαλονίκης",
+            nameEn = "Thessaloniki Port Pier A",
+            category = VectorPoiCategory.FERRY_MARINA,
+            priorityRank = -2,
+            infoHintEl = "Μουσείο Φωτογραφίας & Θέα",
+            infoHintEn = "Museums & Waterfront"
+        ),
+        PriorityGreekPoi(
+            lat = 40.644450,
+            lng = 22.929250,
+            nameEl = "Νέος Σιδηροδρομικός Σταθμός & Μετρό",
+            nameEn = "Thessaloniki Railway & Metro Station",
+            category = VectorPoiCategory.TRANSIT_STATION,
+            priorityRank = -2,
+            infoHintEl = "Τρένο & Μετρό",
+            infoHintEn = "Rail & Metro"
+        ),
+        PriorityGreekPoi(
+            lat = 39.754850,
+            lng = 22.874250,
+            nameEl = "Παραλία Βελίκας",
+            nameEn = "Velika Beach",
+            category = VectorPoiCategory.BEACH,
+            priorityRank = -2,
+            infoHintEl = "Παραλία · Αιγαίο",
+            infoHintEn = "Aegean Beach"
+        ),
+        PriorityGreekPoi(
+            lat = 39.708250,
+            lng = 22.879450,
+            nameEl = "Λιμάνι & Παραλία Αγιοκάμπου",
+            nameEn = "Agiokampos Port & Beach",
+            category = VectorPoiCategory.FERRY_MARINA,
+            priorityRank = -2
         )
     )
 
@@ -2150,6 +2373,23 @@ internal object HighZoomVectorEngine {
     private val sharedPoiFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
         textAlign = Paint.Align.CENTER
         typeface = sharedMediumTypeface
+        style = Paint.Style.FILL
+    }
+    private val sharedPoiHintHaloPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT
+        style = Paint.Style.STROKE
+        strokeJoin = Paint.Join.ROUND
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val sharedPoiHintFillPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = Typeface.DEFAULT
+        style = Paint.Style.FILL
+    }
+    private val sharedGlyphTextPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        typeface = sharedBoldTypeface
         style = Paint.Style.FILL
     }
 
@@ -2384,6 +2624,9 @@ internal object HighZoomVectorEngine {
             "way($bbox)[amenity];" +
             "way($bbox)[cuisine];" +
             "way($bbox)[tourism];" +
+            "way($bbox)[historic];" +
+            "way($bbox)[railway~\"station|halt|tram_stop|subway_entrance\"];" +
+            "way($bbox)[man_made~\"pier|lighthouse|observation_tower\"];" +
             "way($bbox)[accommodation];" +
             "way($bbox)[shop];" +
             "way($bbox)[office];" +
@@ -2399,6 +2642,11 @@ internal object HighZoomVectorEngine {
             "node($bbox)[amenity];" +
             "node($bbox)[cuisine];" +
             "node($bbox)[tourism];" +
+            "node($bbox)[historic];" +
+            "node($bbox)[railway~\"station|halt|tram_stop|subway_entrance\"];" +
+            "node($bbox)[highway=\"bus_stop\"];" +
+            "node($bbox)[public_transport~\"station|platform|stop_position\"];" +
+            "node($bbox)[man_made~\"pier|lighthouse|observation_tower\"];" +
             "node($bbox)[accommodation];" +
             "node($bbox)[shop];" +
             "node($bbox)[office];" +
@@ -2411,6 +2659,7 @@ internal object HighZoomVectorEngine {
             "node($bbox)[natural];" +
             "node($bbox)[\"addr:housenumber\"];" +
             "relation($bbox)[tourism];" +
+            "relation($bbox)[historic];" +
             "relation($bbox)[accommodation];" +
             "relation($bbox)[amenity];" +
             "relation($bbox)[cuisine];" +
@@ -2553,6 +2802,16 @@ internal object HighZoomVectorEngine {
                         var websiteTag = ""
                         var socialTag = ""
                         var descriptionTag = ""
+                        var openingHoursTag = ""
+                        var feeTag = ""
+                        var wheelchairTag = ""
+                        var internetAccessTag = ""
+                        var informationTag = ""
+                        var railwayTag = ""
+                        var publicTransportTag = ""
+                        var manMadeTag = ""
+                        var placeTag = ""
+                        var drinkingWaterTag = ""
                         var streetTag: String? = null
                         var nameTag: String? = null
                         var nameElTag: String? = null
@@ -2667,6 +2926,16 @@ internal object HighZoomVectorEngine {
                                                 "website", "contact:website", "url" -> if (websiteTag.isEmpty()) websiteTag = tv
                                                 "contact:facebook", "facebook", "contact:instagram", "instagram" -> if (socialTag.isEmpty()) socialTag = tv
                                                 "description", "note" -> if (descriptionTag.isEmpty()) descriptionTag = tv
+                                                "opening_hours" -> openingHoursTag = tv
+                                                "fee" -> feeTag = tv
+                                                "wheelchair" -> wheelchairTag = tv
+                                                "internet_access", "wifi" -> if (internetAccessTag.isEmpty()) internetAccessTag = tv
+                                                "information" -> informationTag = tv
+                                                "railway" -> railwayTag = tv
+                                                "public_transport" -> publicTransportTag = tv
+                                                "man_made" -> manMadeTag = tv
+                                                "place" -> placeTag = tv
+                                                "drinking_water" -> drinkingWaterTag = tv
                                                 "addr:street" -> streetTag = tv
                                                 "name" -> nameTag = tv
                                                 "name:el" -> nameElTag = tv
@@ -2837,6 +3106,13 @@ internal object HighZoomVectorEngine {
                                 website = websiteTag,
                                 social = socialTag,
                                 description = descriptionTag,
+                                railway = railwayTag,
+                                publicTransport = publicTransportTag,
+                                highway = highwayTag,
+                                manMade = manMadeTag,
+                                information = informationTag,
+                                drinkingWater = drinkingWaterTag,
+                                place = placeTag,
                                 name = explicitName ?: ""
                             )
                         } else null
@@ -2846,6 +3122,13 @@ internal object HighZoomVectorEngine {
                             amenity = amenityTag,
                             cuisine = cuisineTag,
                             tourism = tourismTag,
+                            historic = historicTag,
+                            railway = railwayTag,
+                            highway = highwayTag,
+                            manMade = manMadeTag,
+                            information = informationTag,
+                            natural = naturalTag,
+                            shop = shopTag,
                             accommodation = accommodationTag,
                             airbnb = airbnbTag,
                             lodging = lodgingTag,
@@ -2862,6 +3145,19 @@ internal object HighZoomVectorEngine {
                             social = socialTag,
                             street = streetTag,
                             houseNumber = houseNumTag
+                        )
+
+                        val infoHint = buildTouristInfoHint(
+                            category = cat,
+                            openingHours = openingHoursTag,
+                            fee = feeTag,
+                            wheelchair = wheelchairTag,
+                            internetAccess = internetAccessTag,
+                            stars = starsTag,
+                            cuisine = cuisineTag,
+                            historic = historicTag,
+                            railway = railwayTag,
+                            information = informationTag
                         )
 
                         if (type == "way" && geomCount >= 2) {
@@ -2888,11 +3184,12 @@ internal object HighZoomVectorEngine {
                                             lng = cLng,
                                             name = resolvedName,
                                             houseNumber = houseNumTag,
-                                            category = cat ?: VectorPoiCategory.GENERIC
+                                            category = cat ?: VectorPoiCategory.GENERIC,
+                                            infoHint = infoHint
                                         )
                                     )
                                 }
-                            } else if (highwayTag.isNotEmpty()) {
+                            } else if (highwayTag.isNotEmpty() && highwayTag != "bus_stop" && placeTag != "square") {
                                 if (roads.size < MAX_ROADS_PER_CELL) {
                                     val roadClass = when (highwayTag) {
                                         "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link" ->
@@ -2909,6 +3206,8 @@ internal object HighZoomVectorEngine {
                                             VectorRoadClass.SERVICE
                                         "cycleway" ->
                                             VectorRoadClass.CYCLEWAY
+                                        "steps" ->
+                                            VectorRoadClass.STEPS
                                         else ->
                                             VectorRoadClass.FOOTPATH
                                     }
@@ -2933,12 +3232,16 @@ internal object HighZoomVectorEngine {
                                 (leisureTag.isNotEmpty() || landuseTag.isNotEmpty() || naturalTag.isNotEmpty() ||
                                  amenityTag.isNotEmpty() || cuisineTag.isNotEmpty() || shopTag.isNotEmpty() ||
                                  officeTag.isNotEmpty() || craftTag.isNotEmpty() || tourismTag.isNotEmpty() ||
+                                 historicTag.isNotEmpty() || placeTag == "square" || highwayTag == "pedestrian" ||
                                  accommodationTag.isNotEmpty() || commercialTag.isNotEmpty() ||
                                  industrialTag.isNotEmpty() || companyTag.isNotEmpty() || healthcareTag.isNotEmpty() ||
                                  resolvedName != null)
                             ) {
                                 val isForest = landuseTag == "forest" || naturalTag == "wood"
                                 val isWater = naturalTag == "water" || leisureTag == "swimming_pool"
+                                val isBeach = naturalTag == "beach" || leisureTag == "beach_resort"
+                                val isHistoricOrPlaza = historicTag.isNotEmpty() || placeTag == "square" ||
+                                    highwayTag == "pedestrian" || tourismTag == "attraction"
                                 areas.add(
                                     VectorAreaPoly(
                                         lats = scratchLats.copyOf(geomCount),
@@ -2947,6 +3250,8 @@ internal object HighZoomVectorEngine {
                                         centerLng = cLng,
                                         isForestOrWood = isForest,
                                         isWaterOrPool = isWater,
+                                        isBeach = isBeach,
+                                        isHistoricOrPlaza = isHistoricOrPlaza,
                                         name = resolvedName,
                                         poiCategory = if (resolvedName != null) (cat ?: VectorPoiCategory.GENERIC) else cat
                                     )
@@ -2958,7 +3263,8 @@ internal object HighZoomVectorEngine {
                                         lng = cLng,
                                         name = resolvedName,
                                         houseNumber = houseNumTag,
-                                        category = cat ?: VectorPoiCategory.GENERIC
+                                        category = cat ?: VectorPoiCategory.GENERIC,
+                                        infoHint = infoHint
                                     )
                                 )
                             }
@@ -2980,7 +3286,8 @@ internal object HighZoomVectorEngine {
                                         lng = nodeLng,
                                         name = resolvedName,
                                         houseNumber = houseNumTag,
-                                        category = cat ?: VectorPoiCategory.GENERIC
+                                        category = cat ?: VectorPoiCategory.GENERIC,
+                                        infoHint = infoHint
                                     )
                                 )
                             }
@@ -2997,7 +3304,8 @@ internal object HighZoomVectorEngine {
                                         lng = relLng,
                                         name = resolvedName,
                                         houseNumber = houseNumTag,
-                                        category = cat ?: VectorPoiCategory.GENERIC
+                                        category = cat ?: VectorPoiCategory.GENERIC,
+                                        infoHint = infoHint
                                     )
                                 )
                             }
@@ -3015,13 +3323,14 @@ internal object HighZoomVectorEngine {
             roads.sortBy { road ->
                 when (road.roadClass) {
                     VectorRoadClass.FOOTPATH -> 0
-                    VectorRoadClass.CYCLEWAY -> 1
-                    VectorRoadClass.SERVICE -> 2
-                    VectorRoadClass.PEDESTRIAN -> 3
-                    VectorRoadClass.RESIDENTIAL -> 4
-                    VectorRoadClass.TERTIARY -> 5
-                    VectorRoadClass.SECONDARY -> 6
-                    VectorRoadClass.MOTORWAY_PRIMARY -> 7
+                    VectorRoadClass.STEPS -> 1
+                    VectorRoadClass.CYCLEWAY -> 2
+                    VectorRoadClass.SERVICE -> 3
+                    VectorRoadClass.PEDESTRIAN -> 4
+                    VectorRoadClass.RESIDENTIAL -> 5
+                    VectorRoadClass.TERTIARY -> 6
+                    VectorRoadClass.SECONDARY -> 7
+                    VectorRoadClass.MOTORWAY_PRIMARY -> 8
                 }
             }
 
@@ -3098,6 +3407,13 @@ internal object HighZoomVectorEngine {
         amenity: String = "",
         cuisine: String = "",
         tourism: String,
+        historic: String = "",
+        railway: String = "",
+        highway: String = "",
+        manMade: String = "",
+        information: String = "",
+        natural: String = "",
+        shop: String = "",
         accommodation: String,
         airbnb: String,
         lodging: String,
@@ -3115,6 +3431,60 @@ internal object HighZoomVectorEngine {
         street: String?,
         houseNumber: String?
     ): String? {
+        if (category == null ||
+            category == VectorPoiCategory.BENCH ||
+            category == VectorPoiCategory.WASTE_BASKET ||
+            category == VectorPoiCategory.TREE
+        ) {
+            return null
+        }
+
+        val quickTouristFallback = when (category) {
+            VectorPoiCategory.PUBLIC_TOILET -> "WC"
+            VectorPoiCategory.DRINKING_WATER -> "Drinking Water"
+            VectorPoiCategory.TOURIST_INFO -> when (information) {
+                "office" -> "Tourist Info Center"
+                "guidepost" -> "Trail Signpost"
+                "map" -> "Tourist Map"
+                "board" -> "Info Board"
+                else -> "Tourist Info"
+            }
+            VectorPoiCategory.VIEWPOINT -> if (manMade == "observation_tower") "Observation Tower" else "Viewpoint"
+            VectorPoiCategory.TRANSIT_STATION -> when {
+                railway == "subway_entrance" || railway == "station" && amenity.isEmpty() -> "Metro / Station"
+                railway == "tram_stop" -> "Tram Stop"
+                railway == "halt" -> "Rail Halt"
+                highway == "bus_stop" -> "Bus Stop"
+                amenity == "bus_station" -> "Bus Terminal"
+                amenity == "taxi" -> "Taxi Stand"
+                else -> "Transit Stop"
+            }
+            VectorPoiCategory.FERRY_MARINA -> when {
+                amenity == "ferry_terminal" -> "Ferry Terminal"
+                leisureTagIsMarinaOrHarbour(tourism, manMade) -> "Pier / Marina"
+                manMade == "lighthouse" -> "Lighthouse"
+                else -> "Marina / Pier"
+            }
+            VectorPoiCategory.BEACH -> "Beach"
+            VectorPoiCategory.HISTORIC_MONUMENT -> humanizeOsmTypeTag(historic) ?: "Historic Site"
+            VectorPoiCategory.MUSEUM -> if (tourism == "gallery") "Art Gallery" else "Museum"
+            VectorPoiCategory.TOURIST_RENTAL -> when (amenity) {
+                "luggage_locker" -> "Luggage Lockers"
+                "bicycle_rental" -> "Bike Rental"
+                "car_rental" -> "Car Rental"
+                "boat_rental" -> "Boat Rental"
+                else -> if (shop == "travel_agency") "Travel Agency" else "Rental"
+            }
+            VectorPoiCategory.PARKING -> when (amenity) {
+                "charging_station" -> "EV Charger"
+                "fuel" -> "Fuel Station"
+                else -> "Parking"
+            }
+            VectorPoiCategory.FINANCE -> if (amenity == "atm") "ATM" else if (amenity == "bureau_de_change") "Currency Exchange" else "Bank"
+            else -> null
+        }
+        if (quickTouristFallback != null) return quickTouristFallback
+
         if (category != VectorPoiCategory.HOTEL_LODGING &&
             category != VectorPoiCategory.FOOD_CAFE &&
             category != VectorPoiCategory.OFFICE_COMPANY
@@ -3180,6 +3550,107 @@ internal object HighZoomVectorEngine {
         return "$companyBase$addrSuffix"
     }
 
+    private fun leisureTagIsMarinaOrHarbour(tourism: String, manMade: String): Boolean {
+        return tourism == "harbour" || manMade == "pier" || manMade == "quay"
+    }
+
+    private fun buildTouristInfoHint(
+        category: VectorPoiCategory?,
+        openingHours: String,
+        fee: String,
+        wheelchair: String,
+        internetAccess: String,
+        stars: String,
+        cuisine: String,
+        historic: String,
+        railway: String,
+        information: String
+    ): String? {
+        if (category == null ||
+            category == VectorPoiCategory.BENCH ||
+            category == VectorPoiCategory.WASTE_BASKET ||
+            category == VectorPoiCategory.TREE
+        ) {
+            return null
+        }
+
+        val parts = ArrayList<String>(2)
+
+        val starInt = stars.trim().toIntOrNull()
+        if (starInt != null && starInt in 1..5 && category == VectorPoiCategory.HOTEL_LODGING) {
+            parts.add("★".repeat(starInt))
+        }
+
+        when {
+            fee.equals("no", ignoreCase = true) -> parts.add("Free")
+            fee.equals("yes", ignoreCase = true) &&
+                (category == VectorPoiCategory.MUSEUM ||
+                 category == VectorPoiCategory.HISTORIC_MONUMENT ||
+                 category == VectorPoiCategory.PUBLIC_TOILET ||
+                 category == VectorPoiCategory.PARKING) -> parts.add("Paid")
+        }
+
+        val trimmedHours = openingHours.trim()
+        if (trimmedHours.contains("24/7")) {
+            parts.add("24/7")
+        } else if (trimmedHours.isNotEmpty() && trimmedHours.length <= 13 &&
+            (category == VectorPoiCategory.MUSEUM ||
+             category == VectorPoiCategory.HISTORIC_MONUMENT ||
+             category == VectorPoiCategory.TOURIST_INFO ||
+             category == VectorPoiCategory.PHARMACY ||
+             category == VectorPoiCategory.FERRY_MARINA)
+        ) {
+            parts.add(trimmedHours)
+        }
+
+        if (parts.size < 2 && (internetAccess.equals("wlan", ignoreCase = true) ||
+                internetAccess.equals("yes", ignoreCase = true) ||
+                internetAccess.equals("free", ignoreCase = true)) &&
+            (category == VectorPoiCategory.FOOD_CAFE ||
+             category == VectorPoiCategory.HOTEL_LODGING ||
+             category == VectorPoiCategory.TOURIST_INFO ||
+             category == VectorPoiCategory.TRANSIT_STATION)
+        ) {
+            parts.add("Wi-Fi")
+        }
+
+        if (parts.size < 2 && wheelchair.equals("yes", ignoreCase = true) &&
+            (category == VectorPoiCategory.MUSEUM ||
+             category == VectorPoiCategory.HISTORIC_MONUMENT ||
+             category == VectorPoiCategory.PUBLIC_TOILET ||
+             category == VectorPoiCategory.TRANSIT_STATION)
+        ) {
+            parts.add("Access")
+        }
+
+        if (parts.isEmpty()) {
+            when (category) {
+                VectorPoiCategory.TRANSIT_STATION -> {
+                    when (railway) {
+                        "subway_entrance", "station" -> parts.add("Rail / Metro")
+                        "tram_stop" -> parts.add("Tram")
+                    }
+                }
+                VectorPoiCategory.HISTORIC_MONUMENT -> {
+                    val hLabel = humanizeOsmTypeTag(historic)
+                    if (hLabel != null && hLabel.length <= 14) parts.add(hLabel)
+                }
+                VectorPoiCategory.TOURIST_INFO -> {
+                    val iLabel = humanizeOsmTypeTag(information)
+                    if (iLabel != null && iLabel.length <= 14) parts.add(iLabel)
+                }
+                VectorPoiCategory.FOOD_CAFE -> {
+                    val cLabel = humanizeOsmTypeTag(cuisine)
+                    if (cLabel != null && cLabel.length <= 12) parts.add(cLabel)
+                }
+                else -> {}
+            }
+        }
+
+        if (parts.isEmpty()) return null
+        return parts.take(2).joinToString(" · ").take(18)
+    }
+
     private fun classifyPoiCategoryTags(
         amenity: String,
         cuisine: String = "",
@@ -3213,6 +3684,13 @@ internal object HighZoomVectorEngine {
         website: String = "",
         social: String = "",
         description: String = "",
+        railway: String = "",
+        publicTransport: String = "",
+        highway: String = "",
+        manMade: String = "",
+        information: String = "",
+        drinkingWater: String = "",
+        place: String = "",
         name: String = ""
     ): VectorPoiCategory? {
         val lowerName = name.lowercase(java.util.Locale.ROOT)
@@ -3413,6 +3891,28 @@ internal object HighZoomVectorEngine {
             amenity == "pharmacy" || healthcare == "pharmacy" -> VectorPoiCategory.PHARMACY
             amenity == "hospital" || amenity == "clinic" || amenity == "doctors" || amenity == "dentist" || healthcare.isNotEmpty() ->
                 VectorPoiCategory.MEDICAL
+            amenity == "toilets" -> VectorPoiCategory.PUBLIC_TOILET
+            amenity == "drinking_water" || amenity == "water_point" || (amenity == "fountain" && drinkingWater == "yes") ->
+                VectorPoiCategory.DRINKING_WATER
+            tourism == "information" || information.isNotEmpty() ->
+                VectorPoiCategory.TOURIST_INFO
+            tourism == "viewpoint" || manMade == "observation_tower" ->
+                VectorPoiCategory.VIEWPOINT
+            tourism == "museum" || tourism == "gallery" ->
+                VectorPoiCategory.MUSEUM
+            historic.isNotEmpty() || tourism == "artwork" ->
+                VectorPoiCategory.HISTORIC_MONUMENT
+            amenity == "ferry_terminal" || leisure == "marina" || manMade in listOf("pier", "lighthouse") || tourism == "harbour" ->
+                VectorPoiCategory.FERRY_MARINA
+            railway in listOf("station", "halt", "tram_stop", "subway_entrance") ||
+                publicTransport in listOf("station", "stop_position", "platform") ||
+                highway == "bus_stop" ||
+                amenity in listOf("bus_station", "taxi") ->
+                VectorPoiCategory.TRANSIT_STATION
+            natural == "beach" || leisure == "beach_resort" ->
+                VectorPoiCategory.BEACH
+            amenity in listOf("luggage_locker", "car_rental", "bicycle_rental", "boat_rental") || shop == "travel_agency" ->
+                VectorPoiCategory.TOURIST_RENTAL
             amenity == "place_of_worship" || building == "church" || building == "chapel" || building == "cathedral" || building == "monastery" ->
                 VectorPoiCategory.WORSHIP
             isAirbnbOrLodging ->
@@ -3423,8 +3923,8 @@ internal object HighZoomVectorEngine {
                 VectorPoiCategory.OFFICE_COMPANY
             amenity == "cinema" || amenity == "theatre" || amenity == "arts_centre" || amenity == "nightclub" ->
                 VectorPoiCategory.CULTURE_CINEMA
-            tourism == "attraction" || tourism == "viewpoint" || tourism == "museum" || tourism == "artwork" || tourism == "gallery" || tourism == "theme_park" ||
-                historic.isNotEmpty() || leisure == "Square" || leisure == "square" ->
+            tourism == "attraction" || tourism == "theme_park" || tourism == "zoo" || tourism == "aquarium" ||
+                place == "square" || leisure == "Square" || leisure == "square" ->
                 VectorPoiCategory.LANDMARK_TOURISM
             leisure == "sports_centre" || leisure == "swimming_pool" || leisure == "Water_park" || leisure == "water_park" || leisure == "stadium" || leisure == "pitch" ||
                 leisure == "fitness_centre" || leisure == "park" || leisure == "nature_reserve" || leisure == "garden" || sport.isNotEmpty() ->
@@ -3434,7 +3934,7 @@ internal object HighZoomVectorEngine {
             natural == "tree" -> VectorPoiCategory.TREE
             amenity == "parking" || amenity == "parking_entrance" || amenity == "fuel" || amenity == "charging_station" ->
                 VectorPoiCategory.PARKING
-            amenity == "bank" || amenity == "atm" -> VectorPoiCategory.FINANCE
+            amenity == "bank" || amenity == "atm" || amenity == "bureau_de_change" -> VectorPoiCategory.FINANCE
             shop.isNotEmpty() -> VectorPoiCategory.SHOP
             tourism.isNotEmpty() || amenity.isNotEmpty() || leisure.isNotEmpty() -> VectorPoiCategory.GENERIC
             else -> null
@@ -3473,6 +3973,8 @@ internal object HighZoomVectorEngine {
                 out.writeDouble(a.centerLng)
                 out.writeBoolean(a.isForestOrWood)
                 out.writeBoolean(a.isWaterOrPool)
+                out.writeBoolean(a.isBeach)
+                out.writeBoolean(a.isHistoricOrPlaza)
                 out.writeNullableUTF(a.name)
                 out.writeInt(a.poiCategory?.ordinal ?: -1)
             }
@@ -3512,6 +4014,7 @@ internal object HighZoomVectorEngine {
                 out.writeNullableUTF(p.name)
                 out.writeNullableUTF(p.houseNumber)
                 out.writeInt(p.category.ordinal)
+                out.writeNullableUTF(p.infoHint)
             }
         }
     }
@@ -3540,10 +4043,12 @@ internal object HighZoomVectorEngine {
                 val cLng = inp.readDouble()
                 val isForest = inp.readBoolean()
                 val isWater = inp.readBoolean()
+                val isBeach = inp.readBoolean()
+                val isHistoricOrPlaza = inp.readBoolean()
                 val name = inp.readNullableUTF()
                 val catOrd = inp.readInt()
                 val cat = poiCategories.getOrNull(catOrd)
-                areas.add(VectorAreaPoly(lats, lngs, cLat, cLng, isForest, isWater, name, cat))
+                areas.add(VectorAreaPoly(lats, lngs, cLat, cLng, isForest, isWater, isBeach, isHistoricOrPlaza, name, cat))
             }
 
             val buildingCount = inp.readInt().coerceIn(0, MAX_BUILDINGS_PER_CELL * 2)
@@ -3593,7 +4098,8 @@ internal object HighZoomVectorEngine {
                 val hn = inp.readNullableUTF()
                 val catOrd = inp.readInt()
                 val cat = poiCategories.getOrElse(catOrd) { VectorPoiCategory.GENERIC }
-                pois.add(VectorPoiNode(lat, lng, name, hn, cat))
+                val infoHint = inp.readNullableUTF()
+                pois.add(VectorPoiNode(lat, lng, name, hn, cat, infoHint))
             }
 
             return VectorMapCell(key, south, west, north, east, areas, buildings, roads, pois)
@@ -3615,39 +4121,75 @@ internal object HighZoomVectorEngine {
         if (lat in 39.738..39.762 && lng in 22.778..22.812) {
             return -2
         }
-        // Prioritize restaurants, Airbnbs, hotels, companies, churches, and supermarkets in:
+        // Prioritize sightseeing, lodging, transit, dining, and tourist landmarks in:
         // - Larissa (39.58..39.69, 22.36..22.49)
-        // - Greater Thessaloniki including Central, East, West & North Thessaloniki (40.48..40.80, 22.75..23.12)
-        // - Athens & Attica metropolitan area (37.82..38.14, 23.58..23.88)
+        // - Ioannina (39.62..39.72, 20.80..20.92)
+        // - Greater Thessaloniki (40.48..40.80, 22.75..23.12)
+        // - Athens & Attica (37.82..38.14, 23.58..23.88)
         val isPriorityGreekCity = (lat in 39.58..39.69 && lng in 22.36..22.49) ||
+            (lat in 39.62..39.72 && lng in 20.80..20.92) ||
             (lat in 40.48..40.80 && lng in 22.75..23.12) ||
             (lat in 37.82..38.14 && lng in 23.58..23.88)
         if (isPriorityGreekCity) {
             return when (category) {
+                VectorPoiCategory.MUSEUM,
+                VectorPoiCategory.HISTORIC_MONUMENT,
+                VectorPoiCategory.LANDMARK_TOURISM,
                 VectorPoiCategory.HOTEL_LODGING,
                 VectorPoiCategory.FOOD_CAFE -> -1
+                VectorPoiCategory.VIEWPOINT,
+                VectorPoiCategory.TOURIST_INFO,
+                VectorPoiCategory.TRANSIT_STATION,
+                VectorPoiCategory.FERRY_MARINA,
+                VectorPoiCategory.BEACH,
                 VectorPoiCategory.OFFICE_COMPANY,
                 VectorPoiCategory.SHOP,
                 VectorPoiCategory.WORSHIP,
                 VectorPoiCategory.PHARMACY,
                 VectorPoiCategory.MEDICAL,
-                VectorPoiCategory.LANDMARK_TOURISM,
                 VectorPoiCategory.CULTURE_CINEMA -> 0
-                else -> 2
+                VectorPoiCategory.TOURIST_RENTAL,
+                VectorPoiCategory.FINANCE,
+                VectorPoiCategory.PARKING -> 2
+                else -> 3
             }
         }
         return when (category) {
+            VectorPoiCategory.MUSEUM,
+            VectorPoiCategory.HISTORIC_MONUMENT,
+            VectorPoiCategory.VIEWPOINT,
+            VectorPoiCategory.TOURIST_INFO,
+            VectorPoiCategory.LANDMARK_TOURISM -> 0
             VectorPoiCategory.HOTEL_LODGING,
-            VectorPoiCategory.FOOD_CAFE -> 0
-            VectorPoiCategory.OFFICE_COMPANY -> 1
-            VectorPoiCategory.PHARMACY, VectorPoiCategory.MEDICAL -> 2
-            VectorPoiCategory.SHOP -> 3
-            VectorPoiCategory.LANDMARK_TOURISM, VectorPoiCategory.CULTURE_CINEMA -> 4
-            VectorPoiCategory.FINANCE, VectorPoiCategory.PARKING -> 5
-            VectorPoiCategory.WORSHIP -> 6
+            VectorPoiCategory.FOOD_CAFE,
+            VectorPoiCategory.BEACH,
+            VectorPoiCategory.FERRY_MARINA -> 1
+            VectorPoiCategory.TRANSIT_STATION,
+            VectorPoiCategory.PHARMACY,
+            VectorPoiCategory.MEDICAL -> 2
+            VectorPoiCategory.OFFICE_COMPANY,
+            VectorPoiCategory.CULTURE_CINEMA -> 3
+            VectorPoiCategory.SHOP,
+            VectorPoiCategory.TOURIST_RENTAL -> 4
+            VectorPoiCategory.FINANCE,
+            VectorPoiCategory.PARKING -> 5
+            VectorPoiCategory.WORSHIP,
+            VectorPoiCategory.PUBLIC_TOILET,
+            VectorPoiCategory.DRINKING_WATER -> 6
             VectorPoiCategory.SPORTS_SWIMMING -> 7
             else -> 8
         }
+    }
+
+    private fun blendColor(c1: Color, c2: Color, ratio: Float): Color {
+        val t = ratio.coerceIn(0f, 1f)
+        val inv = 1f - t
+        return Color(
+            red = (c1.red * inv + c2.red * t).coerceIn(0f, 1f),
+            green = (c1.green * inv + c2.green * t).coerceIn(0f, 1f),
+            blue = (c1.blue * inv + c2.blue * t).coerceIn(0f, 1f),
+            alpha = (c1.alpha * inv + c2.alpha * t).coerceIn(0f, 1f)
+        )
     }
 
     /**
@@ -3661,7 +4203,15 @@ internal object HighZoomVectorEngine {
         zoom: Float,
         viewportCenterX: Float,
         viewportCenterY: Float,
-        isGreek: Boolean
+        isGreek: Boolean,
+        isModernStyle: Boolean = false,
+        isM3ExpressiveStyle: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false,
+        m3PrimaryColor: Color = Color(0xFF8AB4F8),
+        m3SecondaryColor: Color = Color(0xFF9AC5F4),
+        m3TertiaryColor: Color = Color(0xFFE2A8F0),
+        m3SurfaceContainerColor: Color = Color(0xFF1E2634)
     ): Boolean {
         if (!zoom.isFinite() || !centerLat.isFinite() || !centerLng.isFinite() || zoom < 11.8f) return false
 
@@ -3718,10 +4268,21 @@ internal object HighZoomVectorEngine {
         }
 
         if (zoom >= 16.2f && visibleCells.isNotEmpty()) {
-        // 0. Mask out underlying raster POI icons/labels with the tile land color (#2C3442) BEFORE drawing
+        // 0. Mask out underlying raster POI icons/labels with the tile land color BEFORE drawing
         //    vector parks, roads, and buildings so baked-in raster icons never scale or show through.
         run {
-            val landMaskColor = Color(0xFF2C3442).copy(alpha = overlayAlpha)
+            val baseLandMask = when {
+                !isDark && isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFFF2F5F9), m3SurfaceContainerColor, 0.28f)
+                !isDark && isModernStyle -> Color(0xFFF2F5F9)
+                !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFFF6F2E9), m3SurfaceContainerColor, 0.30f)
+                !isDark -> Color(0xFFF6F2E9)
+                isOled -> Color(0xFF000000)
+                isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFF1A2333), m3SurfaceContainerColor, 0.36f)
+                isModernStyle -> Color(0xFF1A2332)
+                isM3ExpressiveStyle -> blendColor(Color(0xFF28303F), m3SurfaceContainerColor, 0.42f)
+                else -> Color(0xFF2C3442)
+            }
+            val landMaskColor = baseLandMask.copy(alpha = overlayAlpha)
             val maskHalfW = max(metersToPx(7.8f), 18.dp.toPx())
             val maskTopH = max(metersToPx(2.4f), 8.dp.toPx())
             val maskBotH = max(metersToPx(7.2f), 18.dp.toPx())
@@ -3756,11 +4317,76 @@ internal object HighZoomVectorEngine {
             }
         }
 
-        // 1. Vector Forests, Parks, Sports Grounds & Water Pools (plus crisp vector tree symbols inside forests!)
-        val parkFillColor = Color(0xFF1D3530).copy(alpha = overlayAlpha * 0.75f)
-        val parkStrokeColor = Color(0xFF3E6E62).copy(alpha = overlayAlpha)
-        val poolFillColor = Color(0xFF1B3B5C).copy(alpha = overlayAlpha * 0.85f)
-        val poolStrokeColor = Color(0xFF5690C8).copy(alpha = overlayAlpha)
+        // 1. Vector Forests, Parks, Beaches, Historic Plazas & Water Pools
+        val baseParkFill = when {
+            !isDark -> if (isModernStyle) Color(0xFFC2E4C8) else Color(0xFFCEE8C8)
+            isOled -> if (isModernStyle) Color(0xFF051812) else Color(0xFF04140F)
+            isModernStyle -> Color(0xFF193832)
+            else -> Color(0xFF1D3530)
+        }
+        val baseParkStroke = when {
+            !isDark -> if (isModernStyle) Color(0xFF5A9E6E) else Color(0xFF68A678)
+            isOled -> if (isModernStyle) Color(0xFF286854) else Color(0xFF225848)
+            isModernStyle -> Color(0xFF428272)
+            else -> Color(0xFF3E6E62)
+        }
+        val basePoolFill = when {
+            !isDark -> if (isModernStyle) Color(0xFF8CC0EE) else Color(0xFFA0CCF0)
+            isOled -> if (isModernStyle) Color(0xFF041224) else Color(0xFF030E1C)
+            isModernStyle -> Color(0xFF143354)
+            else -> Color(0xFF1B3B5C)
+        }
+        val basePoolStroke = when {
+            !isDark -> if (isModernStyle) Color(0xFF4282BE) else Color(0xFF4E88BE)
+            isOled -> if (isModernStyle) Color(0xFF3878B4) else Color(0xFF32689C)
+            isModernStyle -> Color(0xFF5EA2E0)
+            else -> Color(0xFF5690C8)
+        }
+        val baseBeachFill = when {
+            !isDark -> if (isModernStyle) Color(0xFFF7E7BE) else Color(0xFFF3E2B8)
+            isOled -> if (isModernStyle) Color(0xFF16120A) else Color(0xFF120F08)
+            isModernStyle -> Color(0xFF3A3322)
+            else -> Color(0xFF322D21)
+        }
+        val baseBeachStroke = when {
+            !isDark -> if (isModernStyle) Color(0xFFD2AE6C) else Color(0xFFCCA868)
+            isOled -> if (isModernStyle) Color(0xFF846E42) else Color(0xFF725E38)
+            isModernStyle -> Color(0xFF9C8454)
+            else -> Color(0xFF826F48)
+        }
+        val basePlazaFill = when {
+            !isDark -> if (isModernStyle) Color(0xFFE3DFEC) else Color(0xFFEAE4DC)
+            isOled -> if (isModernStyle) Color(0xFF0E0C14) else Color(0xFF0B0A10)
+            isModernStyle -> Color(0xFF2D2B3A)
+            else -> Color(0xFF2A2935)
+        }
+        val basePlazaStroke = when {
+            !isDark -> if (isModernStyle) Color(0xFFA096B4) else Color(0xFFA89E92)
+            isOled -> if (isModernStyle) Color(0xFF5C5274) else Color(0xFF4E4860)
+            isModernStyle -> Color(0xFF7B7098)
+            else -> Color(0xFF665F7C)
+        }
+
+        val parkFillColor = (if (isM3ExpressiveStyle) blendColor(baseParkFill, m3SecondaryColor, 0.16f) else baseParkFill)
+            .copy(alpha = overlayAlpha * (if (!isDark) 0.88f else if (isModernStyle) 0.84f else 0.75f))
+        val parkStrokeColor = (if (isM3ExpressiveStyle) blendColor(baseParkStroke, m3SecondaryColor, 0.28f) else baseParkStroke)
+            .copy(alpha = overlayAlpha)
+        val poolFillColor = (if (isM3ExpressiveStyle) blendColor(basePoolFill, m3PrimaryColor, 0.22f) else basePoolFill)
+            .copy(alpha = overlayAlpha * (if (!isDark) 0.92f else 0.88f))
+        val poolStrokeColor = (if (isM3ExpressiveStyle) blendColor(basePoolStroke, m3PrimaryColor, 0.35f) else basePoolStroke)
+            .copy(alpha = overlayAlpha)
+        val beachFillColor = (if (isM3ExpressiveStyle) blendColor(baseBeachFill, m3TertiaryColor, 0.16f) else baseBeachFill)
+            .copy(alpha = overlayAlpha * (if (!isDark) 0.90f else 0.86f))
+        val beachStrokeColor = (if (isM3ExpressiveStyle) blendColor(baseBeachStroke, m3TertiaryColor, 0.28f) else baseBeachStroke)
+            .copy(alpha = overlayAlpha)
+        val plazaFillColor = (if (isM3ExpressiveStyle) blendColor(basePlazaFill, m3PrimaryColor, 0.14f) else basePlazaFill)
+            .copy(alpha = overlayAlpha * (if (!isDark) 0.86f else 0.82f))
+        val plazaStrokeColor = (if (isM3ExpressiveStyle) blendColor(basePlazaStroke, m3TertiaryColor, 0.26f) else basePlazaStroke)
+            .copy(alpha = overlayAlpha)
+
+        val innerContourDash = if (isModernStyle || isM3ExpressiveStyle) {
+            PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
+        } else null
 
         for (cell in visibleCells) {
             for (area in cell.areas) {
@@ -3769,22 +4395,102 @@ internal object HighZoomVectorEngine {
                 var maxX = -Float.MAX_VALUE
                 var minY = Float.MAX_VALUE
                 var maxY = -Float.MAX_VALUE
+                var sumX = 0f
+                var sumY = 0f
+                val count = area.lats.size
                 for (i in area.lats.indices) {
                     val pt = project(area.lats[i], area.lngs[i])
                     minX = min(minX, pt.x)
                     maxX = max(maxX, pt.x)
                     minY = min(minY, pt.y)
                     maxY = max(maxY, pt.y)
+                    sumX += pt.x
+                    sumY += pt.y
                     if (i == 0) reusablePath.moveTo(pt.x, pt.y) else reusablePath.lineTo(pt.x, pt.y)
                 }
                 if (maxX >= -80f && minX <= size.width + 80f && maxY >= -80f && minY <= size.height + 80f) {
                     reusablePath.close()
                     if (area.isWaterOrPool) {
                         drawPath(reusablePath, color = poolFillColor, style = Fill)
-                        drawPath(reusablePath, color = poolStrokeColor, style = Stroke(width = 1.4.dp.toPx()))
+                        drawPath(reusablePath, color = poolStrokeColor, style = Stroke(width = if (isModernStyle) 1.7.dp.toPx() else 1.4.dp.toPx()))
+                        if ((isModernStyle || isM3ExpressiveStyle) && count >= 3 && (maxX - minX) > 22.dp.toPx() && (maxY - minY) > 22.dp.toPx()) {
+                            val cx = sumX / count
+                            val cy = sumY / count
+                            reusableShadowPath.reset()
+                            for (i in area.lats.indices) {
+                                val pt = project(area.lats[i], area.lngs[i])
+                                val ix = cx + (pt.x - cx) * 0.78f
+                                val iy = cy + (pt.y - cy) * 0.78f
+                                if (i == 0) reusableShadowPath.moveTo(ix, iy) else reusableShadowPath.lineTo(ix, iy)
+                            }
+                            reusableShadowPath.close()
+                            drawPath(
+                                path = reusableShadowPath,
+                                color = poolStrokeColor.copy(alpha = 0.42f),
+                                style = Stroke(width = 1.0.dp.toPx(), pathEffect = innerContourDash)
+                            )
+                        }
+                    } else if (area.isBeach) {
+                        drawPath(reusablePath, color = beachFillColor, style = Fill)
+                        drawPath(reusablePath, color = beachStrokeColor, style = Stroke(width = if (isModernStyle) 1.5.dp.toPx() else 1.2.dp.toPx()))
+                        if (count >= 3 && (maxX - minX) > 24.dp.toPx() && (maxY - minY) > 24.dp.toPx()) {
+                            val cx = sumX / count
+                            val cy = sumY / count
+                            reusableShadowPath.reset()
+                            for (i in area.lats.indices) {
+                                val pt = project(area.lats[i], area.lngs[i])
+                                val ix = cx + (pt.x - cx) * 0.82f
+                                val iy = cy + (pt.y - cy) * 0.82f
+                                if (i == 0) reusableShadowPath.moveTo(ix, iy) else reusableShadowPath.lineTo(ix, iy)
+                            }
+                            reusableShadowPath.close()
+                            drawPath(
+                                path = reusableShadowPath,
+                                color = beachStrokeColor.copy(alpha = 0.36f),
+                                style = Stroke(width = 0.9.dp.toPx(), pathEffect = innerContourDash ?: PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f))
+                            )
+                        }
+                    } else if (area.isHistoricOrPlaza) {
+                        drawPath(reusablePath, color = plazaFillColor, style = Fill)
+                        drawPath(reusablePath, color = plazaStrokeColor, style = Stroke(width = if (isModernStyle) 1.5.dp.toPx() else 1.2.dp.toPx()))
+                        if ((isModernStyle || isM3ExpressiveStyle) && count >= 3 && (maxX - minX) > 26.dp.toPx() && (maxY - minY) > 26.dp.toPx()) {
+                            val cx = sumX / count
+                            val cy = sumY / count
+                            reusableShadowPath.reset()
+                            for (i in area.lats.indices) {
+                                val pt = project(area.lats[i], area.lngs[i])
+                                val ix = cx + (pt.x - cx) * 0.80f
+                                val iy = cy + (pt.y - cy) * 0.80f
+                                if (i == 0) reusableShadowPath.moveTo(ix, iy) else reusableShadowPath.lineTo(ix, iy)
+                            }
+                            reusableShadowPath.close()
+                            drawPath(
+                                path = reusableShadowPath,
+                                color = plazaStrokeColor.copy(alpha = 0.40f),
+                                style = Stroke(width = 0.9.dp.toPx(), pathEffect = innerContourDash)
+                            )
+                        }
                     } else {
                         drawPath(reusablePath, color = parkFillColor, style = Fill)
-                        drawPath(reusablePath, color = parkStrokeColor, style = Stroke(width = 1.2.dp.toPx()))
+                        drawPath(reusablePath, color = parkStrokeColor, style = Stroke(width = if (isModernStyle) 1.5.dp.toPx() else 1.2.dp.toPx()))
+                        // Added Modern / M3 Expressive Botanical Perimeter Walk / Tonal Inner Contour
+                        if ((isModernStyle || isM3ExpressiveStyle) && count >= 3 && (maxX - minX) > 28.dp.toPx() && (maxY - minY) > 28.dp.toPx()) {
+                            val cx = sumX / count
+                            val cy = sumY / count
+                            reusableShadowPath.reset()
+                            for (i in area.lats.indices) {
+                                val pt = project(area.lats[i], area.lngs[i])
+                                val ix = cx + (pt.x - cx) * 0.84f
+                                val iy = cy + (pt.y - cy) * 0.84f
+                                if (i == 0) reusableShadowPath.moveTo(ix, iy) else reusableShadowPath.lineTo(ix, iy)
+                            }
+                            reusableShadowPath.close()
+                            drawPath(
+                                path = reusableShadowPath,
+                                color = parkStrokeColor.copy(alpha = if (isM3ExpressiveStyle) 0.45f else 0.34f),
+                                style = Stroke(width = 0.9.dp.toPx(), pathEffect = innerContourDash)
+                            )
+                        }
                     }
 
                     if (area.isForestOrWood && zoom >= 16.8f && area.lats.size <= 160) {
@@ -3795,7 +4501,12 @@ internal object HighZoomVectorEngine {
                             zoom = zoom,
                             viewportCenterX = viewportCenterX,
                             viewportCenterY = viewportCenterY,
-                            overlayAlpha = overlayAlpha
+                            overlayAlpha = overlayAlpha,
+                            isModernStyle = isModernStyle,
+                            isM3ExpressiveStyle = isM3ExpressiveStyle,
+                            isDark = isDark,
+                            isOled = isOled,
+                            m3SecondaryColor = m3SecondaryColor
                         )
                     }
                 }
@@ -3803,12 +4514,27 @@ internal object HighZoomVectorEngine {
         }
 
         // 2. Vector Road Casings (Pass 1) & Vector Road Surfaces (Pass 2) with true real-world meter scaling
-        val roadCasingColor = Color(0xFF161C27).copy(alpha = overlayAlpha)
+        val baseRoadCasing = when {
+            !isDark && isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFFA0B2C8), m3SurfaceContainerColor, 0.22f)
+            !isDark && isModernStyle -> Color(0xFFA2B2C8)
+            !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFFBCB2A4), m3SurfaceContainerColor, 0.25f)
+            !isDark -> Color(0xFFBCB2A4)
+            isOled -> Color(0xFF000000)
+            isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFF0E141F), m3SurfaceContainerColor, 0.25f)
+            isModernStyle -> Color(0xFF0E141E)
+            isM3ExpressiveStyle -> blendColor(Color(0xFF141A25), m3SurfaceContainerColor, 0.35f)
+            else -> Color(0xFF161C27)
+        }
+        val roadCasingColor = baseRoadCasing.copy(alpha = overlayAlpha)
         val footpathDash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
+        val stepsDash = PathEffect.dashPathEffect(floatArrayOf(2.2.dp.toPx(), 2.2.dp.toPx()), 0f)
 
         for (cell in visibleCells) {
             for (road in cell.roads) {
-                if (road.roadClass == VectorRoadClass.FOOTPATH || road.roadClass == VectorRoadClass.CYCLEWAY) continue
+                if (road.roadClass == VectorRoadClass.FOOTPATH ||
+                    road.roadClass == VectorRoadClass.CYCLEWAY ||
+                    road.roadClass == VectorRoadClass.STEPS
+                ) continue
                 val widthMeters = when (road.roadClass) {
                     VectorRoadClass.MOTORWAY_PRIMARY -> 11.5f
                     VectorRoadClass.SECONDARY -> 9.2f
@@ -3819,7 +4545,7 @@ internal object HighZoomVectorEngine {
                     else -> 2.0f
                 }
                 val roadPx = metersToPx(widthMeters).coerceIn(4.dp.toPx(), 110.dp.toPx())
-                val casingPx = roadPx + 2.8.dp.toPx()
+                val casingPx = roadPx + (if (isModernStyle || isM3ExpressiveStyle) 3.4.dp.toPx() else 2.8.dp.toPx())
 
                 reusablePath.reset()
                 var anyVisible = false
@@ -3831,6 +4557,22 @@ internal object HighZoomVectorEngine {
                     if (i == 0) reusablePath.moveTo(pt.x, pt.y) else reusablePath.lineTo(pt.x, pt.y)
                 }
                 if (anyVisible) {
+                    if ((isModernStyle || isM3ExpressiveStyle) &&
+                        (road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY || road.roadClass == VectorRoadClass.SECONDARY)
+                    ) {
+                        val glowColor = if (isM3ExpressiveStyle) {
+                            m3PrimaryColor.copy(alpha = 0.16f)
+                        } else if (!isDark) {
+                            Color(0xFFE8A458).copy(alpha = 0.18f)
+                        } else {
+                            Color(0xFF6088B8).copy(alpha = 0.14f)
+                        }
+                        drawPath(
+                            path = reusablePath,
+                            color = glowColor,
+                            style = Stroke(width = casingPx + 2.2.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
+                    }
                     drawPath(
                         path = reusablePath,
                         color = roadCasingColor,
@@ -3850,18 +4592,73 @@ internal object HighZoomVectorEngine {
                     VectorRoadClass.PEDESTRIAN -> 5.6f
                     VectorRoadClass.SERVICE -> 4.0f
                     VectorRoadClass.CYCLEWAY -> 2.2f
+                    VectorRoadClass.STEPS -> 2.5f
                     VectorRoadClass.FOOTPATH -> 1.8f
                 }
-                val fillColor = when (road.roadClass) {
-                    VectorRoadClass.MOTORWAY_PRIMARY -> Color(0xFF9C744A).copy(alpha = overlayAlpha)
-                    VectorRoadClass.SECONDARY -> Color(0xFF866C4E).copy(alpha = overlayAlpha)
-                    VectorRoadClass.TERTIARY -> Color(0xFF52627C).copy(alpha = overlayAlpha)
-                    VectorRoadClass.RESIDENTIAL -> Color(0xFF495872).copy(alpha = overlayAlpha)
-                    VectorRoadClass.PEDESTRIAN -> Color(0xFF404E64).copy(alpha = overlayAlpha)
-                    VectorRoadClass.SERVICE -> Color(0xFF3D4A60).copy(alpha = overlayAlpha)
-                    VectorRoadClass.CYCLEWAY -> Color(0xFF5482B4).copy(alpha = overlayAlpha)
-                    VectorRoadClass.FOOTPATH -> Color(0xFF8E7066).copy(alpha = overlayAlpha)
+                val baseFillColor = when (road.roadClass) {
+                    VectorRoadClass.MOTORWAY_PRIMARY -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFF6B664) else Color(0xFFF2BE74)
+                        isOled -> if (isModernStyle) Color(0xFF9E6E3C) else Color(0xFF88603A)
+                        isModernStyle -> Color(0xFFB8844E)
+                        else -> Color(0xFF9C744A)
+                    }
+                    VectorRoadClass.SECONDARY -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFFADC94) else Color(0xFFF6DC9E)
+                        isOled -> if (isModernStyle) Color(0xFF826644) else Color(0xFF725A3E)
+                        isModernStyle -> Color(0xFF9A7B56)
+                        else -> Color(0xFF866C4E)
+                    }
+                    VectorRoadClass.TERTIARY -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFFFFFFF) else Color(0xFFFAF7F0)
+                        isOled -> if (isModernStyle) Color(0xFF3E4E68) else Color(0xFF36445A)
+                        isModernStyle -> Color(0xFF5A6F8E)
+                        else -> Color(0xFF52627C)
+                    }
+                    VectorRoadClass.RESIDENTIAL -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFFFFFFF) else Color(0xFFFDFBF7)
+                        isOled -> if (isModernStyle) Color(0xFF303E54) else Color(0xFF283448)
+                        isModernStyle -> Color(0xFF4E617E)
+                        else -> Color(0xFF495872)
+                    }
+                    VectorRoadClass.PEDESTRIAN -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFE3EAF3) else Color(0xFFEAE5DC)
+                        isOled -> if (isModernStyle) Color(0xFF243042) else Color(0xFF202A3A)
+                        isModernStyle -> Color(0xFF445670)
+                        else -> Color(0xFF404E64)
+                    }
+                    VectorRoadClass.SERVICE -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFEEF2F7) else Color(0xFFF2EEE6)
+                        isOled -> if (isModernStyle) Color(0xFF1E293A) else Color(0xFF1A2432)
+                        isModernStyle -> Color(0xFF3E4E66)
+                        else -> Color(0xFF3D4A60)
+                    }
+                    VectorRoadClass.CYCLEWAY -> when {
+                        !isDark -> Color(0xFF3878BC)
+                        isModernStyle -> Color(0xFF5E96CE)
+                        else -> Color(0xFF5482B4)
+                    }
+                    VectorRoadClass.STEPS -> when {
+                        !isDark -> if (isModernStyle) Color(0xFFBA7860) else Color(0xFFB0725C)
+                        isModernStyle -> Color(0xFFB4A096)
+                        else -> Color(0xFF9E8A80)
+                    }
+                    VectorRoadClass.FOOTPATH -> when {
+                        !isDark -> if (isModernStyle) Color(0xFF9C7462) else Color(0xFFA47A68)
+                        isModernStyle -> Color(0xFF9E7D70)
+                        else -> Color(0xFF8E7066)
+                    }
                 }
+                val fillColor = (if (isM3ExpressiveStyle) {
+                    when (road.roadClass) {
+                        VectorRoadClass.MOTORWAY_PRIMARY -> blendColor(baseFillColor, m3TertiaryColor, if (!isDark) 0.20f else 0.28f)
+                        VectorRoadClass.SECONDARY -> blendColor(baseFillColor, m3SecondaryColor, if (!isDark) 0.18f else 0.25f)
+                        VectorRoadClass.TERTIARY,
+                        VectorRoadClass.RESIDENTIAL -> blendColor(baseFillColor, m3PrimaryColor, if (!isDark) 0.12f else 0.22f)
+                        VectorRoadClass.CYCLEWAY -> blendColor(baseFillColor, m3PrimaryColor, 0.38f)
+                        VectorRoadClass.STEPS -> blendColor(baseFillColor, m3TertiaryColor, 0.22f)
+                        else -> blendColor(baseFillColor, m3SecondaryColor, 0.16f)
+                    }
+                } else baseFillColor).copy(alpha = overlayAlpha)
 
                 reusablePath.reset()
                 var anyVisible = false
@@ -3873,11 +4670,20 @@ internal object HighZoomVectorEngine {
                     if (i == 0) reusablePath.moveTo(pt.x, pt.y) else reusablePath.lineTo(pt.x, pt.y)
                 }
                 if (anyVisible) {
-                    val isDashed = road.roadClass == VectorRoadClass.FOOTPATH || road.roadClass == VectorRoadClass.CYCLEWAY
+                    val isSteps = road.roadClass == VectorRoadClass.STEPS
+                    val isDashed = road.roadClass == VectorRoadClass.FOOTPATH || road.roadClass == VectorRoadClass.CYCLEWAY || isSteps
                     val strokeW = if (isDashed) {
-                        metersToPx(widthMeters).coerceIn(2.0.dp.toPx(), 7.dp.toPx())
+                        metersToPx(widthMeters).coerceIn(if (isSteps) 3.2.dp.toPx() else 2.0.dp.toPx(), if (isSteps) 8.5.dp.toPx() else 7.dp.toPx())
                     } else {
                         metersToPx(widthMeters).coerceIn(4.dp.toPx(), 110.dp.toPx())
+                    }
+                    if (isSteps) {
+                        // Subtle dark stair rail casing underneath steps rungs
+                        drawPath(
+                            path = reusablePath,
+                            color = roadCasingColor.copy(alpha = overlayAlpha * 0.72f),
+                            style = Stroke(width = strokeW + 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
                     }
                     drawPath(
                         path = reusablePath,
@@ -3886,20 +4692,178 @@ internal object HighZoomVectorEngine {
                             width = strokeW,
                             cap = if (isDashed) StrokeCap.Butt else StrokeCap.Round,
                             join = StrokeJoin.Round,
-                            pathEffect = if (isDashed) footpathDash else null
+                            pathEffect = when {
+                                isSteps -> stepsDash
+                                isDashed -> footpathDash
+                                else -> null
+                            }
                         )
                     )
                 }
             }
         }
 
-        // 3. Vector Buildings with 3D Extruded Shadow & Crisp Warm Architectural Outlines
-        val buildingShadowColor = Color(0xFF151A24).copy(alpha = overlayAlpha * 0.85f)
+        // 2B. EXTRA DETAILS FOR MODERN & M3 EXPRESSIVE STYLES:
+        //     Center Lane Markings, Median Dividers, and Pedestrian Crosswalk Zebra Stripes!
+        if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.5f) {
+            val laneDashEffect = PathEffect.dashPathEffect(
+                floatArrayOf(7.dp.toPx(), 6.dp.toPx()),
+                0f
+            )
+            val residentialDashEffect = PathEffect.dashPathEffect(
+                floatArrayOf(4.dp.toPx(), 7.dp.toPx()),
+                0f
+            )
+            var crosswalkCount = 0
+            for (cell in visibleCells) {
+                for (road in cell.roads) {
+                    val isMajor = road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY ||
+                        road.roadClass == VectorRoadClass.SECONDARY ||
+                        road.roadClass == VectorRoadClass.TERTIARY
+                    val isRes = road.roadClass == VectorRoadClass.RESIDENTIAL && zoom >= 17.3f
+                    if (!isMajor && !isRes) continue
+
+                    reusablePath.reset()
+                    var anyVisible = false
+                    for (i in road.lats.indices) {
+                        val pt = project(road.lats[i], road.lngs[i])
+                        if (pt.x in -120f..(size.width + 120f) && pt.y in -120f..(size.height + 120f)) {
+                            anyVisible = true
+                        }
+                        if (i == 0) reusablePath.moveTo(pt.x, pt.y) else reusablePath.lineTo(pt.x, pt.y)
+                    }
+                    if (!anyVisible) continue
+
+                    val laneMarkColor = when {
+                        !isDark && (road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY || road.roadClass == VectorRoadClass.SECONDARY) ->
+                            Color(0xFFFFFFFF).copy(alpha = 0.72f)
+                        !isDark ->
+                            Color(0xFF8CA0BA).copy(alpha = 0.42f)
+                        road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY ->
+                            if (isM3ExpressiveStyle) blendColor(Color(0xFFFFE0A6), m3TertiaryColor, 0.3f).copy(alpha = 0.62f)
+                            else Color(0xFFFFDFA0).copy(alpha = 0.62f)
+                        road.roadClass == VectorRoadClass.SECONDARY ->
+                            if (isM3ExpressiveStyle) blendColor(Color(0xFFE8D8C0), m3SecondaryColor, 0.3f).copy(alpha = 0.50f)
+                            else Color(0xFFEADBC4).copy(alpha = 0.50f)
+                        road.roadClass == VectorRoadClass.TERTIARY ->
+                            if (isM3ExpressiveStyle) blendColor(Color(0xFFB8CCE4), m3PrimaryColor, 0.35f).copy(alpha = 0.42f)
+                            else Color(0xFFB8CCE4).copy(alpha = 0.42f)
+                        else ->
+                            if (isM3ExpressiveStyle) m3PrimaryColor.copy(alpha = 0.28f)
+                            else Color(0xFF98B0CC).copy(alpha = 0.28f)
+                    }
+
+                    drawPath(
+                        path = reusablePath,
+                        color = laneMarkColor,
+                        style = Stroke(
+                            width = if (road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY) 1.35.dp.toPx() else 1.0.dp.toPx(),
+                            cap = StrokeCap.Round,
+                            join = StrokeJoin.Round,
+                            pathEffect = if (isRes) residentialDashEffect else laneDashEffect
+                        )
+                    )
+
+                    // Pedestrian Crosswalk Zebra Stripes near intersections/endpoints at high zoom
+                    if (zoom >= 17.2f && isMajor && road.lats.size >= 2 && crosswalkCount < 48) {
+                        val widthMeters = when (road.roadClass) {
+                            VectorRoadClass.MOTORWAY_PRIMARY -> 11.5f
+                            VectorRoadClass.SECONDARY -> 9.2f
+                            else -> 7.8f
+                        }
+                        val roadPx = metersToPx(widthMeters).coerceIn(6.dp.toPx(), 64.dp.toPx())
+                        if (roadPx >= 11.dp.toPx()) {
+                            val p0 = project(road.lats[0], road.lngs[0])
+                            val p1 = project(road.lats[1], road.lngs[1])
+                            val segLen = hypot(p1.x - p0.x, p1.y - p0.y)
+                            if (segLen >= 28.dp.toPx()) {
+                                val cwX = p0.x + (p1.x - p0.x) * (10.dp.toPx() / segLen)
+                                val cwY = p0.y + (p1.y - p0.y) * (10.dp.toPx() / segLen)
+                                if (cwX in 20f..(size.width - 20f) && cwY in 20f..(size.height - 20f)) {
+                                    crosswalkCount++
+                                    val dirX = (p1.x - p0.x) / segLen
+                                    val dirY = (p1.y - p0.y) / segLen
+                                    val perpX = -dirY
+                                    val perpY = dirX
+                                    val zebraLen = 3.6.dp.toPx()
+                                    val stripeCount = 4
+                                    val halfSpan = roadPx * 0.34f
+                                    val zebraColor = if (!isDark) {
+                                        Color(0xFF7B8CA4).copy(alpha = 0.52f)
+                                    } else if (isM3ExpressiveStyle) {
+                                        blendColor(Color(0xFFDCE6F4), m3PrimaryColor, 0.22f).copy(alpha = 0.55f)
+                                    } else {
+                                        Color(0xFFDCE6F4).copy(alpha = 0.55f)
+                                    }
+                                    for (s in -stripeCount..stripeCount) {
+                                        val offsetPerp = (s.toFloat() / stripeCount) * halfSpan
+                                        val sx = cwX + perpX * offsetPerp
+                                        val sy = cwY + perpY * offsetPerp
+                                        drawLine(
+                                            color = zebraColor,
+                                            start = Offset(sx - dirX * zebraLen * 0.5f, sy - dirY * zebraLen * 0.5f),
+                                            end = Offset(sx + dirX * zebraLen * 0.5f, sy + dirY * zebraLen * 0.5f),
+                                            strokeWidth = 1.25.dp.toPx(),
+                                            cap = StrokeCap.Round
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 3. Vector Buildings with 3D Extruded Shadow & Crisp Architectural Outlines + Rooftop Details
+        val buildingShadowColor = when {
+            !isDark -> Color(0xFF8C8276).copy(alpha = overlayAlpha * (if (isModernStyle) 0.42f else 0.32f))
+            isOled -> Color(0xFF000000).copy(alpha = overlayAlpha * 0.96f)
+            else -> Color(0xFF0E131C).copy(alpha = overlayAlpha * (if (isModernStyle) 0.92f else 0.85f))
+        }
         val buildingFillAlpha = if (rawScaleTo20m >= 1.0f) overlayAlpha else overlayAlpha * 0.94f
-        val buildingFillColor = Color(0xFF2E3747).copy(alpha = buildingFillAlpha)
-        val buildingOutlineColor = Color(0xFF887E6A).copy(alpha = overlayAlpha)
-        val buildingStrokePx = 1.4.dp.toPx()
-        val shadowOffsetPx = 1.6.dp.toPx()
+        val baseBuildingFill = when {
+            !isDark -> if (isModernStyle) Color(0xFFE0E7F1) else Color(0xFFE8E0D4)
+            isOled -> if (isModernStyle) Color(0xFF0A0F17) else Color(0xFF0C1018)
+            isModernStyle -> Color(0xFF253244)
+            else -> Color(0xFF2E3747)
+        }
+        val buildingFillColor = (if (isM3ExpressiveStyle) {
+            blendColor(baseBuildingFill, m3SurfaceContainerColor, if (!isDark) 0.24f else 0.38f)
+        } else baseBuildingFill).copy(alpha = buildingFillAlpha)
+
+        val landmarkBuildingFillColor = (if (isM3ExpressiveStyle) {
+            blendColor(baseBuildingFill, m3PrimaryColor, if (!isDark) 0.18f else 0.24f)
+        } else if (!isDark) {
+            if (isModernStyle) Color(0xFFD2DFEE) else Color(0xFFDFD3C2)
+        } else if (isOled) {
+            if (isModernStyle) Color(0xFF141E2E) else Color(0xFF161D29)
+        } else if (isModernStyle) {
+            Color(0xFF2B3B52)
+        } else {
+            buildingFillColor
+        }).copy(alpha = buildingFillAlpha)
+
+        val baseBuildingOutline = when {
+            !isDark -> if (isModernStyle) Color(0xFF94A6BE) else Color(0xFFB5A896)
+            isOled -> if (isModernStyle) Color(0xFF3E526E) else Color(0xFF5A5244)
+            isModernStyle -> Color(0xFF5D7898)
+            else -> Color(0xFF887E6A)
+        }
+        val buildingOutlineColor = (if (isM3ExpressiveStyle) {
+            blendColor(baseBuildingOutline, m3SecondaryColor, 0.38f)
+        } else baseBuildingOutline).copy(alpha = overlayAlpha)
+
+        val roofBevelHighlightColor = (if (!isDark) {
+            Color(0xFFFFFFFF)
+        } else if (isM3ExpressiveStyle) {
+            blendColor(Color(0xFFA8C8EE), m3PrimaryColor, 0.45f)
+        } else {
+            Color(0xFF8FB4DC)
+        }).copy(alpha = if (!isDark) 0.72f else 0.52f)
+
+        val buildingStrokePx = if (isModernStyle) 1.55.dp.toPx() else 1.4.dp.toPx()
+        val shadowOffsetPx = if (isModernStyle || isM3ExpressiveStyle) 2.4.dp.toPx() else 1.6.dp.toPx()
         val shadowPath = reusableShadowPath
 
         val seenBuildings = HashSet<Long>(256)
@@ -3913,8 +4877,16 @@ internal object HighZoomVectorEngine {
 
                 reusablePath.reset()
                 shadowPath.reset()
+                var minBX = Float.MAX_VALUE
+                var maxBX = -Float.MAX_VALUE
+                var minBY = Float.MAX_VALUE
+                var maxBY = -Float.MAX_VALUE
                 for (i in b.lats.indices) {
                     val pt = project(b.lats[i], b.lngs[i])
+                    minBX = min(minBX, pt.x)
+                    maxBX = max(maxBX, pt.x)
+                    minBY = min(minBY, pt.y)
+                    maxBY = max(maxBY, pt.y)
                     if (i == 0) {
                         reusablePath.moveTo(pt.x, pt.y)
                         shadowPath.moveTo(pt.x + shadowOffsetPx, pt.y + shadowOffsetPx)
@@ -3927,19 +4899,75 @@ internal object HighZoomVectorEngine {
                 shadowPath.close()
 
                 drawPath(path = shadowPath, color = buildingShadowColor, style = Fill)
-                drawPath(path = reusablePath, color = buildingFillColor, style = Fill)
+
+                // In Modern or M3 Expressive mode, draw 3D extruded corner wall struts between roof and base shadow
+                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.8f && b.lats.size <= 24) {
+                    for (i in b.lats.indices) {
+                        val pt = project(b.lats[i], b.lngs[i])
+                        drawLine(
+                            color = buildingShadowColor,
+                            start = pt,
+                            end = Offset(pt.x + shadowOffsetPx, pt.y + shadowOffsetPx),
+                            strokeWidth = 1.2.dp.toPx()
+                        )
+                    }
+                }
+
+                val isLandmarkOrNamed = b.name != null || b.poiCategory != null
                 drawPath(
                     path = reusablePath,
-                    color = buildingOutlineColor,
+                    color = if (isLandmarkOrNamed) landmarkBuildingFillColor else buildingFillColor,
+                    style = Fill
+                )
+                drawPath(
+                    path = reusablePath,
+                    color = if (isLandmarkOrNamed && isM3ExpressiveStyle) {
+                        blendColor(buildingOutlineColor, m3PrimaryColor, 0.45f)
+                    } else buildingOutlineColor,
                     style = Stroke(width = buildingStrokePx, join = StrokeJoin.Round)
                 )
+
+                // Extra Modern & M3 Expressive Architectural Details:
+                // 1) Top-left sunlit roof edge bevel
+                // 2) Inner rooftop parapet / skylight contour on medium & large buildings
+                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.7f) {
+                    val bw = maxBX - minBX
+                    val bh = maxBY - minBY
+                    if (bw >= 16.dp.toPx() && bh >= 16.dp.toPx() && b.lats.size in 4..32) {
+                        shadowPath.reset()
+                        for (i in b.lats.indices) {
+                            val pt = project(b.lats[i], b.lngs[i])
+                            val ix = cPt.x + (pt.x - cPt.x) * 0.72f
+                            val iy = cPt.y + (pt.y - cPt.y) * 0.72f
+                            if (i == 0) shadowPath.moveTo(ix, iy) else shadowPath.lineTo(ix, iy)
+                        }
+                        shadowPath.close()
+                        drawPath(
+                            path = shadowPath,
+                            color = roofBevelHighlightColor.copy(alpha = if (isLandmarkOrNamed) 0.44f else 0.28f),
+                            style = Stroke(width = 0.85.dp.toPx(), join = StrokeJoin.Round)
+                        )
+                    }
+                }
             }
         }
 
         // 4. Vector One-Way Street Arrows (capped at 20m-height size)
         if (zoom >= 17.0f) {
-            val arrowFill = Color(0xFFC4D4EA).copy(alpha = overlayAlpha)
-            val arrowHalo = Color(0xFF151B26).copy(alpha = overlayAlpha)
+            val arrowFill = (if (!isDark) {
+                if (isM3ExpressiveStyle) blendColor(Color(0xFF364864), m3PrimaryColor, 0.28f) else Color(0xFF3E4E68)
+            } else if (isM3ExpressiveStyle) {
+                blendColor(Color(0xFFD6E6FA), m3PrimaryColor, 0.35f)
+            } else if (isModernStyle) {
+                Color(0xFFD8E8FF)
+            } else {
+                Color(0xFFC4D4EA)
+            }).copy(alpha = overlayAlpha)
+            val arrowHalo = when {
+                !isDark -> Color(0xFFFFFFFF).copy(alpha = overlayAlpha)
+                isOled -> Color(0xFF000000).copy(alpha = overlayAlpha)
+                else -> Color(0xFF151B26).copy(alpha = overlayAlpha)
+            }
             val arrowLen = 6.0.dp.toPx() * poiScale
             val arrowWing = arrowLen * 0.6f
 
@@ -3991,11 +5019,28 @@ internal object HighZoomVectorEngine {
         val streetHaloPaint = sharedStreetHaloPaint.apply {
             textSize = streetTextSize
             strokeWidth = 3.8.dp.toPx() * poiScale.coerceIn(0.85f, 1.0f)
-            color = android.graphics.Color.argb((overlayAlpha * 250).toInt(), 16, 21, 30)
+            color = when {
+                !isDark -> android.graphics.Color.argb((overlayAlpha * 252).toInt(), 255, 255, 255)
+                isOled -> android.graphics.Color.argb((overlayAlpha * 252).toInt(), 0, 0, 0)
+                else -> android.graphics.Color.argb((overlayAlpha * 250).toInt(), 16, 21, 30)
+            }
+        }
+        val streetLabelTint = when {
+            !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFF1A2230), m3PrimaryColor, 0.22f)
+            !isDark && isModernStyle -> Color(0xFF161E2C)
+            !isDark -> Color(0xFF202632)
+            isM3ExpressiveStyle -> blendColor(Color(0xFFF2F6FE), m3PrimaryColor, 0.18f)
+            isModernStyle -> Color(0xFFF6FAFF)
+            else -> Color(0xFFF2F6FE)
         }
         val streetFillPaint = sharedStreetFillPaint.apply {
             textSize = streetTextSize
-            color = android.graphics.Color.argb((overlayAlpha * 255).toInt(), 242, 246, 254)
+            color = android.graphics.Color.argb(
+                (overlayAlpha * 255).toInt(),
+                (streetLabelTint.red * 255).toInt(),
+                (streetLabelTint.green * 255).toInt(),
+                (streetLabelTint.blue * 255).toInt()
+            )
         }
 
         for (cell in visibleCells) {
@@ -4041,19 +5086,38 @@ internal object HighZoomVectorEngine {
         }
         } // end if (zoom >= 16.2f && visibleCells.isNotEmpty())
 
-        // 6. Flat Standalone POI Icons & Centered Multi-Line Labels matching Screenshot 1 (Faliraki / Εν πλω / Imabari)
-        //    Fixed stationary screen size matching 50-meter height (never scales up or down with zoom)
-        //    with calm, subtle, non-eye-catching tones that blend harmoniously with the dark map.
+        // 6. Flat Standalone POI Icons & Centered Multi-Line Labels + Concise Tourist Info Hints
         val poiTextSize = 8.5.sp.toPx()
         val poiHaloPaint = sharedPoiHaloPaint.apply {
             textSize = poiTextSize
             strokeWidth = 2.2.dp.toPx()
-            color = android.graphics.Color.argb((overlayAlpha * 240).toInt(), 16, 20, 28)
+            color = when {
+                !isDark -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 255, 255, 255)
+                isOled -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 0, 0, 0)
+                else -> android.graphics.Color.argb((overlayAlpha * 240).toInt(), 16, 20, 28)
+            }
             textAlign = Paint.Align.CENTER
         }
         val poiFillPaint = sharedPoiFillPaint.apply {
             textSize = poiTextSize
             textAlign = Paint.Align.CENTER
+        }
+        val poiHintTextSize = 6.9.sp.toPx()
+        val poiHintHaloPaint = sharedPoiHintHaloPaint.apply {
+            textSize = poiHintTextSize
+            strokeWidth = 1.8.dp.toPx()
+            color = when {
+                !isDark -> android.graphics.Color.argb((overlayAlpha * 244).toInt(), 255, 255, 255)
+                isOled -> android.graphics.Color.argb((overlayAlpha * 244).toInt(), 0, 0, 0)
+                else -> android.graphics.Color.argb((overlayAlpha * 228).toInt(), 14, 18, 26)
+            }
+        }
+        val poiHintFillPaint = sharedPoiHintFillPaint.apply {
+            textSize = poiHintTextSize
+            color = when {
+                !isDark -> android.graphics.Color.argb((overlayAlpha * 228).toInt(), 64, 78, 98)
+                else -> android.graphics.Color.argb((overlayAlpha * 215).toInt(), 176, 194, 214)
+            }
         }
 
         data class RenderablePoi(
@@ -4061,19 +5125,21 @@ internal object HighZoomVectorEngine {
             val lng: Double,
             val name: String,
             val category: VectorPoiCategory,
-            val priorityRank: Int
+            val priorityRank: Int,
+            val infoHint: String? = null
         )
 
-        val allNamedPois = ArrayList<RenderablePoi>(240)
-        val seenPoiNames = HashSet<String>(240)
+        val allNamedPois = ArrayList<RenderablePoi>(260)
+        val seenPoiNames = HashSet<String>(260)
 
-        // First inject curated priority POIs for Melivoia, Larissa, Thessaloniki, and Athens
+        // First inject curated priority POIs (Ioannina, Melivoia, Larissa, Thessaloniki, Athens, etc.)
         for (p in PRIORITY_GREEK_POIS) {
             if (abs(p.lat - centerLat) <= 0.14 && abs(p.lng - centerLng) <= 0.14) {
                 val displayName = if (isGreek) p.nameEl else p.nameEn
+                val displayHint = if (isGreek) p.infoHintEl else p.infoHintEn
                 val dedupKey = "${p.nameEl.lowercase(java.util.Locale.ROOT)}_${(p.lat * 1800).toInt()}_${(p.lng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
-                    allNamedPois.add(RenderablePoi(p.lat, p.lng, displayName, p.category, p.priorityRank))
+                    allNamedPois.add(RenderablePoi(p.lat, p.lng, displayName, p.category, p.priorityRank, displayHint))
                 }
             }
         }
@@ -4088,7 +5154,7 @@ internal object HighZoomVectorEngine {
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(p.lat * 1800).toInt()}_${(p.lng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
                     val rank = computeCustomPoiPriorityRank(n, p.lat, p.lng, p.category)
-                    allNamedPois.add(RenderablePoi(p.lat, p.lng, n, p.category, rank))
+                    allNamedPois.add(RenderablePoi(p.lat, p.lng, n, p.category, rank, p.infoHint))
                 }
             }
             for (b in cell.buildings) {
@@ -4097,7 +5163,7 @@ internal object HighZoomVectorEngine {
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(b.centerLat * 1800).toInt()}_${(b.centerLng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
                     val rank = computeCustomPoiPriorityRank(n, b.centerLat, b.centerLng, cat)
-                    allNamedPois.add(RenderablePoi(b.centerLat, b.centerLng, n, cat, rank))
+                    allNamedPois.add(RenderablePoi(b.centerLat, b.centerLng, n, cat, rank, null))
                 }
             }
             for (a in cell.areas) {
@@ -4106,17 +5172,16 @@ internal object HighZoomVectorEngine {
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(a.centerLat * 1800).toInt()}_${(a.centerLng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
                     val rank = computeCustomPoiPriorityRank(n, a.centerLat, a.centerLng, cat)
-                    allNamedPois.add(RenderablePoi(a.centerLat, a.centerLng, n, cat, rank))
+                    allNamedPois.add(RenderablePoi(a.centerLat, a.centerLng, n, cat, rank, null))
                 }
             }
         }
 
         if (allNamedPois.isEmpty() && visibleCells.isEmpty()) return false
 
-        // Prioritize Αρχοντικό Πανόραμα, La Gantem, Melivoia, Larissa, Thessaloniki, Athens, and all Airbnbs & Restaurants first!
         allNamedPois.sortBy { it.priorityRank }
 
-        val maxPoisToRender = 140
+        val maxPoisToRender = 148
         val placedPoiRects = ArrayList<Rect>(maxPoisToRender * 2)
 
         fun hasOverlap(rect: Rect): Boolean {
@@ -4126,11 +5191,12 @@ internal object HighZoomVectorEngine {
             return false
         }
 
-        // Fixed stationary 50m-height screen-space dimensions (never scaled up or down by zoom!)
+        // Fixed stationary 50m-height screen-space dimensions
         val iconHalfR = 4.0.dp.toPx()
         val fixedGlyphScale = 0.72f
-        val bottomGap = iconHalfR + 1.8.dp.toPx()
+        val bottomGap = iconHalfR + (if (isM3ExpressiveStyle) 2.8.dp.toPx() else 1.8.dp.toPx())
         val lineStep = poiTextSize + 1.3.dp.toPx()
+        val hintStep = poiHintTextSize + 1.4.dp.toPx()
         val padX = 1.2.dp.toPx()
         val padY = 0.8.dp.toPx()
 
@@ -4144,6 +5210,11 @@ internal object HighZoomVectorEngine {
             val maxLineW = lines.maxOfOrNull { poiFillPaint.measureText(it) } ?: 28f
             val totalTextH = lines.size * lineStep
 
+            val showHint = zoom >= 17.3f && !poi.infoHint.isNullOrBlank() && lines.size <= 2
+            val hintW = if (showHint) poiHintFillPaint.measureText(poi.infoHint) else 0f
+            val combinedLabelW = max(maxLineW, hintW)
+            val combinedTextH = totalTextH + (if (showHint) hintStep else 0f)
+
             val iconRect = Rect(
                 pt.x - iconHalfR - 1.2.dp.toPx(),
                 pt.y - iconHalfR - 1.2.dp.toPx(),
@@ -4151,10 +5222,10 @@ internal object HighZoomVectorEngine {
                 pt.y + iconHalfR + 1.2.dp.toPx()
             )
             val bottomLabelRect = Rect(
-                pt.x - maxLineW * 0.5f - padX,
+                pt.x - combinedLabelW * 0.5f - padX,
                 pt.y + bottomGap,
-                pt.x + maxLineW * 0.5f + padX,
-                pt.y + bottomGap + totalTextH + padY
+                pt.x + combinedLabelW * 0.5f + padX,
+                pt.y + bottomGap + combinedTextH + padY
             )
 
             // Priority POIs (-3 and -2) always render; standard POIs avoid colliding with already-placed icons/labels
@@ -4172,31 +5243,93 @@ internal object HighZoomVectorEngine {
                 category = poi.category,
                 name = poi.name,
                 alpha = overlayAlpha,
-                iconScale = fixedGlyphScale
+                iconScale = fixedGlyphScale,
+                isModernStyle = isModernStyle,
+                isM3ExpressiveStyle = isM3ExpressiveStyle,
+                isDark = isDark,
+                isOled = isOled,
+                m3PrimaryColor = m3PrimaryColor,
+                m3SecondaryColor = m3SecondaryColor,
+                m3TertiaryColor = m3TertiaryColor
             )
             drawnPoisCount++
 
-            // Subtle, elegant, non-eye-catching label colors that blend naturally with the dark basemap
-            val labelRgb = when (poi.category) {
-                VectorPoiCategory.FOOD_CAFE -> Triple(188, 168, 142)         // Soft warm stone beige (#BCA88E)
-                VectorPoiCategory.HOTEL_LODGING -> Triple(186, 160, 172)     // Muted dusty mauve (#BAA0AC)
-                VectorPoiCategory.WORSHIP -> Triple(164, 180, 194)           // Subdued slate grey-blue (#A4B4C2)
-                VectorPoiCategory.LANDMARK_TOURISM -> Triple(176, 168, 188)  // Muted heather slate (#B0A8BC)
-                VectorPoiCategory.CULTURE_CINEMA -> Triple(176, 168, 188)    // Muted heather slate (#B0A8BC)
-                VectorPoiCategory.SPORTS_SWIMMING -> Triple(152, 178, 162)   // Muted sage green (#98B2A2)
-                VectorPoiCategory.PHARMACY,
-                VectorPoiCategory.MEDICAL -> Triple(192, 156, 156)           // Muted dusty terracotta (#C09C9C)
-                VectorPoiCategory.SHOP,
-                VectorPoiCategory.PARKING,
-                VectorPoiCategory.FINANCE,
-                VectorPoiCategory.OFFICE_COMPANY -> Triple(158, 176, 194)    // Calm cool slate (#9EB0C2)
-                else -> Triple(168, 176, 186)
+            val baseLabelRgb = if (isDark) {
+                when (poi.category) {
+                    VectorPoiCategory.FOOD_CAFE -> if (isModernStyle) Triple(214, 188, 152) else Triple(188, 168, 142)
+                    VectorPoiCategory.HOTEL_LODGING -> if (isModernStyle) Triple(212, 176, 192) else Triple(186, 160, 172)
+                    VectorPoiCategory.WORSHIP -> if (isModernStyle) Triple(182, 202, 220) else Triple(164, 180, 194)
+                    VectorPoiCategory.MUSEUM,
+                    VectorPoiCategory.HISTORIC_MONUMENT,
+                    VectorPoiCategory.LANDMARK_TOURISM -> if (isModernStyle) Triple(212, 192, 224) else Triple(186, 172, 198)
+                    VectorPoiCategory.VIEWPOINT,
+                    VectorPoiCategory.TOURIST_INFO -> if (isModernStyle) Triple(172, 214, 218) else Triple(156, 190, 196)
+                    VectorPoiCategory.TRANSIT_STATION,
+                    VectorPoiCategory.FERRY_MARINA -> if (isModernStyle) Triple(164, 204, 232) else Triple(148, 184, 210)
+                    VectorPoiCategory.BEACH -> if (isModernStyle) Triple(224, 208, 156) else Triple(198, 184, 142)
+                    VectorPoiCategory.PUBLIC_TOILET,
+                    VectorPoiCategory.DRINKING_WATER -> if (isModernStyle) Triple(162, 212, 202) else Triple(148, 190, 182)
+                    VectorPoiCategory.TOURIST_RENTAL -> if (isModernStyle) Triple(184, 200, 222) else Triple(164, 178, 198)
+                    VectorPoiCategory.CULTURE_CINEMA -> if (isModernStyle) Triple(198, 186, 214) else Triple(176, 168, 188)
+                    VectorPoiCategory.SPORTS_SWIMMING -> if (isModernStyle) Triple(168, 204, 182) else Triple(152, 178, 162)
+                    VectorPoiCategory.PHARMACY,
+                    VectorPoiCategory.MEDICAL -> if (isModernStyle) Triple(218, 172, 172) else Triple(192, 156, 156)
+                    VectorPoiCategory.SHOP,
+                    VectorPoiCategory.PARKING,
+                    VectorPoiCategory.FINANCE,
+                    VectorPoiCategory.OFFICE_COMPANY -> if (isModernStyle) Triple(176, 198, 220) else Triple(158, 176, 194)
+                    else -> if (isModernStyle) Triple(188, 198, 210) else Triple(168, 176, 186)
+                }
+            } else {
+                when (poi.category) {
+                    VectorPoiCategory.FOOD_CAFE -> if (isModernStyle) Triple(146, 86, 26) else Triple(132, 82, 34)
+                    VectorPoiCategory.HOTEL_LODGING -> if (isModernStyle) Triple(138, 52, 92) else Triple(124, 58, 88)
+                    VectorPoiCategory.WORSHIP -> if (isModernStyle) Triple(52, 84, 118) else Triple(62, 86, 112)
+                    VectorPoiCategory.MUSEUM,
+                    VectorPoiCategory.HISTORIC_MONUMENT,
+                    VectorPoiCategory.LANDMARK_TOURISM -> if (isModernStyle) Triple(108, 56, 138) else Triple(98, 58, 122)
+                    VectorPoiCategory.VIEWPOINT,
+                    VectorPoiCategory.TOURIST_INFO -> if (isModernStyle) Triple(22, 108, 118) else Triple(32, 102, 110)
+                    VectorPoiCategory.TRANSIT_STATION,
+                    VectorPoiCategory.FERRY_MARINA -> if (isModernStyle) Triple(24, 92, 152) else Triple(34, 88, 138)
+                    VectorPoiCategory.BEACH -> if (isModernStyle) Triple(138, 102, 24) else Triple(126, 96, 32)
+                    VectorPoiCategory.PUBLIC_TOILET,
+                    VectorPoiCategory.DRINKING_WATER -> if (isModernStyle) Triple(26, 112, 98) else Triple(36, 104, 92)
+                    VectorPoiCategory.TOURIST_RENTAL -> if (isModernStyle) Triple(54, 82, 132) else Triple(62, 84, 122)
+                    VectorPoiCategory.CULTURE_CINEMA -> if (isModernStyle) Triple(96, 66, 132) else Triple(88, 68, 118)
+                    VectorPoiCategory.SPORTS_SWIMMING -> if (isModernStyle) Triple(34, 114, 68) else Triple(44, 104, 72)
+                    VectorPoiCategory.PHARMACY,
+                    VectorPoiCategory.MEDICAL -> if (isModernStyle) Triple(168, 42, 42) else Triple(152, 48, 48)
+                    VectorPoiCategory.SHOP,
+                    VectorPoiCategory.PARKING,
+                    VectorPoiCategory.FINANCE,
+                    VectorPoiCategory.OFFICE_COMPANY -> if (isModernStyle) Triple(38, 86, 136) else Triple(48, 84, 124)
+                    else -> if (isModernStyle) Triple(58, 74, 96) else Triple(66, 78, 94)
+                }
             }
+            val finalLabelColor = if (isM3ExpressiveStyle) {
+                val baseC = Color(baseLabelRgb.first / 255f, baseLabelRgb.second / 255f, baseLabelRgb.third / 255f)
+                val accentC = when (poi.category) {
+                    VectorPoiCategory.FOOD_CAFE,
+                    VectorPoiCategory.HOTEL_LODGING,
+                    VectorPoiCategory.BEACH,
+                    VectorPoiCategory.HISTORIC_MONUMENT -> m3TertiaryColor
+                    VectorPoiCategory.SPORTS_SWIMMING,
+                    VectorPoiCategory.SHOP,
+                    VectorPoiCategory.VIEWPOINT,
+                    VectorPoiCategory.DRINKING_WATER -> m3SecondaryColor
+                    else -> m3PrimaryColor
+                }
+                blendColor(baseC, accentC, if (!isDark) 0.16f else 0.28f)
+            } else {
+                Color(baseLabelRgb.first / 255f, baseLabelRgb.second / 255f, baseLabelRgb.third / 255f)
+            }
+
             poiFillPaint.color = android.graphics.Color.argb(
-                (overlayAlpha * 240).toInt(),
-                labelRgb.first,
-                labelRgb.second,
-                labelRgb.third
+                (overlayAlpha * 245).toInt(),
+                (finalLabelColor.red * 255).toInt().coerceIn(0, 255),
+                (finalLabelColor.green * 255).toInt().coerceIn(0, 255),
+                (finalLabelColor.blue * 255).toInt().coerceIn(0, 255)
             )
 
             var lineY = pt.y + bottomGap + poiTextSize * 0.86f
@@ -4204,6 +5337,11 @@ internal object HighZoomVectorEngine {
                 nativeCanvas.drawText(line, pt.x, lineY, poiHaloPaint)
                 nativeCanvas.drawText(line, pt.x, lineY, poiFillPaint)
                 lineY += lineStep
+            }
+            if (showHint && !poi.infoHint.isNullOrBlank()) {
+                val hintY = lineY - (lineStep - hintStep) * 0.45f
+                nativeCanvas.drawText(poi.infoHint, pt.x, hintY, poiHintHaloPaint)
+                nativeCanvas.drawText(poi.infoHint, pt.x, hintY, poiHintFillPaint)
             }
         }
 
@@ -4214,11 +5352,32 @@ internal object HighZoomVectorEngine {
                 val hnHaloPaint = sharedHnHaloPaint.apply {
                     textSize = hnSize
                     strokeWidth = 2.6.dp.toPx() * poiScale
-                    color = android.graphics.Color.argb((overlayAlpha * 245).toInt(), 18, 23, 32)
+                    color = when {
+                        !isDark -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 255, 255, 255)
+                        isOled -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 0, 0, 0)
+                        else -> android.graphics.Color.argb((overlayAlpha * 245).toInt(), 18, 23, 32)
+                    }
                 }
                 val hnFillPaint = sharedHnFillPaint.apply {
                     textSize = hnSize
-                    color = android.graphics.Color.argb((overlayAlpha * 248).toInt(), 196, 208, 228)
+                    color = when {
+                        !isDark -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 58, 70, 88)
+                        else -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 196, 208, 228)
+                    }
+                }
+                val hnPlaqueBg = when {
+                    !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFFF8FAFC), m3PrimaryColor, 0.16f).copy(alpha = 0.88f)
+                    !isDark -> Color(0xFFF8FAFC).copy(alpha = 0.86f)
+                    isOled && isM3ExpressiveStyle -> blendColor(Color(0xFF05070C), m3PrimaryColor, 0.18f).copy(alpha = 0.88f)
+                    isOled -> Color(0xFF04060A).copy(alpha = 0.88f)
+                    isM3ExpressiveStyle -> blendColor(Color(0xFF1A2230), m3PrimaryColor, 0.22f).copy(alpha = 0.82f)
+                    else -> Color(0xFF161E2C).copy(alpha = 0.80f)
+                }
+                val hnPlaqueStroke = when {
+                    !isDark && isM3ExpressiveStyle -> m3PrimaryColor.copy(alpha = 0.45f)
+                    !isDark -> Color(0xFF94A6BE).copy(alpha = 0.50f)
+                    isM3ExpressiveStyle -> m3PrimaryColor.copy(alpha = 0.45f)
+                    else -> Color(0xFF567090).copy(alpha = 0.42f)
                 }
 
                 for (cell in visibleCells) {
@@ -4229,6 +5388,25 @@ internal object HighZoomVectorEngine {
                         if (pt.x !in 20f..(size.width - 20f) || pt.y !in 20f..(size.height - 20f)) continue
                         val rect = Rect(pt.x - 11.dp.toPx(), pt.y - 8.dp.toPx(), pt.x + 11.dp.toPx(), pt.y + 8.dp.toPx())
                         if (tryClaimRect(rect)) {
+                            if (isModernStyle || isM3ExpressiveStyle) {
+                                val tw = max(hnFillPaint.measureText(hn), 8.dp.toPx())
+                                val pw = tw + 5.dp.toPx()
+                                val ph = hnSize + 3.4.dp.toPx()
+                                val cr = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+                                drawRoundRect(
+                                    color = hnPlaqueBg,
+                                    topLeft = Offset(pt.x - pw * 0.5f, pt.y - ph * 0.5f),
+                                    size = Size(pw, ph),
+                                    cornerRadius = cr
+                                )
+                                drawRoundRect(
+                                    color = hnPlaqueStroke,
+                                    topLeft = Offset(pt.x - pw * 0.5f, pt.y - ph * 0.5f),
+                                    size = Size(pw, ph),
+                                    cornerRadius = cr,
+                                    style = Stroke(width = 0.8.dp.toPx())
+                                )
+                            }
                             nativeCanvas.drawText(hn, pt.x, pt.y + hnSize * 0.35f, hnHaloPaint)
                             nativeCanvas.drawText(hn, pt.x, pt.y + hnSize * 0.35f, hnFillPaint)
                         }
@@ -4240,6 +5418,25 @@ internal object HighZoomVectorEngine {
                         if (pt.x !in 20f..(size.width - 20f) || pt.y !in 20f..(size.height - 20f)) continue
                         val rect = Rect(pt.x - 11.dp.toPx(), pt.y - 8.dp.toPx(), pt.x + 11.dp.toPx(), pt.y + 8.dp.toPx())
                         if (tryClaimRect(rect)) {
+                            if (isModernStyle || isM3ExpressiveStyle) {
+                                val tw = max(hnFillPaint.measureText(hn), 8.dp.toPx())
+                                val pw = tw + 5.dp.toPx()
+                                val ph = hnSize + 3.4.dp.toPx()
+                                val cr = CornerRadius(3.5.dp.toPx(), 3.5.dp.toPx())
+                                drawRoundRect(
+                                    color = hnPlaqueBg,
+                                    topLeft = Offset(pt.x - pw * 0.5f, pt.y - ph * 0.5f),
+                                    size = Size(pw, ph),
+                                    cornerRadius = cr
+                                )
+                                drawRoundRect(
+                                    color = hnPlaqueStroke,
+                                    topLeft = Offset(pt.x - pw * 0.5f, pt.y - ph * 0.5f),
+                                    size = Size(pw, ph),
+                                    cornerRadius = cr,
+                                    style = Stroke(width = 0.8.dp.toPx())
+                                )
+                            }
                             nativeCanvas.drawText(hn, pt.x, pt.y + hnSize * 0.35f, hnHaloPaint)
                             nativeCanvas.drawText(hn, pt.x, pt.y + hnSize * 0.35f, hnFillPaint)
                         }
@@ -4262,9 +5459,9 @@ internal object HighZoomVectorEngine {
                         if (!tryClaimRect(iconRect)) continue
 
                         when (poi.category) {
-                            VectorPoiCategory.BENCH -> drawVectorBenchIcon(pt, overlayAlpha)
-                            VectorPoiCategory.WASTE_BASKET -> drawVectorWasteBasketIcon(pt, overlayAlpha)
-                            VectorPoiCategory.TREE -> drawVectorForestTreeGlyph(pt, overlayAlpha)
+                            VectorPoiCategory.BENCH -> drawVectorBenchIcon(pt, overlayAlpha, isModernStyle || isM3ExpressiveStyle, isDark = isDark, isOled = isOled)
+                            VectorPoiCategory.WASTE_BASKET -> drawVectorWasteBasketIcon(pt, overlayAlpha, isModernStyle || isM3ExpressiveStyle, isDark = isDark, isOled = isOled)
+                            VectorPoiCategory.TREE -> drawVectorForestTreeGlyph(pt, overlayAlpha, isModernStyle, isM3ExpressiveStyle, isDark, isOled, m3SecondaryColor)
                             else -> {}
                         }
                     }
@@ -4311,40 +5508,151 @@ internal object HighZoomVectorEngine {
     }
 
     /**
-     * Renders a flat standalone OSM-style POI icon centered directly at `center` (no circular badge disc,
-     * no teardrop pin, no pointer stem), with a tight dark contour outline and subtle non-eye-catching tones
-     * that blend seamlessly into the map.
+     * Renders a flat standalone OSM-style POI icon centered directly at `center` (or inside an
+     * M3 Expressive tonal squircle / Modern micro-ring when the respective developer option is enabled).
      */
     private fun DrawScope.drawFixedSizeFlatPoiIcon(
         center: Offset,
         category: VectorPoiCategory,
         name: String,
         alpha: Float,
-        iconScale: Float
+        iconScale: Float,
+        isModernStyle: Boolean = false,
+        isM3ExpressiveStyle: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false,
+        m3PrimaryColor: Color = Color(0xFF8AB4F8),
+        m3SecondaryColor: Color = Color(0xFF9AC5F4),
+        m3TertiaryColor: Color = Color(0xFFE2A8F0)
     ) {
         fun Float.s(): Float = this * iconScale
 
-        // Subtle, refined, non-eye-catching pastel/earthy tones
-        val iconColor = when (category) {
-            VectorPoiCategory.FOOD_CAFE -> Color(0xFFBCAB94)        // Warm muted stone sand (#BCAB94)
-            VectorPoiCategory.HOTEL_LODGING -> Color(0xFFBAA4AE)    // Subdued dusty mauve (#BAA4AE)
-            VectorPoiCategory.WORSHIP -> Color(0xFFA6B6C4)          // Soft slate grey-blue (#A6B6C4)
-            VectorPoiCategory.LANDMARK_TOURISM -> Color(0xFFB0A6BA) // Muted heather (#B0A6BA)
-            VectorPoiCategory.CULTURE_CINEMA -> Color(0xFFB0A6BA)   // Muted heather (#B0A6BA)
-            VectorPoiCategory.SPORTS_SWIMMING -> Color(0xFFA0B4A6)  // Calm sage (#A0B4A6)
-            VectorPoiCategory.PHARMACY,
-            VectorPoiCategory.MEDICAL -> Color(0xFFC0A4A4)          // Subdued dusty terracotta (#C0A4A4)
-            VectorPoiCategory.SHOP,
-            VectorPoiCategory.PARKING,
-            VectorPoiCategory.FINANCE,
-            VectorPoiCategory.OFFICE_COMPANY -> Color(0xFFA4B4C4)   // Muted calm slate-blue (#A4B4C4)
-            else -> Color(0xFFA0ACB8)
-        }.copy(alpha = alpha)
+        val baseIconColor = if (isDark) {
+            when (category) {
+                VectorPoiCategory.FOOD_CAFE -> if (isModernStyle) Color(0xFFD8BE98) else Color(0xFFBCAB94)
+                VectorPoiCategory.HOTEL_LODGING -> if (isModernStyle) Color(0xFFD4B2C2) else Color(0xFFBAA4AE)
+                VectorPoiCategory.WORSHIP -> if (isModernStyle) Color(0xFFB4CBE0) else Color(0xFFA6B6C4)
+                VectorPoiCategory.MUSEUM,
+                VectorPoiCategory.HISTORIC_MONUMENT,
+                VectorPoiCategory.LANDMARK_TOURISM -> if (isModernStyle) Color(0xFFD6BFE6) else Color(0xFFBCABC8)
+                VectorPoiCategory.VIEWPOINT,
+                VectorPoiCategory.TOURIST_INFO -> if (isModernStyle) Color(0xFF9EDAE0) else Color(0xFF8ABEC4)
+                VectorPoiCategory.TRANSIT_STATION,
+                VectorPoiCategory.FERRY_MARINA -> if (isModernStyle) Color(0xFF9AC8EE) else Color(0xFF86B0D4)
+                VectorPoiCategory.BEACH -> if (isModernStyle) Color(0xFFE4CF92) else Color(0xFFC8B682)
+                VectorPoiCategory.PUBLIC_TOILET,
+                VectorPoiCategory.DRINKING_WATER -> if (isModernStyle) Color(0xFF9CD4C8) else Color(0xFF88BAB0)
+                VectorPoiCategory.TOURIST_RENTAL -> if (isModernStyle) Color(0xFFB8CCE4) else Color(0xFFA2B6CC)
+                VectorPoiCategory.CULTURE_CINEMA -> if (isModernStyle) Color(0xFFC8B8DC) else Color(0xFFB0A6BA)
+                VectorPoiCategory.SPORTS_SWIMMING -> if (isModernStyle) Color(0xFFAAE0BC) else Color(0xFFA0B4A6)
+                VectorPoiCategory.PHARMACY,
+                VectorPoiCategory.MEDICAL -> if (isModernStyle) Color(0xFFE0B0B0) else Color(0xFFC0A4A4)
+                VectorPoiCategory.SHOP,
+                VectorPoiCategory.PARKING,
+                VectorPoiCategory.FINANCE,
+                VectorPoiCategory.OFFICE_COMPANY -> if (isModernStyle) Color(0xFFB4CCE4) else Color(0xFFA4B4C4)
+                else -> if (isModernStyle) Color(0xFFB4C4D4) else Color(0xFFA0ACB8)
+            }
+        } else {
+            when (category) {
+                VectorPoiCategory.FOOD_CAFE -> if (isModernStyle) Color(0xFFB86B20) else Color(0xFFA66224)
+                VectorPoiCategory.HOTEL_LODGING -> if (isModernStyle) Color(0xFFAE4274) else Color(0xFF9C466E)
+                VectorPoiCategory.WORSHIP -> if (isModernStyle) Color(0xFF3E6896) else Color(0xFF4A6C90)
+                VectorPoiCategory.MUSEUM,
+                VectorPoiCategory.HISTORIC_MONUMENT,
+                VectorPoiCategory.LANDMARK_TOURISM -> if (isModernStyle) Color(0xFF8442AC) else Color(0xFF784498)
+                VectorPoiCategory.VIEWPOINT,
+                VectorPoiCategory.TOURIST_INFO -> if (isModernStyle) Color(0xFF1A8490) else Color(0xFF247A84)
+                VectorPoiCategory.TRANSIT_STATION,
+                VectorPoiCategory.FERRY_MARINA -> if (isModernStyle) Color(0xFF1E70B8) else Color(0xFF2868A8)
+                VectorPoiCategory.BEACH -> if (isModernStyle) Color(0xFFAE801E) else Color(0xFF9C7424)
+                VectorPoiCategory.PUBLIC_TOILET,
+                VectorPoiCategory.DRINKING_WATER -> if (isModernStyle) Color(0xFF1E8878) else Color(0xFF287C6E)
+                VectorPoiCategory.TOURIST_RENTAL -> if (isModernStyle) Color(0xFF4266A4) else Color(0xFF4C6898)
+                VectorPoiCategory.CULTURE_CINEMA -> if (isModernStyle) Color(0xFF7650A4) else Color(0xFF6C5092)
+                VectorPoiCategory.SPORTS_SWIMMING -> if (isModernStyle) Color(0xFF288C54) else Color(0xFF327E56)
+                VectorPoiCategory.PHARMACY,
+                VectorPoiCategory.MEDICAL -> if (isModernStyle) Color(0xFFCE3434) else Color(0xFFB83A3A)
+                VectorPoiCategory.SHOP,
+                VectorPoiCategory.PARKING,
+                VectorPoiCategory.FINANCE,
+                VectorPoiCategory.OFFICE_COMPANY -> if (isModernStyle) Color(0xFF2E6AA8) else Color(0xFF3A6698)
+                else -> if (isModernStyle) Color(0xFF465A76) else Color(0xFF506076)
+            }
+        }
 
-        val haloColor = Color(0xFF101620).copy(alpha = alpha * 0.92f)
+        val iconColor = (if (isM3ExpressiveStyle) {
+            val m3Accent = when (category) {
+                VectorPoiCategory.FOOD_CAFE,
+                VectorPoiCategory.HOTEL_LODGING,
+                VectorPoiCategory.BEACH,
+                VectorPoiCategory.HISTORIC_MONUMENT -> m3TertiaryColor
+                VectorPoiCategory.SPORTS_SWIMMING,
+                VectorPoiCategory.SHOP,
+                VectorPoiCategory.VIEWPOINT,
+                VectorPoiCategory.DRINKING_WATER -> m3SecondaryColor
+                else -> m3PrimaryColor
+            }
+            blendColor(baseIconColor, m3Accent, if (!isDark) 0.18f else 0.34f)
+        } else baseIconColor).copy(alpha = alpha)
+
+        val haloColor = when {
+            !isDark -> Color(0xFFFFFFFF).copy(alpha = alpha * 0.96f)
+            isOled -> Color(0xFF000000).copy(alpha = alpha * 0.96f)
+            else -> Color(0xFF101620).copy(alpha = alpha * 0.92f)
+        }
         val haloExtra = 1.6.dp.toPx().s()
         val cx = center.x
         val cy = center.y
+
+        // M3 Expressive Squircle Badge or Modern Luminous Micro-Plate behind the POI icon
+        if (isM3ExpressiveStyle) {
+            val badgeR = 6.8.dp.toPx().s()
+            val baseContainer = when {
+                !isDark -> Color(0xFFFFFFFF)
+                isOled -> Color(0xFF05070C)
+                else -> Color(0xFF18202E)
+            }
+            val containerBg = blendColor(baseContainer, iconColor, if (!isDark) 0.16f else 0.25f).copy(alpha = alpha * 0.90f)
+            val containerBorder = iconColor.copy(alpha = alpha * 0.65f)
+            drawRoundRect(
+                color = haloColor,
+                topLeft = Offset(cx - badgeR - 0.8.dp.toPx().s(), cy - badgeR - 0.8.dp.toPx().s()),
+                size = Size((badgeR + 0.8.dp.toPx().s()) * 2f, (badgeR + 0.8.dp.toPx().s()) * 2f),
+                cornerRadius = CornerRadius(4.4.dp.toPx().s(), 4.4.dp.toPx().s())
+            )
+            drawRoundRect(
+                color = containerBg,
+                topLeft = Offset(cx - badgeR, cy - badgeR),
+                size = Size(badgeR * 2f, badgeR * 2f),
+                cornerRadius = CornerRadius(4.0.dp.toPx().s(), 4.0.dp.toPx().s())
+            )
+            drawRoundRect(
+                color = containerBorder,
+                topLeft = Offset(cx - badgeR, cy - badgeR),
+                size = Size(badgeR * 2f, badgeR * 2f),
+                cornerRadius = CornerRadius(4.0.dp.toPx().s(), 4.0.dp.toPx().s()),
+                style = Stroke(width = 1.0.dp.toPx().s())
+            )
+        } else if (isModernStyle) {
+            val ringR = 6.2.dp.toPx().s()
+            val plateBg = when {
+                !isDark -> Color(0xFFFFFFFF)
+                isOled -> Color(0xFF04060A)
+                else -> Color(0xFF121A26)
+            }
+            drawCircle(
+                color = plateBg.copy(alpha = alpha * 0.76f),
+                radius = ringR,
+                center = center
+            )
+            drawCircle(
+                color = iconColor.copy(alpha = alpha * 0.38f),
+                radius = ringR,
+                center = center,
+                style = Stroke(width = 0.85.dp.toPx().s())
+            )
+        }
 
         when (category) {
             VectorPoiCategory.FOOD_CAFE -> {
@@ -4639,6 +5947,297 @@ internal object HighZoomVectorEngine {
                 drawLine(iconColor, Offset(cx - 1.1.dp.toPx().s(), cy + 1.3.dp.toPx().s()), Offset(cx - 2.8.dp.toPx().s(), cy + 4.2.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s(), cap = StrokeCap.Round)
                 drawLine(iconColor, Offset(cx - 1.1.dp.toPx().s(), cy + 1.3.dp.toPx().s()), Offset(cx + 1.1.dp.toPx().s(), cy + 4.2.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s(), cap = StrokeCap.Round)
             }
+            VectorPoiCategory.MUSEUM -> {
+                // Classical temple pediment + columns
+                val halfW = 4.6.dp.toPx().s()
+                val topY = cy - 4.6.dp.toPx().s()
+                val beamY = cy - 1.4.dp.toPx().s()
+                val baseY = cy + 4.2.dp.toPx().s()
+                reusableTeardropPath.reset()
+                reusableTeardropPath.moveTo(cx, topY)
+                reusableTeardropPath.lineTo(cx - halfW, beamY)
+                reusableTeardropPath.lineTo(cx + halfW, beamY)
+                reusableTeardropPath.close()
+
+                drawPath(reusableTeardropPath, color = haloColor, style = Stroke(width = haloExtra, join = StrokeJoin.Round))
+                drawLine(haloColor, Offset(cx - halfW, baseY), Offset(cx + halfW, baseY), strokeWidth = 1.6.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                drawLine(haloColor, Offset(cx - halfW * 0.58f, beamY), Offset(cx - halfW * 0.58f, baseY), strokeWidth = 1.3.dp.toPx().s() + haloExtra)
+                drawLine(haloColor, Offset(cx, beamY), Offset(cx, baseY), strokeWidth = 1.3.dp.toPx().s() + haloExtra)
+                drawLine(haloColor, Offset(cx + halfW * 0.58f, beamY), Offset(cx + halfW * 0.58f, baseY), strokeWidth = 1.3.dp.toPx().s() + haloExtra)
+
+                drawPath(reusableTeardropPath, color = iconColor, style = Fill)
+                drawLine(iconColor, Offset(cx - halfW, baseY), Offset(cx + halfW, baseY), strokeWidth = 1.6.dp.toPx().s(), cap = StrokeCap.Round)
+                drawLine(iconColor, Offset(cx - halfW * 0.58f, beamY), Offset(cx - halfW * 0.58f, baseY), strokeWidth = 1.3.dp.toPx().s())
+                drawLine(iconColor, Offset(cx, beamY), Offset(cx, baseY), strokeWidth = 1.3.dp.toPx().s())
+                drawLine(iconColor, Offset(cx + halfW * 0.58f, beamY), Offset(cx + halfW * 0.58f, baseY), strokeWidth = 1.3.dp.toPx().s())
+            }
+            VectorPoiCategory.HISTORIC_MONUMENT -> {
+                // Castle battlement turret
+                val w = 7.6.dp.toPx().s()
+                val h = 5.4.dp.toPx().s()
+                val topY = cy - 1.6.dp.toPx().s()
+                val merlonW = 1.8.dp.toPx().s()
+                val merlonH = 2.0.dp.toPx().s()
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - w * 0.5f - haloExtra * 0.5f, topY - haloExtra * 0.5f),
+                    size = Size(w + haloExtra, h + haloExtra),
+                    cornerRadius = CornerRadius(1.0.dp.toPx().s(), 1.0.dp.toPx().s())
+                )
+                for (mx in listOf(-w * 0.5f, -merlonW * 0.5f, w * 0.5f - merlonW)) {
+                    drawRect(
+                        color = haloColor,
+                        topLeft = Offset(cx + mx - haloExtra * 0.4f, topY - merlonH - haloExtra * 0.4f),
+                        size = Size(merlonW + haloExtra * 0.8f, merlonH + haloExtra * 0.8f)
+                    )
+                }
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - w * 0.5f, topY),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(0.8.dp.toPx().s(), 0.8.dp.toPx().s())
+                )
+                for (mx in listOf(-w * 0.5f, -merlonW * 0.5f, w * 0.5f - merlonW)) {
+                    drawRect(
+                        color = iconColor,
+                        topLeft = Offset(cx + mx, topY - merlonH),
+                        size = Size(merlonW, merlonH + 0.5.dp.toPx().s())
+                    )
+                }
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - 1.2.dp.toPx().s(), cy + 0.8.dp.toPx().s()),
+                    size = Size(2.4.dp.toPx().s(), 3.0.dp.toPx().s()),
+                    cornerRadius = CornerRadius(1.2.dp.toPx().s(), 1.2.dp.toPx().s())
+                )
+            }
+            VectorPoiCategory.VIEWPOINT -> {
+                // Scenic panoramic radiating viewpoint rays + center focal dot
+                val rInner = 1.8.dp.toPx().s()
+                val rOuter = 4.9.dp.toPx().s()
+                drawCircle(haloColor, radius = 2.0.dp.toPx().s() + haloExtra * 0.5f, center = Offset(cx, cy + 1.4.dp.toPx().s()))
+                val rayAngles = listOf(-145.0, -112.0, -68.0, -35.0)
+                for (deg in rayAngles) {
+                    val rad = deg * PI / 180.0
+                    val sx = cx + (cos(rad) * rInner).toFloat()
+                    val sy = (cy + 1.4.dp.toPx().s()) + (kotlin.math.sin(rad) * rInner).toFloat()
+                    val ex = cx + (cos(rad) * rOuter).toFloat()
+                    val ey = (cy + 1.4.dp.toPx().s()) + (kotlin.math.sin(rad) * rOuter).toFloat()
+                    drawLine(haloColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = 1.3.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                }
+                for (deg in rayAngles) {
+                    val rad = deg * PI / 180.0
+                    val sx = cx + (cos(rad) * rInner).toFloat()
+                    val sy = (cy + 1.4.dp.toPx().s()) + (kotlin.math.sin(rad) * rInner).toFloat()
+                    val ex = cx + (cos(rad) * rOuter).toFloat()
+                    val ey = (cy + 1.4.dp.toPx().s()) + (kotlin.math.sin(rad) * rOuter).toFloat()
+                    drawLine(iconColor, Offset(sx, sy), Offset(ex, ey), strokeWidth = 1.3.dp.toPx().s(), cap = StrokeCap.Round)
+                }
+                drawCircle(iconColor, radius = 1.8.dp.toPx().s(), center = Offset(cx, cy + 1.4.dp.toPx().s()))
+            }
+            VectorPoiCategory.TOURIST_INFO -> {
+                // Information badge ("i" inside crisp circle)
+                val r = 4.6.dp.toPx().s()
+                drawCircle(haloColor, radius = r + haloExtra * 0.5f, center = center)
+                drawCircle(iconColor, radius = r, center = center)
+                drawCircle(haloColor, radius = 0.85.dp.toPx().s(), center = Offset(cx, cy - 2.0.dp.toPx().s()))
+                drawLine(haloColor, Offset(cx, cy - 0.3.dp.toPx().s()), Offset(cx, cy + 2.5.dp.toPx().s()), strokeWidth = 1.55.dp.toPx().s(), cap = StrokeCap.Round)
+            }
+            VectorPoiCategory.TRANSIT_STATION -> {
+                // Stylized front transit rail/bus icon
+                val w = 7.4.dp.toPx().s()
+                val h = 8.4.dp.toPx().s()
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - w * 0.5f - haloExtra * 0.5f, cy - h * 0.5f - haloExtra * 0.5f),
+                    size = Size(w + haloExtra, h + haloExtra),
+                    cornerRadius = CornerRadius(1.8.dp.toPx().s(), 1.8.dp.toPx().s())
+                )
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - w * 0.5f, cy - h * 0.5f),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(1.5.dp.toPx().s(), 1.5.dp.toPx().s())
+                )
+                // Windshield
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - w * 0.34f, cy - h * 0.34f),
+                    size = Size(w * 0.68f, h * 0.34f),
+                    cornerRadius = CornerRadius(0.7.dp.toPx().s(), 0.7.dp.toPx().s())
+                )
+                // Twin headlights
+                drawCircle(haloColor, radius = 0.8.dp.toPx().s(), center = Offset(cx - w * 0.24f, cy + h * 0.24f))
+                drawCircle(haloColor, radius = 0.8.dp.toPx().s(), center = Offset(cx + w * 0.24f, cy + h * 0.24f))
+            }
+            VectorPoiCategory.FERRY_MARINA -> {
+                // Maritime anchor emblem
+                val topY = cy - 3.6.dp.toPx().s()
+                val botY = cy + 4.4.dp.toPx().s()
+                val crossY = cy - 1.2.dp.toPx().s()
+                val armW = 3.2.dp.toPx().s()
+                drawLine(haloColor, Offset(cx, topY), Offset(cx, botY), strokeWidth = 1.5.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                drawLine(haloColor, Offset(cx - armW, crossY), Offset(cx + armW, crossY), strokeWidth = 1.4.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                drawCircle(haloColor, radius = 1.5.dp.toPx().s(), center = Offset(cx, topY - 0.8.dp.toPx().s()), style = Stroke(width = 1.2.dp.toPx().s() + haloExtra))
+                drawArc(
+                    color = haloColor,
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(cx - 4.0.dp.toPx().s(), cy - 1.0.dp.toPx().s()),
+                    size = Size(8.0.dp.toPx().s(), 5.6.dp.toPx().s()),
+                    style = Stroke(width = 1.5.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                )
+
+                drawLine(iconColor, Offset(cx, topY), Offset(cx, botY), strokeWidth = 1.5.dp.toPx().s(), cap = StrokeCap.Round)
+                drawLine(iconColor, Offset(cx - armW, crossY), Offset(cx + armW, crossY), strokeWidth = 1.4.dp.toPx().s(), cap = StrokeCap.Round)
+                drawCircle(iconColor, radius = 1.5.dp.toPx().s(), center = Offset(cx, topY - 0.8.dp.toPx().s()), style = Stroke(width = 1.2.dp.toPx().s()))
+                drawArc(
+                    color = iconColor,
+                    startAngle = 15f,
+                    sweepAngle = 150f,
+                    useCenter = false,
+                    topLeft = Offset(cx - 4.0.dp.toPx().s(), cy - 1.0.dp.toPx().s()),
+                    size = Size(8.0.dp.toPx().s(), 5.6.dp.toPx().s()),
+                    style = Stroke(width = 1.5.dp.toPx().s(), cap = StrokeCap.Round)
+                )
+            }
+            VectorPoiCategory.BEACH -> {
+                // Beach parasol canopy + pole + shoreline wave
+                val umbrellaTop = cy - 4.8.dp.toPx().s()
+                val canopyY = cy - 0.4.dp.toPx().s()
+                val halfSpan = 4.6.dp.toPx().s()
+                reusableTeardropPath.reset()
+                reusableTeardropPath.moveTo(cx, umbrellaTop)
+                reusableTeardropPath.lineTo(cx - halfSpan, canopyY)
+                reusableTeardropPath.lineTo(cx + halfSpan, canopyY)
+                reusableTeardropPath.close()
+
+                drawPath(reusableTeardropPath, color = haloColor, style = Stroke(width = haloExtra, join = StrokeJoin.Round))
+                drawLine(haloColor, Offset(cx, canopyY - 0.4.dp.toPx().s()), Offset(cx, cy + 4.4.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+                drawLine(haloColor, Offset(cx - 3.6.dp.toPx().s(), cy + 4.4.dp.toPx().s()), Offset(cx + 3.6.dp.toPx().s(), cy + 4.4.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s() + haloExtra, cap = StrokeCap.Round)
+
+                drawPath(reusableTeardropPath, color = iconColor, style = Fill)
+                drawLine(iconColor, Offset(cx, canopyY - 0.4.dp.toPx().s()), Offset(cx, cy + 4.4.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s(), cap = StrokeCap.Round)
+                drawLine(iconColor, Offset(cx - 3.6.dp.toPx().s(), cy + 4.4.dp.toPx().s()), Offset(cx + 3.6.dp.toPx().s(), cy + 4.4.dp.toPx().s()), strokeWidth = 1.4.dp.toPx().s(), cap = StrokeCap.Round)
+            }
+            VectorPoiCategory.PUBLIC_TOILET -> {
+                // Compact restroom WC pill emblem
+                val w = 9.4.dp.toPx().s()
+                val h = 6.2.dp.toPx().s()
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - w * 0.5f - haloExtra * 0.5f, cy - h * 0.5f - haloExtra * 0.5f),
+                    size = Size(w + haloExtra, h + haloExtra),
+                    cornerRadius = CornerRadius(1.6.dp.toPx().s(), 1.6.dp.toPx().s())
+                )
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - w * 0.5f, cy - h * 0.5f),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(1.4.dp.toPx().s(), 1.4.dp.toPx().s())
+                )
+                // Left/Right silhouette dots & bodies inside pill
+                drawCircle(haloColor, radius = 0.85.dp.toPx().s(), center = Offset(cx - 2.0.dp.toPx().s(), cy - 1.4.dp.toPx().s()))
+                drawLine(haloColor, Offset(cx - 2.0.dp.toPx().s(), cy - 0.2.dp.toPx().s()), Offset(cx - 2.0.dp.toPx().s(), cy + 2.0.dp.toPx().s()), strokeWidth = 1.3.dp.toPx().s(), cap = StrokeCap.Round)
+                drawLine(haloColor, Offset(cx, cy - 2.0.dp.toPx().s()), Offset(cx, cy + 2.0.dp.toPx().s()), strokeWidth = 0.8.dp.toPx().s())
+                drawCircle(haloColor, radius = 0.85.dp.toPx().s(), center = Offset(cx + 2.0.dp.toPx().s(), cy - 1.4.dp.toPx().s()))
+                drawLine(haloColor, Offset(cx + 2.0.dp.toPx().s(), cy - 0.2.dp.toPx().s()), Offset(cx + 2.0.dp.toPx().s(), cy + 2.0.dp.toPx().s()), strokeWidth = 1.3.dp.toPx().s(), cap = StrokeCap.Round)
+            }
+            VectorPoiCategory.DRINKING_WATER -> {
+                // Crisp water droplet glyph
+                val tipY = cy - 4.8.dp.toPx().s()
+                val bulbY = cy + 1.4.dp.toPx().s()
+                val r = 3.0.dp.toPx().s()
+                reusableTeardropPath.reset()
+                reusableTeardropPath.moveTo(cx, tipY)
+                reusableTeardropPath.lineTo(cx - r, bulbY)
+                reusableTeardropPath.lineTo(cx, cy + 4.4.dp.toPx().s())
+                reusableTeardropPath.lineTo(cx + r, bulbY)
+                reusableTeardropPath.close()
+
+                drawPath(reusableTeardropPath, color = haloColor, style = Stroke(width = haloExtra, join = StrokeJoin.Round))
+                drawCircle(haloColor, radius = r + haloExtra * 0.5f, center = Offset(cx, bulbY))
+                drawPath(reusableTeardropPath, color = iconColor, style = Fill)
+                drawCircle(iconColor, radius = r, center = Offset(cx, bulbY))
+            }
+            VectorPoiCategory.TOURIST_RENTAL -> {
+                // Travel luggage / key emblem
+                val w = 7.6.dp.toPx().s()
+                val h = 5.6.dp.toPx().s()
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - w * 0.5f - haloExtra * 0.5f, cy - 1.6.dp.toPx().s() - haloExtra * 0.5f),
+                    size = Size(w + haloExtra, h + haloExtra),
+                    cornerRadius = CornerRadius(1.2.dp.toPx().s(), 1.2.dp.toPx().s())
+                )
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - 1.8.dp.toPx().s(), cy - 3.6.dp.toPx().s()),
+                    size = Size(3.6.dp.toPx().s(), 2.2.dp.toPx().s()),
+                    cornerRadius = CornerRadius(0.6.dp.toPx().s(), 0.6.dp.toPx().s()),
+                    style = Stroke(width = 1.2.dp.toPx().s() + haloExtra)
+                )
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - w * 0.5f, cy - 1.6.dp.toPx().s()),
+                    size = Size(w, h),
+                    cornerRadius = CornerRadius(1.0.dp.toPx().s(), 1.0.dp.toPx().s())
+                )
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - 1.8.dp.toPx().s(), cy - 3.6.dp.toPx().s()),
+                    size = Size(3.6.dp.toPx().s(), 2.2.dp.toPx().s()),
+                    cornerRadius = CornerRadius(0.6.dp.toPx().s(), 0.6.dp.toPx().s()),
+                    style = Stroke(width = 1.2.dp.toPx().s())
+                )
+                drawLine(haloColor, Offset(cx - 1.6.dp.toPx().s(), cy - 1.6.dp.toPx().s()), Offset(cx - 1.6.dp.toPx().s(), cy + 3.8.dp.toPx().s()), strokeWidth = 0.9.dp.toPx().s())
+                drawLine(haloColor, Offset(cx + 1.6.dp.toPx().s(), cy - 1.6.dp.toPx().s()), Offset(cx + 1.6.dp.toPx().s(), cy + 3.8.dp.toPx().s()), strokeWidth = 0.9.dp.toPx().s())
+            }
+            VectorPoiCategory.PARKING -> {
+                // Crisp "P" rounded badge
+                val s = 8.4.dp.toPx().s()
+                drawRoundRect(
+                    color = haloColor,
+                    topLeft = Offset(cx - s * 0.5f - haloExtra * 0.5f, cy - s * 0.5f - haloExtra * 0.5f),
+                    size = Size(s + haloExtra, s + haloExtra),
+                    cornerRadius = CornerRadius(2.0.dp.toPx().s(), 2.0.dp.toPx().s())
+                )
+                drawRoundRect(
+                    color = iconColor,
+                    topLeft = Offset(cx - s * 0.5f, cy - s * 0.5f),
+                    size = Size(s, s),
+                    cornerRadius = CornerRadius(1.8.dp.toPx().s(), 1.8.dp.toPx().s())
+                )
+                val px = cx - 1.4.dp.toPx().s()
+                drawLine(haloColor, Offset(px, cy - 2.4.dp.toPx().s()), Offset(px, cy + 2.4.dp.toPx().s()), strokeWidth = 1.35.dp.toPx().s(), cap = StrokeCap.Round)
+                drawArc(
+                    color = haloColor,
+                    startAngle = -90f,
+                    sweepAngle = 180f,
+                    useCenter = false,
+                    topLeft = Offset(px - 0.6.dp.toPx().s(), cy - 2.4.dp.toPx().s()),
+                    size = Size(3.6.dp.toPx().s(), 2.8.dp.toPx().s()),
+                    style = Stroke(width = 1.25.dp.toPx().s(), cap = StrokeCap.Round)
+                )
+            }
+            VectorPoiCategory.FINANCE -> {
+                // ATM / Bank currency emblem ("€" inside coin ring)
+                val r = 4.6.dp.toPx().s()
+                drawCircle(haloColor, radius = r + haloExtra * 0.5f, center = center)
+                drawCircle(iconColor, radius = r, center = center)
+                drawArc(
+                    color = haloColor,
+                    startAngle = 45f,
+                    sweepAngle = 270f,
+                    useCenter = false,
+                    topLeft = Offset(cx - 2.2.dp.toPx().s(), cy - 2.4.dp.toPx().s()),
+                    size = Size(4.4.dp.toPx().s(), 4.8.dp.toPx().s()),
+                    style = Stroke(width = 1.25.dp.toPx().s(), cap = StrokeCap.Round)
+                )
+                drawLine(haloColor, Offset(cx - 2.6.dp.toPx().s(), cy - 0.6.dp.toPx().s()), Offset(cx + 1.2.dp.toPx().s(), cy - 0.6.dp.toPx().s()), strokeWidth = 1.0.dp.toPx().s(), cap = StrokeCap.Round)
+                drawLine(haloColor, Offset(cx - 2.6.dp.toPx().s(), cy + 0.8.dp.toPx().s()), Offset(cx + 1.2.dp.toPx().s(), cy + 0.8.dp.toPx().s()), strokeWidth = 1.0.dp.toPx().s(), cap = StrokeCap.Round)
+            }
             else -> {
                 drawCircle(haloColor, radius = 3.2.dp.toPx().s() + haloExtra * 0.5f, center = center)
                 drawCircle(iconColor, radius = 3.2.dp.toPx().s(), center = center)
@@ -4646,9 +6245,19 @@ internal object HighZoomVectorEngine {
         }
     }
 
-    private fun DrawScope.drawVectorBenchIcon(center: Offset, alpha: Float) {
-        val halo = Color(0xFF141A24).copy(alpha = alpha)
-        val seat = Color(0xFFD0DCEB).copy(alpha = alpha)
+    private fun DrawScope.drawVectorBenchIcon(
+        center: Offset,
+        alpha: Float,
+        enhancedDetail: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false
+    ) {
+        val halo = when {
+            !isDark -> Color(0xFFFFFFFF)
+            isOled -> Color(0xFF000000)
+            else -> Color(0xFF141A24)
+        }.copy(alpha = alpha)
+        val seat = (if (!isDark) Color(0xFF56667A) else Color(0xFFD0DCEB)).copy(alpha = alpha)
         val w = 13.5.dp.toPx()
         val legH = 4.8.dp.toPx()
 
@@ -4656,11 +6265,26 @@ internal object HighZoomVectorEngine {
         drawLine(seat, Offset(center.x - w / 2f, center.y), Offset(center.x + w / 2f, center.y), strokeWidth = 2.2.dp.toPx(), cap = StrokeCap.Round)
         drawLine(seat, Offset(center.x - w * 0.32f, center.y), Offset(center.x - w * 0.32f, center.y + legH), strokeWidth = 2.0.dp.toPx(), cap = StrokeCap.Round)
         drawLine(seat, Offset(center.x + w * 0.32f, center.y), Offset(center.x + w * 0.32f, center.y + legH), strokeWidth = 2.0.dp.toPx(), cap = StrokeCap.Round)
+        if (enhancedDetail) {
+            val backY = center.y - 2.6.dp.toPx()
+            drawLine(halo, Offset(center.x - w * 0.44f, backY), Offset(center.x + w * 0.44f, backY), strokeWidth = 2.6.dp.toPx(), cap = StrokeCap.Round)
+            drawLine(seat.copy(alpha = alpha * 0.85f), Offset(center.x - w * 0.44f, backY), Offset(center.x + w * 0.44f, backY), strokeWidth = 1.4.dp.toPx(), cap = StrokeCap.Round)
+        }
     }
 
-    private fun DrawScope.drawVectorWasteBasketIcon(center: Offset, alpha: Float) {
-        val halo = Color(0xFF141A24).copy(alpha = alpha)
-        val binColor = Color(0xFFD0DCEB).copy(alpha = alpha)
+    private fun DrawScope.drawVectorWasteBasketIcon(
+        center: Offset,
+        alpha: Float,
+        enhancedDetail: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false
+    ) {
+        val halo = when {
+            !isDark -> Color(0xFFFFFFFF)
+            isOled -> Color(0xFF000000)
+            else -> Color(0xFF141A24)
+        }.copy(alpha = alpha)
+        val binColor = (if (!isDark) Color(0xFF56667A) else Color(0xFFD0DCEB)).copy(alpha = alpha)
         val topW = 9.0.dp.toPx()
         val botW = 6.5.dp.toPx()
         val h = 9.5.dp.toPx()
@@ -4682,6 +6306,15 @@ internal object HighZoomVectorEngine {
             strokeWidth = 2.0.dp.toPx(),
             cap = StrokeCap.Round
         )
+        if (enhancedDetail) {
+            drawLine(
+                color = halo,
+                start = Offset(center.x, center.y - h * 0.18f),
+                end = Offset(center.x, center.y + h * 0.28f),
+                strokeWidth = 1.1.dp.toPx(),
+                cap = StrokeCap.Round
+            )
+        }
     }
 
     private fun DrawScope.drawForestTreeSymbolsForArea(
@@ -4691,7 +6324,12 @@ internal object HighZoomVectorEngine {
         zoom: Float,
         viewportCenterX: Float,
         viewportCenterY: Float,
-        overlayAlpha: Float
+        overlayAlpha: Float,
+        isModernStyle: Boolean = false,
+        isM3ExpressiveStyle: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false,
+        m3SecondaryColor: Color = Color(0xFF9AC5F4)
     ) {
         val safeCenterLat = centerLat.coerceIn(-85.0511, 85.0511)
         val cosCenterLat = cos(safeCenterLat * PI / 180.0).coerceAtLeast(0.01)
@@ -4732,7 +6370,7 @@ internal object HighZoomVectorEngine {
                 if (tPt.x in 16f..(size.width - 16f) && tPt.y in 16f..(size.height - 16f)) {
                     checks++
                     if (pointInPolygon(la, ln, area.lats, area.lngs)) {
-                        drawVectorForestTreeGlyph(tPt, overlayAlpha)
+                        drawVectorForestTreeGlyph(tPt, overlayAlpha, isModernStyle, isM3ExpressiveStyle, isDark, isOled, m3SecondaryColor)
                     }
                 }
                 ln += stepDeg
@@ -4746,14 +6384,35 @@ internal object HighZoomVectorEngine {
     /**
      * Crisp vector dual-tree forest glyph matching the OpenStreetMap forest icon in Screenshot 2.
      */
-    private fun DrawScope.drawVectorForestTreeGlyph(center: Offset, alpha: Float) {
-        val halo = Color(0xFF12221E).copy(alpha = alpha * 0.9f)
-        val treeStroke = Color(0xFF5AB896).copy(alpha = alpha * 0.92f)
+    private fun DrawScope.drawVectorForestTreeGlyph(
+        center: Offset,
+        alpha: Float,
+        isModernStyle: Boolean = false,
+        isM3ExpressiveStyle: Boolean = false,
+        isDark: Boolean = true,
+        isOled: Boolean = false,
+        m3SecondaryColor: Color = Color(0xFF9AC5F4)
+    ) {
+        val halo = when {
+            !isDark -> Color(0xFFE6F4E8)
+            isOled -> Color(0xFF000000)
+            else -> Color(0xFF12221E)
+        }.copy(alpha = alpha * 0.9f)
+        val baseTree = when {
+            !isDark -> if (isModernStyle) Color(0xFF287E58) else Color(0xFF347C56)
+            isModernStyle -> Color(0xFF66CEAA)
+            else -> Color(0xFF5AB896)
+        }
+        val treeStroke = (if (isM3ExpressiveStyle) blendColor(baseTree, m3SecondaryColor, 0.25f) else baseTree)
+            .copy(alpha = alpha * 0.92f)
         val s = 1.6.dp.toPx()
 
         // Left deciduous round-canopy tree + trunk
         val leftX = center.x - 4.2.dp.toPx()
         drawCircle(color = halo, radius = 4.6.dp.toPx(), center = Offset(leftX, center.y - 2.dp.toPx()))
+        if (isModernStyle || isM3ExpressiveStyle) {
+            drawCircle(color = treeStroke.copy(alpha = alpha * 0.24f), radius = 3.6.dp.toPx(), center = Offset(leftX, center.y - 2.dp.toPx()))
+        }
         drawCircle(color = treeStroke, radius = 3.6.dp.toPx(), center = Offset(leftX, center.y - 2.dp.toPx()), style = Stroke(width = s))
         drawLine(treeStroke, Offset(leftX, center.y + 1.6.dp.toPx()), Offset(leftX, center.y + 6.dp.toPx()), strokeWidth = s, cap = StrokeCap.Round)
 
@@ -4767,6 +6426,9 @@ internal object HighZoomVectorEngine {
             close()
         }
         drawPath(conifer, color = halo, style = Stroke(width = s + 1.4.dp.toPx(), join = StrokeJoin.Round))
+        if (isModernStyle || isM3ExpressiveStyle) {
+            drawPath(conifer, color = treeStroke.copy(alpha = alpha * 0.22f), style = Fill)
+        }
         drawPath(conifer, color = treeStroke, style = Stroke(width = s, join = StrokeJoin.Round))
         drawLine(treeStroke, Offset(rightX, center.y + 1.5.dp.toPx()), Offset(rightX, center.y + 6.dp.toPx()), strokeWidth = s, cap = StrokeCap.Round)
     }

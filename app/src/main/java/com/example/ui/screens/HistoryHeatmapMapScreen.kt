@@ -2,18 +2,31 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.RenderEffect
+import android.graphics.RuntimeShader
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.gestures.calculateCentroid
+import androidx.compose.foundation.gestures.calculatePan
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -27,36 +40,40 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentSize
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircleOutline
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DirectionsCar
-import androidx.compose.material.icons.filled.FitScreen
-import androidx.compose.material.icons.filled.Layers
+import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
 import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NearMe
+import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.DropdownMenu
-import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
@@ -73,32 +90,53 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.asComposeRenderEffect
 import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
+import androidx.compose.ui.graphics.drawscope.translate
+import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.drawLayer
+import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.rememberGraphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.SubcomposeLayout
+import androidx.compose.ui.layout.onGloballyPositioned
+import androidx.compose.ui.layout.positionInRoot
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
@@ -109,8 +147,14 @@ import com.example.data.entity.isBluetoothEntry
 import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import com.example.data.entity.isUndergroundFallback
+import com.example.ui.components.buildCyclingMorphingSettingsShapePath
+import com.example.ui.components.getSettingsIconContainerShapeForIndex
 import com.example.ui.i18n.AppLanguage
 import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.theme.LocalIsDarkTheme
+import com.example.ui.theme.colorToHsl
+import com.example.ui.theme.hslToColor
+import com.example.ui.theme.lerpHueDegrees
 import com.example.ui.viewmodel.ParkingViewModel
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -121,6 +165,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -141,6 +186,7 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.PI
 import kotlin.math.abs
 import kotlin.math.atan
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.floor
 import kotlin.math.ln
@@ -169,7 +215,8 @@ fun HistoryHeatmapMapScreen(
     viewModel: ParkingViewModel,
     spots: List<ParkingSpot>,
     onBack: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isFarAwayPickerMode: Boolean = false
 ) {
     BackHandler(onBack = onBack)
 
@@ -237,21 +284,481 @@ fun HistoryHeatmapMapScreen(
     var selectedSpot by remember { mutableStateOf<ParkingSpot?>(null) }
     var isSheetExpanded by remember { mutableStateOf(false) }
 
-    val currentSpots by rememberUpdatedState(spots)
+    val isModernMapStyle by viewModel.isDevModernMapStyleEnabled.collectAsState()
+    val isM3ExpressiveMap by viewModel.isDevMaterial3ExpressiveMapEnabled.collectAsState()
+    val isMapButtons3dHue by viewModel.isDevMapButtons3dHueEnabled.collectAsState()
+    val isMapButtonsLensWarp by viewModel.isDevMapButtonsLensWarpEnabled.collectAsState()
+    val isMapButtonsEdgeScoop by viewModel.isDevMapButtonsEdgeScoopEnabled.collectAsState()
+    val isMapButtonsLiquidGlass by viewModel.isDevMapButtonsLiquidGlassEnabled.collectAsState()
+    val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsState()
+    val isDark = LocalIsDarkTheme.current
+    val oledMode by viewModel.oledMode.collectAsState()
+    val isOled = isDark && oledMode
+    val layoutDirection = LocalLayoutDirection.current
+    var pickerModeActive by remember(isFarAwayPickerMode) { mutableStateOf(isFarAwayPickerMode) }
 
-    // Dark map color palette matching the reference screenshots
-    val waterColor = Color(0xFF142338)
-    val landColor = Color(0xFF232936)
-    val borderColor = Color(0xFF3A4252)
-    val roadMinorColor = Color(0xFF48566E)
-    val roadMajorColor = Color(0xFF8E6B48)
-    val labelCityColor = Color(0xFFD99B66)
-    val labelCountryColor = Color(0xFF9C8974)
-    val labelWaterColor = Color(0xFF5A7694)
-    val controlBgColor = Color(0xFF1E1A16)
-    val controlIconColor = Color(0xFFF3DFC1)
-    val sheetBgColor = Color(0xFF1A1410)
-    val sheetDividerColor = Color(0xFF332A22)
+    var mapCanvasRootOffset by remember { mutableStateOf(Offset.Zero) }
+    var mapCanvasSizePx by remember { mutableStateOf(Size(1080f, 1920f)) }
+    val mapGraphicsLayer = rememberGraphicsLayer()
+    val useHardwareLensShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
+    val backBtnLensBuffer = remember { MapLensButtonBuffer() }
+    val pickerPillLensBuffer = remember { MapLensButtonBuffer() }
+    val moreBtnLensBuffer = remember { MapLensButtonBuffer() }
+    val myLocBtnLensBuffer = remember { MapLensButtonBuffer() }
+    val scaleBarLensBuffer = remember { MapLensButtonBuffer() }
+    val moreMenuLensBuffer = remember { MapLensButtonBuffer() }
+
+    var longPressedLatLng by remember { mutableStateOf<Pair<Double, Double>?>(null) }
+    var longPressedAddress by remember { mutableStateOf<String?>(null) }
+    var isResolvingLongPressAddress by remember { mutableStateOf(false) }
+    var lastAddedSpotBanner by remember { mutableStateOf<String?>(null) }
+
+    val selectedSpotAnimElapsedSec = remember { mutableFloatStateOf(0f) }
+    val morphingMarkerPath = remember { Path() }
+    val morphingHaloPath = remember { Path() }
+    val hasActiveSelectedMarker = longPressedLatLng != null || selectedSpot != null
+    LaunchedEffect(hasActiveSelectedMarker) {
+        if (hasActiveSelectedMarker) {
+            val startNanos = withFrameNanos { it }
+            while (isActive) {
+                withFrameNanos { nowNanos ->
+                    selectedSpotAnimElapsedSec.floatValue = (nowNanos - startNanos) / 1_000_000_000f
+                }
+            }
+        }
+    }
+
+    val currentSpots by rememberUpdatedState(spots)
+    val currentShowMoreMenu by rememberUpdatedState(showMoreMenu)
+
+    val colorScheme = MaterialTheme.colorScheme
+    val m3Primary = colorScheme.primary
+    val m3Secondary = colorScheme.secondary
+    val m3Tertiary = colorScheme.tertiary
+    val m3SurfaceContainer = colorScheme.surfaceContainer
+    val m3SurfaceContainerHigh = colorScheme.surfaceContainerHigh
+    val m3PrimaryContainer = colorScheme.primaryContainer
+    val m3OnPrimaryContainer = colorScheme.onPrimaryContainer
+
+    fun blendMapColor(c1: Color, c2: Color, ratio: Float): Color {
+        val t = ratio.coerceIn(0f, 1f)
+        val inv = 1f - t
+        return Color(
+            red = (c1.red * inv + c2.red * t).coerceIn(0f, 1f),
+            green = (c1.green * inv + c2.green * t).coerceIn(0f, 1f),
+            blue = (c1.blue * inv + c2.blue * t).coerceIn(0f, 1f),
+            alpha = (c1.alpha * inv + c2.alpha * t).coerceIn(0f, 1f)
+        )
+    }
+
+    // Dynamic map color palette (Light, Dark, and AMOLED Pure Black modes x Classic, Modern, and M3 Expressive)
+    val baseWaterColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFF90C2EE) else Color(0xFFA4CEF0)
+        isOled -> if (isModernMapStyle) Color(0xFF020710) else Color(0xFF030914)
+        isModernMapStyle -> Color(0xFF0E1D32)
+        else -> Color(0xFF142338)
+    }
+    val baseLandColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFFF2F5F9) else Color(0xFFF6F2E9)
+        isOled -> Color(0xFF000000)
+        isModernMapStyle -> Color(0xFF1A2332)
+        else -> Color(0xFF232936)
+    }
+    val baseBorderColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFFA2B2C8) else Color(0xFFBCB2A4)
+        isOled -> if (isModernMapStyle) Color(0xFF28364A) else Color(0xFF242C3A)
+        isModernMapStyle -> Color(0xFF455872)
+        else -> Color(0xFF3A4252)
+    }
+    val baseRoadMinorColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFFD8E0EC) else Color(0xFFE0D8CC)
+        isOled -> if (isModernMapStyle) Color(0xFF32425A) else Color(0xFF2C384C)
+        isModernMapStyle -> Color(0xFF526684)
+        else -> Color(0xFF48566E)
+    }
+    val baseRoadMajorColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFFF4B662) else Color(0xFFEEBA6E)
+        isOled -> if (isModernMapStyle) Color(0xFF9E6E3C) else Color(0xFF825C3A)
+        isModernMapStyle -> Color(0xFFB4824C)
+        else -> Color(0xFF8E6B48)
+    }
+    val baseLabelCityColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFF1E293B) else Color(0xFF2B241E)
+        isModernMapStyle -> Color(0xFFECA86B)
+        else -> Color(0xFFD99B66)
+    }
+    val baseLabelCountryColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFF52627A) else Color(0xFF685E52)
+        isModernMapStyle -> Color(0xFFB2A08C)
+        else -> Color(0xFF9C8974)
+    }
+    val baseLabelWaterColor = when {
+        !isDark -> if (isModernMapStyle) Color(0xFF286098) else Color(0xFF34689A)
+        isOled -> if (isModernMapStyle) Color(0xFF5E88B4) else Color(0xFF4E6A88)
+        isModernMapStyle -> Color(0xFF6A92BA)
+        else -> Color(0xFF5A7694)
+    }
+
+    val waterColor = if (isM3ExpressiveMap && !isOled) blendMapColor(baseWaterColor, m3Primary, 0.14f) else baseWaterColor
+    val landColor = if (isOled) Color(0xFF000000) else if (isM3ExpressiveMap) blendMapColor(baseLandColor, m3SurfaceContainer, if (!isDark) 0.28f else 0.36f) else baseLandColor
+    val borderColor = if (isM3ExpressiveMap) blendMapColor(baseBorderColor, m3Secondary, 0.28f) else baseBorderColor
+    val roadMinorColor = if (isM3ExpressiveMap) blendMapColor(baseRoadMinorColor, m3Primary, 0.25f) else baseRoadMinorColor
+    val roadMajorColor = if (isM3ExpressiveMap) blendMapColor(baseRoadMajorColor, m3Tertiary, 0.30f) else baseRoadMajorColor
+    val labelCityColor = if (isM3ExpressiveMap) blendMapColor(baseLabelCityColor, m3Tertiary, if (!isDark) 0.20f else 0.32f) else baseLabelCityColor
+    val labelCountryColor = if (isM3ExpressiveMap) blendMapColor(baseLabelCountryColor, m3Secondary, if (!isDark) 0.18f else 0.26f) else baseLabelCountryColor
+    val labelWaterColor = if (isM3ExpressiveMap) blendMapColor(baseLabelWaterColor, m3Primary, 0.32f) else baseLabelWaterColor
+
+    // UI chrome colors follow Light / Dark / AMOLED mode (unaffected by developer map style options)
+    val controlBgColor = when {
+        !isDark -> Color(0xFFFDF9F3)
+        isOled -> Color(0xFF000000)
+        else -> Color(0xFF1E1A16)
+    }
+    val controlBorderColor = when {
+        !isDark -> Color(0xFFE2D9CC)
+        isOled -> Color(0xFF28221D)
+        else -> Color.Transparent
+    }
+    val controlIconColor = if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
+    val sheetBgColor = when {
+        !isDark -> Color(0xFFFBF7F0)
+        isOled -> Color(0xFF000000)
+        else -> Color(0xFF1A1410)
+    }
+    val sheetDividerColor = when {
+        !isDark -> Color(0xFFE4DDD3)
+        isOled -> Color(0xFF1F1B17)
+        else -> Color(0xFF332A22)
+    }
+    val sheetTitleColor = if (!isDark) Color(0xFF1F1914) else Color(0xFFF6EFE8)
+    val sheetSubtitleColor = if (!isDark) Color(0xFF6B5E52) else Color(0xFFD6CBC0)
+    val sheetHandleColor = if (!isDark) Color(0xFFB5A899) else Color(0xFF8E8276)
+    val menuBgColor = when {
+        !isDark -> Color(0xFFFDF9F3)
+        isOled -> Color(0xFF0A0908)
+        else -> Color(0xFF241E19)
+    }
+    val accentAmberColor = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66)
+
+    // 3D Hue Map Button Palette (matching reference spherical 3D hue-shaded button)
+    val primHsl = remember(m3Primary) { colorToHsl(m3Primary) }
+    val secHsl = remember(m3Secondary) { colorToHsl(m3Secondary) }
+    val baseBtnHue = if (secHsl[1] > 0.08f) lerpHueDegrees(primHsl[0], secHsl[0], 0.22f) else primHsl[0]
+    val baseBtnSat = primHsl[1].coerceIn(0.38f, 0.80f)
+    val highlightBtnHue = (baseBtnHue - 22f + 360f) % 360f
+    val shadowBtnHue = (baseBtnHue + 18f) % 360f
+
+    val btn3dHighlightCore = if (!isDark) {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.46f).coerceIn(0.20f, 0.44f), 0.94f)
+    } else {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.58f).coerceIn(0.28f, 0.56f), if (isOled) 0.36f else 0.42f)
+    }
+    val btn3dMidTone = if (!isDark) {
+        hslToColor(baseBtnHue, (baseBtnSat * 0.56f).coerceIn(0.26f, 0.52f), 0.84f)
+    } else {
+        hslToColor(baseBtnHue, (baseBtnSat * 0.68f).coerceIn(0.32f, 0.62f), if (isOled) 0.24f else 0.29f)
+    }
+    val btn3dShadowCrescent = if (!isDark) {
+        hslToColor(shadowBtnHue, (baseBtnSat * 0.78f).coerceIn(0.38f, 0.68f), 0.56f)
+    } else {
+        hslToColor(shadowBtnHue, (baseBtnSat * 0.82f).coerceIn(0.40f, 0.74f), if (isOled) 0.10f else 0.14f)
+    }
+    val btn3dRimBounce = if (!isDark) {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.56f).coerceIn(0.26f, 0.50f), 0.74f)
+    } else {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.66f).coerceIn(0.32f, 0.58f), if (isOled) 0.26f else 0.32f)
+    }
+    val btn3dBorderColor = if (!isDark) {
+        hslToColor(shadowBtnHue, (baseBtnSat * 0.88f).coerceIn(0.45f, 0.78f), 0.25f)
+    } else {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.76f).coerceIn(0.38f, 0.70f), if (isOled) 0.46f else 0.54f)
+    }
+    val btn3dContentColor = if (!isDark) {
+        hslToColor(shadowBtnHue, (baseBtnSat * 0.92f).coerceIn(0.50f, 0.85f), 0.19f)
+    } else {
+        hslToColor(highlightBtnHue, (baseBtnSat * 0.65f).coerceIn(0.34f, 0.64f), 0.92f)
+    }
+
+    val activeControlBgColor = if (isMapButtons3dHue) Color.Transparent else controlBgColor
+    val activeControlBorderColor = if (isMapButtons3dHue) btn3dBorderColor else controlBorderColor
+    val activeControlIconColor = if (isMapButtons3dHue) btn3dContentColor else controlIconColor
+    val activePickerPillBgColor = if (isMapButtons3dHue) Color.Transparent else controlBgColor.copy(alpha = 0.94f)
+    val activePickerIconColor = if (isMapButtons3dHue) btn3dContentColor else accentAmberColor
+
+    fun DrawScope.drawMapButton3dHueOverlay(
+        isCapsule: Boolean = false,
+        useLensWarp: Boolean = false,
+        showOutline: Boolean = true
+    ) {
+        if (!isMapButtons3dHue) return
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return
+
+        if (useLensWarp) {
+            if (showOutline && (isCapsule || !useHardwareLensShader)) {
+                // Neutral curved glass bevel inner rim highlight (thin sleek edge)
+                drawRoundRect(
+                    brush = Brush.linearGradient(
+                        0.0f to Color.White.copy(alpha = if (!isDark) 0.56f else 0.34f),
+                        0.38f to Color.Transparent,
+                        0.78f to Color.Transparent,
+                        1.0f to Color.White.copy(alpha = if (!isDark) 0.28f else 0.18f),
+                        start = Offset(0f, 0f),
+                        end = Offset(w, h)
+                    ),
+                    cornerRadius = CornerRadius(h / 2f, h / 2f),
+                    style = Stroke(width = 1.0.dp.toPx())
+                )
+            }
+            return
+        }
+
+        val coreColor = btn3dHighlightCore
+        val midColor = btn3dMidTone
+        val shadowColor = btn3dShadowCrescent
+        val rimColor = btn3dRimBounce
+
+        if (isCapsule && w > h * 1.15f) {
+            val scaleRatio = (w / h).coerceAtLeast(1f)
+            withTransform({
+                scale(scaleX = scaleRatio, scaleY = 1f, pivot = Offset(h * 0.35f, h * 0.33f))
+            }) {
+                val r = h * 0.78f
+                val focal = Offset(h * 0.35f, h * 0.33f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.00f to coreColor,
+                        0.48f to midColor,
+                        0.84f to shadowColor,
+                        1.00f to rimColor,
+                        center = focal,
+                        radius = r
+                    ),
+                    topLeft = Offset(-w, -h),
+                    size = Size(w * 3f, h * 3f)
+                )
+            }
+        } else {
+            val focal = Offset(w * 0.35f, h * 0.33f)
+            val r = max(w, h) * 0.78f
+            drawRect(
+                brush = Brush.radialGradient(
+                    0.00f to coreColor,
+                    0.48f to midColor,
+                    0.84f to shadowColor,
+                    1.00f to rimColor,
+                    center = focal,
+                    radius = r
+                )
+            )
+        }
+    }
+
+    fun DrawScope.drawMapButtonLegacyLensMesh(lensBuffer: MapLensButtonBuffer) {
+        val w = size.width
+        val h = size.height
+        if (w <= 1f || h <= 1f) return
+        val drawLat = centerLatState.doubleValue
+        val drawLng = centerLngState.doubleValue
+        val drawZoom = zoomState.floatValue
+        val gen = tileLoadGenerationState.intValue
+        val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
+        val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
+        val localVpCx = (mapCanvasSizePx.width * 0.5f) - localLeftPx
+        val localVpCy = (mapCanvasSizePx.height * 0.5f) - localTopPx
+
+        lensBuffer.drawWarpedMapBackground(
+            targetScope = this,
+            density = this,
+            layoutDirection = layoutDirection,
+            widthPx = w,
+            heightPx = h
+        ) {
+            if (gen >= 0) {
+                drawRect(color = waterColor)
+            }
+            val drewTiles = drawSlippyMapTiles(
+                tileCache = MapTileEngine.memoryCache,
+                centerLat = drawLat,
+                centerLng = drawLng,
+                zoom = drawZoom,
+                viewportCenterX = localVpCx,
+                viewportCenterY = localVpCy
+            )
+            val drewVec = with(HighZoomVectorEngine) {
+                drawVectorHdOverlay(
+                    centerLat = drawLat,
+                    centerLng = drawLng,
+                    zoom = drawZoom,
+                    viewportCenterX = localVpCx,
+                    viewportCenterY = localVpCy,
+                    isGreek = isGreek,
+                    isModernStyle = isModernMapStyle,
+                    isM3ExpressiveStyle = isM3ExpressiveMap,
+                    isDark = isDark,
+                    isOled = isOled,
+                    m3PrimaryColor = m3Primary,
+                    m3SecondaryColor = m3Secondary,
+                    m3TertiaryColor = m3Tertiary,
+                    m3SurfaceContainerColor = m3SurfaceContainer
+                )
+            }
+            if (!drewTiles && !drewVec) {
+                drawOfflineVectorBasemap(
+                    centerLat = drawLat,
+                    centerLng = drawLng,
+                    zoom = drawZoom,
+                    viewportCenterX = localVpCx,
+                    viewportCenterY = localVpCy,
+                    landColor = landColor,
+                    borderColor = borderColor,
+                    roadMinorColor = roadMinorColor,
+                    roadMajorColor = roadMajorColor,
+                    labelCityColor = labelCityColor,
+                    labelCountryColor = labelCountryColor,
+                    labelWaterColor = labelWaterColor,
+                    isGreek = isGreek,
+                    isModernStyle = isModernMapStyle,
+                    isM3ExpressiveStyle = isM3ExpressiveMap,
+                    isDark = isDark,
+                    isOled = isOled,
+                    m3PrimaryColor = m3Primary
+                )
+            }
+            if (showPinsOverlay && spots.isNotEmpty()) {
+                with(GooglePhotosHeatmapRenderer) {
+                    drawCachedHeatmapAtOffset(localLeftPx, localTopPx)
+                }
+            }
+        }
+    }
+
+    @Composable
+    fun androidx.compose.foundation.layout.BoxScope.MapButton3dHueAndLensBackdrop(
+        lensBuffer: MapLensButtonBuffer,
+        isCapsule: Boolean,
+        showOutline: Boolean = true,
+        blurRadiusDp: Float = 0f,
+        morphTick: Float = 0f
+    ) {
+        if (!isMapButtons3dHue) return
+        if (isMapButtonsLensWarp) {
+            if (useHardwareLensShader) {
+                Canvas(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .onGloballyPositioned { coords ->
+                            lensBuffer.buttonRootOffset = coords.positionInRoot()
+                        }
+                        .graphicsLayer {
+                            clip = true
+                            shape = RectangleShape
+                            if (size.width > 1f && size.height > 1f && morphTick.isFinite()) {
+                                val useLiquidGlass = isMapButtonsLiquidGlass
+                                val useEdgeScoop = isMapButtonsEdgeScoop && !useLiquidGlass
+                                val minHalf = min(size.width, size.height) * 0.5f
+                                val marginPx = if (useEdgeScoop) {
+                                    (minHalf * if (isCapsule) 1.22f else 1.12f).coerceAtLeast(2f)
+                                } else {
+                                    0f
+                                }
+                                val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
+                                val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
+                                val mapW = mapCanvasSizePx.width.coerceAtLeast(size.width)
+                                val mapH = mapCanvasSizePx.height.coerceAtLeast(size.height)
+                                val validMinX = (-localLeftPx + 1.5f).coerceAtMost(size.width * 0.5f)
+                                val validMinY = (-localTopPx + 1.5f).coerceAtMost(size.height * 0.5f)
+                                val validMaxX = (mapW - localLeftPx - 1.5f).coerceAtLeast(validMinX + 1f)
+                                val validMaxY = (mapH - localTopPx - 1.5f).coerceAtLeast(validMinY + 1f)
+                                // Crystal-clear unblurred interior by default; light glass blur where text readability helps
+                                val rawBlurPx = if (blurRadiusDp > 0f) {
+                                    blurRadiusDp.dp.toPx().coerceIn(2.5f, 8.5f)
+                                } else {
+                                    0f
+                                }
+                                val blurPx = when {
+                                    rawBlurPx <= 0f -> 0f
+                                    useLiquidGlass -> (rawBlurPx * 0.80f).coerceIn(2.0f, 6.5f)
+                                    useEdgeScoop -> (rawBlurPx * 0.78f).coerceIn(2.0f, 7.5f)
+                                    else -> rawBlurPx
+                                }
+                                renderEffect = lensBuffer.getOrCreateHardwareLensEffect(
+                                    widthPx = size.width,
+                                    heightPx = size.height,
+                                    blurRadiusPx = blurPx,
+                                    isDark = isDark,
+                                    edgeScoop = useEdgeScoop,
+                                    liquidGlass = useLiquidGlass,
+                                    isCapsule = isCapsule,
+                                    marginPx = marginPx,
+                                    validMinX = validMinX,
+                                    validMinY = validMinY,
+                                    validMaxX = validMaxX,
+                                    validMaxY = validMaxY
+                                )
+                            }
+                        }
+                ) {
+                    // Read all map & morph snapshot states so this lens layer updates in lockstep with every frame
+                    val drawLat = centerLatState.doubleValue
+                    val drawLng = centerLngState.doubleValue
+                    val drawZoom = zoomState.floatValue
+                    val gen = tileLoadGenerationState.intValue
+                    val anim = selectedSpotAnimElapsedSec.floatValue
+                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && anim.isFinite() && morphTick.isFinite()) {
+                        if (mapGraphicsLayer.size.width > 0 && mapGraphicsLayer.size.height > 0) {
+                            val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
+                            val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
+                            val useEdgeScoop = isMapButtonsEdgeScoop && !isMapButtonsLiquidGlass
+                            val minHalf = min(size.width, size.height) * 0.5f
+                            val marginPx = if (useEdgeScoop) {
+                                (minHalf * if (isCapsule) 1.22f else 1.12f).coerceAtLeast(2f)
+                            } else {
+                                0f
+                            }
+                            clipRect(0f, 0f, size.width, size.height) {
+                                if (marginPx > 0.5f) {
+                                    drawRect(color = waterColor)
+                                    val sx = size.width / (size.width + 2f * marginPx)
+                                    val sy = size.height / (size.height + 2f * marginPx)
+                                    withTransform({
+                                        scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
+                                        translate(left = marginPx - localLeftPx, top = marginPx - localTopPx)
+                                    }) {
+                                        drawLayer(mapGraphicsLayer)
+                                    }
+                                } else {
+                                    translate(left = -localLeftPx, top = -localTopPx) {
+                                        drawLayer(mapGraphicsLayer)
+                                    }
+                                }
+                            }
+                        } else {
+                            drawRect(color = waterColor)
+                        }
+                    }
+                }
+            } else {
+                Canvas(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .onGloballyPositioned { coords ->
+                            lensBuffer.buttonRootOffset = coords.positionInRoot()
+                        }
+                ) {
+                    drawMapButtonLegacyLensMesh(lensBuffer)
+                }
+            }
+        }
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawMapButton3dHueOverlay(
+                isCapsule = isCapsule,
+                useLensWarp = isMapButtonsLensWarp,
+                showOutline = showOutline
+            )
+        }
+    }
 
     var cameraAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
     val isCameraAnimatingState = remember { mutableStateOf(false) }
@@ -259,20 +766,22 @@ fun HistoryHeatmapMapScreen(
     // Smooth 120fps camera flight helper with scale-integrated Mercator trajectory & parabolic zoom arc
     fun animateCameraTo(targetLat: Double, targetLng: Double, targetZoom: Float, isMyLocationFlight: Boolean = false) {
         if (!targetLat.isFinite() || !targetLng.isFinite() || !targetZoom.isFinite()) return
+        val minZoomTarget = computeMinZoomFor500Km(targetLat, maxBarPxForInit)
+        val clampedTargetZoom = targetZoom.coerceIn(minZoomTarget, 22.5f)
 
         // Pre-schedule high-definition raster tiles and vector HD cells for the target destination immediately!
         MapTileEngine.prewarmTargetDestination(
             cacheDir = context.cacheDir,
             targetLat = targetLat,
             targetLng = targetLng,
-            targetZoom = targetZoom
+            targetZoom = clampedTargetZoom
         )
-        if (targetZoom >= 14.0f) {
+        if (clampedTargetZoom >= 14.0f) {
             HighZoomVectorEngine.scheduleViewport(
                 cacheDir = context.cacheDir,
                 centerLat = targetLat,
                 centerLng = targetLng,
-                zoom = targetZoom,
+                zoom = clampedTargetZoom,
                 onCellLoaded = { MapTileEngine.requestRedraw() }
             )
         }
@@ -281,24 +790,24 @@ fun HistoryHeatmapMapScreen(
         cameraAnimJob = coroutineScope.launch {
             val startLat = centerLatState.doubleValue.let { if (it.isFinite()) it else targetLat }
             val startLng = centerLngState.doubleValue.let { if (it.isFinite()) it else targetLng }
-            val startZoom = zoomState.floatValue.let { if (it.isFinite()) it else targetZoom }
+            val startZoom = zoomState.floatValue.let { if (it.isFinite()) it else clampedTargetZoom }
 
             val distMeters = com.example.sensor.LocationHelper.calculateDistanceMeters(startLat, startLng, targetLat, targetLng)
-            val absZoomDelta = abs(targetZoom - startZoom)
+            val absZoomDelta = abs(clampedTargetZoom - startZoom)
             if (distMeters < 0.15f && absZoomDelta < 0.008f) {
                 centerLatState.doubleValue = targetLat
                 centerLngState.doubleValue = targetLng
-                zoomState.floatValue = targetZoom
+                zoomState.floatValue = clampedTargetZoom
                 return@launch
             }
 
             // Calculate how many screen widths the pan covers at the higher zoom level
-            val maxZ = max(startZoom, targetZoom).toDouble()
+            val maxZ = max(startZoom, clampedTargetZoom).toDouble()
             val metersPerPxAtMaxZ = (156543.03392 * cos(Math.toRadians((startLat + targetLat) * 0.5)).coerceAtLeast(0.1)) / 2.0.pow(maxZ)
             val pixelTravelAtMaxZ = distMeters / metersPerPxAtMaxZ.coerceAtLeast(0.01)
 
             // When panning across a large distance while zoomed in, dip zoom slightly mid-flight for a graceful arc
-            val arcDipZoom = if (absZoomDelta < 2.2f && distMeters > 120f && startZoom >= 15.0f && targetZoom >= 15.0f) {
+            val arcDipZoom = if (absZoomDelta < 2.2f && distMeters > 120f && startZoom >= 15.0f && clampedTargetZoom >= 15.0f) {
                 (ln((pixelTravelAtMaxZ / 420.0).coerceAtLeast(1.0)) / ln(2.0)).toFloat().coerceIn(0f, 3.2f)
             } else {
                 0f
@@ -311,7 +820,7 @@ fun HistoryHeatmapMapScreen(
             }
             val durationMs = baseDuration.toInt().coerceIn(if (isMyLocationFlight) 760 else 640, 1280)
             val durationNanos = durationMs * 1_000_000L
-            val zoomDiff = (targetZoom - startZoom).toDouble()
+            val zoomDiff = (clampedTargetZoom - startZoom).toDouble()
 
             isCameraAnimatingState.value = true
             try {
@@ -346,7 +855,9 @@ fun HistoryHeatmapMapScreen(
 
                     val interpLat = startLat + (targetLat - startLat) * panT
                     val interpLng = startLng + (targetLng - startLng) * panT
-                    val interpZoom = (startZoom + (targetZoom - startZoom) * u.toFloat() + currentArcOffset).coerceIn(2f, 21.5f)
+                    val minZoomAtLat = computeMinZoomFor500Km(interpLat, maxBarPxForInit)
+                    val interpZoom = (startZoom + (clampedTargetZoom - startZoom) * u.toFloat() + currentArcOffset)
+                        .coerceIn(minZoomAtLat, 22.5f)
 
                     centerLatState.doubleValue = interpLat
                     centerLngState.doubleValue = interpLng
@@ -378,7 +889,7 @@ fun HistoryHeatmapMapScreen(
                 }
                 centerLatState.doubleValue = targetLat
                 centerLngState.doubleValue = targetLng
-                zoomState.floatValue = targetZoom
+                zoomState.floatValue = clampedTargetZoom
             } finally {
                 isCameraAnimatingState.value = false
             }
@@ -507,9 +1018,48 @@ fun HistoryHeatmapMapScreen(
         }
 
         // Instant zero-debounce tile & vector HD scheduling via snapshotFlow without recomposing UI
-        LaunchedEffect(screenWidthPx, screenHeightPx, spots, resumeGenerationState.intValue) {
+        LaunchedEffect(
+            screenWidthPx,
+            screenHeightPx,
+            spots,
+            resumeGenerationState.intValue,
+            isModernMapStyle,
+            isM3ExpressiveMap,
+            isDark,
+            isOled,
+            m3Primary,
+            m3Secondary,
+            m3Tertiary,
+            m3SurfaceContainer
+        ) {
             MapTileEngine.onMapOpened()
             HighZoomVectorEngine.onMapOpened()
+            val primaryRgb = ((m3Primary.red * 255).toInt().coerceIn(0, 255) shl 16) or
+                ((m3Primary.green * 255).toInt().coerceIn(0, 255) shl 8) or
+                (m3Primary.blue * 255).toInt().coerceIn(0, 255)
+            val secondaryRgb = ((m3Secondary.red * 255).toInt().coerceIn(0, 255) shl 16) or
+                ((m3Secondary.green * 255).toInt().coerceIn(0, 255) shl 8) or
+                (m3Secondary.blue * 255).toInt().coerceIn(0, 255)
+            val tertiaryRgb = ((m3Tertiary.red * 255).toInt().coerceIn(0, 255) shl 16) or
+                ((m3Tertiary.green * 255).toInt().coerceIn(0, 255) shl 8) or
+                (m3Tertiary.blue * 255).toInt().coerceIn(0, 255)
+            val surfaceRgb = ((m3SurfaceContainer.red * 255).toInt().coerceIn(0, 255) shl 16) or
+                ((m3SurfaceContainer.green * 255).toInt().coerceIn(0, 255) shl 8) or
+                (m3SurfaceContainer.blue * 255).toInt().coerceIn(0, 255)
+
+            if (MapTileEngine.updateStyleConfig(
+                    isModern = isModernMapStyle,
+                    isM3Expressive = isM3ExpressiveMap,
+                    isDark = isDark,
+                    isOled = isOled,
+                    primaryRgb = primaryRgb,
+                    secondaryRgb = secondaryRgb,
+                    tertiaryRgb = tertiaryRgb,
+                    surfaceRgb = surfaceRgb
+                )
+            ) {
+                tileLoadGenerationState.intValue++
+            }
             snapshotFlow {
                 val animating = isCameraAnimatingState.value
                 val z = zoomState.floatValue
@@ -566,12 +1116,22 @@ fun HistoryHeatmapMapScreen(
             }
         }
 
-        // Interactive Map Canvas (supports pan, pinch-to-zoom, double-tap/tap on spots)
+        // Interactive Map Canvas (supports pan, pinch-to-zoom, Google Maps one-hand double-tap & drag zoom, double-tap, tap, and long-press)
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .onGloballyPositioned { coords ->
+                    mapCanvasRootOffset = coords.positionInRoot()
+                    if (coords.size.width > 0 && coords.size.height > 0) {
+                        mapCanvasSizePx = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                    }
+                }
                 .pointerInput(Unit) {
-                    detectTransformGestures { centroid, pan, gestureZoom, _ ->
+                    var lastSingleTapUpTimeMs = 0L
+                    var lastSingleTapPosition = Offset.Zero
+                    var pendingSingleTapJob: kotlinx.coroutines.Job? = null
+
+                    fun applyMapTransform(centroid: Offset, pan: Offset, gestureZoom: Float) {
                         hasUserInteractedWithMap = true
                         if (cameraAnimJob?.isActive == true) {
                             cameraAnimJob?.cancel()
@@ -581,20 +1141,20 @@ fun HistoryHeatmapMapScreen(
                             !centroid.x.isFinite() || !centroid.y.isFinite() ||
                             !pan.x.isFinite() || !pan.y.isFinite()
                         ) {
-                            return@detectTransformGestures
+                            return
                         }
                         val safeGestureZoom = gestureZoom.coerceIn(0.25f, 4.0f)
                         val oldZoom = zoomState.floatValue.let { if (it.isFinite()) it else 12.5f }
                         val zoomDelta = (ln(safeGestureZoom.toDouble()) / ln(2.0)).toFloat()
-                        if (!zoomDelta.isFinite()) return@detectTransformGestures
-                        val newZoom = (oldZoom + zoomDelta).coerceIn(2.2f, 22.5f)
+                        if (!zoomDelta.isFinite()) return
 
                         val cLat = centerLatState.doubleValue.let { if (it.isFinite()) it else 39.6650 }
                         val cLng = centerLngState.doubleValue.let { if (it.isFinite()) it else 20.8537 }
+                        val minZoom500Km = computeMinZoomFor500Km(cLat, maxBarPxForInit)
+                        val newZoom = (oldZoom + zoomDelta).coerceIn(minZoom500Km, 22.5f)
                         val mCx = currentMapCenterX
                         val mCy = currentMapCenterY
 
-                        // Keep the pinched centroid anchored while zooming and panning
                         val beforeLatLng = screenPxToLatLng(
                             screenX = centroid.x - pan.x,
                             screenY = centroid.y - pan.y,
@@ -624,82 +1184,244 @@ fun HistoryHeatmapMapScreen(
                             viewportCenterY = mCy
                         )
                         if (adjustedCenter.first.isFinite() && adjustedCenter.second.isFinite()) {
-                            centerLatState.doubleValue = adjustedCenter.first.coerceIn(-80.0, 80.0)
+                            val clampedLat = adjustedCenter.first.coerceIn(-80.0, 80.0)
+                            centerLatState.doubleValue = clampedLat
                             centerLngState.doubleValue = normalizeLng(adjustedCenter.second)
+                            val postMinZoom = computeMinZoomFor500Km(clampedLat, maxBarPxForInit)
+                            if (zoomState.floatValue < postMinZoom) {
+                                zoomState.floatValue = postMinZoom
+                            }
                         }
                     }
-                }
-                .pointerInput(Unit) {
-                    detectTapGestures(
-                        onTap = { tapOffset ->
-                            val cLat = centerLatState.doubleValue
-                            val cLng = centerLngState.doubleValue
-                            val cZoom = zoomState.floatValue
-                            val mCx = currentMapCenterX
-                            val mCy = currentMapCenterY
-                            val activeSpots = currentSpots
 
-                            // Find closest spot within 44dp of tap
-                            val hitRadiusPx = 44.dp.toPx()
-                            val tappedSpot = activeSpots.minByOrNull { spot ->
-                                val pt = latLngToScreenPx(
-                                    lat = spot.latitude,
-                                    lng = spot.longitude,
+                    awaitEachGesture {
+                        val down = awaitFirstDown(requireUnconsumed = false)
+                        val downTimeMs = android.os.SystemClock.uptimeMillis()
+                        val downPos = down.position
+                        val doubleTapTimeoutMs = 300L
+                        val doubleTapSlopPx = 48.dp.toPx()
+                        val touchSlopPx = viewConfiguration.touchSlop
+                        val pxPerZoomLevel = 140.dp.toPx().coerceAtLeast(90f)
+
+                        val isSecondTapOfDoubleTap =
+                            (downTimeMs - lastSingleTapUpTimeMs) in 1L..doubleTapTimeoutMs &&
+                                (downPos - lastSingleTapPosition).getDistance() <= doubleTapSlopPx
+
+                        if (isSecondTapOfDoubleTap) {
+                            pendingSingleTapJob?.cancel()
+                            lastSingleTapUpTimeMs = 0L
+                            hasUserInteractedWithMap = true
+                            if (cameraAnimJob?.isActive == true) {
+                                cameraAnimJob?.cancel()
+                                isCameraAnimatingState.value = false
+                            }
+
+                            var isOneHandZoomDragging = false
+                            while (true) {
+                                val event = awaitPointerEvent()
+                                val pressed = event.changes.filter { it.pressed }
+                                if (pressed.isEmpty()) break
+                                if (pressed.size == 1) {
+                                    val change = pressed[0]
+                                    val dy = change.position.y - change.previousPosition.y
+                                    if (!isOneHandZoomDragging &&
+                                        abs(change.position.y - downPos.y) > touchSlopPx * 0.55f
+                                    ) {
+                                        isOneHandZoomDragging = true
+                                    }
+                                    if (isOneHandZoomDragging && dy.isFinite() && abs(dy) > 0.05f) {
+                                        // Google Maps one-handed zoom: drag DOWN (+dy) zooms IN, drag UP (-dy) zooms OUT
+                                        val oldZoom = zoomState.floatValue.let { if (it.isFinite()) it else 12.5f }
+                                        val zoomDelta = dy / pxPerZoomLevel
+                                        val minZoom500Km = computeMinZoomFor500Km(centerLatState.doubleValue, maxBarPxForInit)
+                                        zoomState.floatValue = (oldZoom + zoomDelta).coerceIn(minZoom500Km, 22.5f)
+                                    }
+                                    change.consume()
+                                } else {
+                                    isOneHandZoomDragging = true
+                                    break
+                                }
+                            }
+
+                            if (!isOneHandZoomDragging) {
+                                val cLat = centerLatState.doubleValue
+                                val cLng = centerLngState.doubleValue
+                                val cZoom = zoomState.floatValue
+                                val mCx = currentMapCenterX
+                                val mCy = currentMapCenterY
+
+                                val tappedLatLng = screenPxToLatLng(
+                                    screenX = downPos.x,
+                                    screenY = downPos.y,
                                     centerLat = cLat,
                                     centerLng = cLng,
                                     zoom = cZoom,
                                     viewportCenterX = mCx,
                                     viewportCenterY = mCy
                                 )
-                                val dx = pt.x - tapOffset.x
-                                val dy = pt.y - tapOffset.y
-                                dx * dx + dy * dy
-                            }?.takeIf { spot ->
-                                val pt = latLngToScreenPx(
-                                    lat = spot.latitude,
-                                    lng = spot.longitude,
-                                    centerLat = cLat,
-                                    centerLng = cLng,
-                                    zoom = cZoom,
-                                    viewportCenterX = mCx,
-                                    viewportCenterY = mCy
+                                animateCameraTo(
+                                    tappedLatLng.first,
+                                    tappedLatLng.second,
+                                    (cZoom + 1.6f).coerceAtMost(22.5f)
                                 )
-                                val dx = pt.x - tapOffset.x
-                                val dy = pt.y - tapOffset.y
-                                (dx * dx + dy * dy) <= hitRadiusPx * hitRadiusPx
+                            }
+                        } else {
+                            var movedPastSlop = false
+                            var hadMultiTouch = false
+                            var longPressTriggered = false
+
+                            val longPressJob = coroutineScope.launch {
+                                delay(480L)
+                                if (!movedPastSlop && !hadMultiTouch) {
+                                    if (pickerModeActive) {
+                                        longPressTriggered = true
+                                        pendingSingleTapJob?.cancel()
+                                        com.example.util.HapticHelper.performHoldStepTick(context)
+                                        val cLat = centerLatState.doubleValue
+                                        val cLng = centerLngState.doubleValue
+                                        val cZoom = zoomState.floatValue
+                                        val mCx = currentMapCenterX
+                                        val mCy = currentMapCenterY
+
+                                        val picked = screenPxToLatLng(
+                                            screenX = downPos.x,
+                                            screenY = downPos.y,
+                                            centerLat = cLat,
+                                            centerLng = cLng,
+                                            zoom = cZoom,
+                                            viewportCenterX = mCx,
+                                            viewportCenterY = mCy
+                                        )
+                                        val safeLat = picked.first.coerceIn(-80.0, 80.0)
+                                        val safeLng = normalizeLng(picked.second)
+                                        longPressedLatLng = Pair(safeLat, safeLng)
+                                        lastAddedSpotBanner = null
+                                        tileLoadGenerationState.intValue++
+
+                                        isResolvingLongPressAddress = true
+                                        longPressedAddress = null
+                                        coroutineScope.launch(Dispatchers.IO) {
+                                            val resolved = com.example.sensor.LocationHelper.getAddressFromCoordinates(
+                                                context,
+                                                safeLat,
+                                                safeLng
+                                            )
+                                            withContext(Dispatchers.Main) {
+                                                if (longPressedLatLng?.first == safeLat && longPressedLatLng?.second == safeLng) {
+                                                    longPressedAddress = resolved
+                                                    isResolvingLongPressAddress = false
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
                             }
 
-                            if (tappedSpot != null) {
-                                selectedSpot = tappedSpot
-                                val targetZ = max(cZoom + 2.0f, 19.0f).coerceAtMost(22.0f)
-                                animateCameraTo(tappedSpot.latitude, tappedSpot.longitude, targetZ)
-                            } else {
-                                selectedSpot = null
-                            }
-                        },
-                        onDoubleTap = { tapOffset ->
-                            val cLat = centerLatState.doubleValue
-                            val cLng = currentMapCenterX.let { centerLngState.doubleValue }
-                            val cZoom = zoomState.floatValue
-                            val mCx = currentMapCenterX
-                            val mCy = currentMapCenterY
+                            try {
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.isEmpty()) break
 
-                            val tappedLatLng = screenPxToLatLng(
-                                screenX = tapOffset.x,
-                                screenY = tapOffset.y,
-                                centerLat = cLat,
-                                centerLng = cLng,
-                                zoom = cZoom,
-                                viewportCenterX = mCx,
-                                viewportCenterY = mCy
-                            )
-                            animateCameraTo(
-                                tappedLatLng.first,
-                                tappedLatLng.second,
-                                (cZoom + 1.6f).coerceAtMost(22.5f)
-                            )
+                                    if (longPressTriggered) {
+                                        event.changes.forEach { it.consume() }
+                                        continue
+                                    }
+
+                                    if (pressed.size >= 2) {
+                                        hadMultiTouch = true
+                                        movedPastSlop = true
+                                        longPressJob.cancel()
+                                        pendingSingleTapJob?.cancel()
+
+                                        val gestureZoom = event.calculateZoom()
+                                        val pan = event.calculatePan()
+                                        val centroid = event.calculateCentroid(useCurrent = true)
+                                        if (gestureZoom != 1f || pan != Offset.Zero) {
+                                            applyMapTransform(centroid, pan, gestureZoom)
+                                        }
+                                        event.changes.forEach {
+                                            if (it.position != it.previousPosition) it.consume()
+                                        }
+                                    } else {
+                                        val change = pressed[0]
+                                        if (!movedPastSlop && (change.position - downPos).getDistance() > touchSlopPx) {
+                                            movedPastSlop = true
+                                            longPressJob.cancel()
+                                            pendingSingleTapJob?.cancel()
+                                        }
+                                        if (movedPastSlop) {
+                                            val pan = event.calculatePan()
+                                            if (pan != Offset.Zero) {
+                                                applyMapTransform(change.position, pan, 1f)
+                                            }
+                                            if (change.position != change.previousPosition) {
+                                                change.consume()
+                                            }
+                                        }
+                                    }
+                                }
+                            } finally {
+                                longPressJob.cancel()
+                            }
+
+                            if (!movedPastSlop && !hadMultiTouch && !longPressTriggered) {
+                                if (currentShowMoreMenu) {
+                                    showMoreMenu = false
+                                }
+                                lastSingleTapUpTimeMs = android.os.SystemClock.uptimeMillis()
+                                lastSingleTapPosition = downPos
+                                val tapOffset = downPos
+                                pendingSingleTapJob?.cancel()
+                                pendingSingleTapJob = coroutineScope.launch {
+                                    delay(doubleTapTimeoutMs)
+                                    val cLat = centerLatState.doubleValue
+                                    val cLng = centerLngState.doubleValue
+                                    val cZoom = zoomState.floatValue
+                                    val mCx = currentMapCenterX
+                                    val mCy = currentMapCenterY
+                                    val activeSpots = currentSpots
+
+                                    val hitRadiusPx = 44.dp.toPx()
+                                    val tappedSpot = activeSpots.minByOrNull { spot ->
+                                        val pt = latLngToScreenPx(
+                                            lat = spot.latitude,
+                                            lng = spot.longitude,
+                                            centerLat = cLat,
+                                            centerLng = cLng,
+                                            zoom = cZoom,
+                                            viewportCenterX = mCx,
+                                            viewportCenterY = mCy
+                                        )
+                                        val dx = pt.x - tapOffset.x
+                                        val dy = pt.y - tapOffset.y
+                                        dx * dx + dy * dy
+                                    }?.takeIf { spot ->
+                                        val pt = latLngToScreenPx(
+                                            lat = spot.latitude,
+                                            lng = spot.longitude,
+                                            centerLat = cLat,
+                                            centerLng = cLng,
+                                            zoom = cZoom,
+                                            viewportCenterX = mCx,
+                                            viewportCenterY = mCy
+                                        )
+                                        val dx = pt.x - tapOffset.x
+                                        val dy = pt.y - tapOffset.y
+                                        (dx * dx + dy * dy) <= hitRadiusPx * hitRadiusPx
+                                    }
+
+                                    if (tappedSpot != null) {
+                                        selectedSpot = tappedSpot
+                                        val targetZ = max(cZoom + 2.0f, 19.0f).coerceAtMost(22.0f)
+                                        animateCameraTo(tappedSpot.latitude, tappedSpot.longitude, targetZ)
+                                    } else {
+                                        selectedSpot = null
+                                    }
+                                }
+                            }
                         }
-                    )
+                    }
                 }
                 .testTag("history_heatmap_canvas")
         ) {
@@ -708,202 +1430,748 @@ fun HistoryHeatmapMapScreen(
             val drawLng = centerLngState.doubleValue
             val drawZoom = zoomState.floatValue
             val gen = tileLoadGenerationState.intValue
-            if (gen >= 0) {
-                drawRect(color = waterColor)
-            }
+            val animSec = selectedSpotAnimElapsedSec.floatValue
 
-            // 1. Real Slippy Map Raster Tiles (512x512 Edge-Directed Super-Resolution & Smooth Anti-Aliased Dark Theme)
-            val drewRealTiles = drawSlippyMapTiles(
-                tileCache = MapTileEngine.memoryCache,
-                centerLat = drawLat,
-                centerLng = drawLng,
-                zoom = drawZoom,
-                viewportCenterX = mapCenterX,
-                viewportCenterY = mapCenterY
-            )
+            fun DrawScope.drawAllMapContent() {
+                if (gen >= 0) {
+                    drawRect(color = waterColor)
+                }
 
-            // 2. Infinite-Resolution Vector HD Street/Building/POI Overlay when zoomed in (zoom >= 16.5f)
-            val drewVectorHd = with(HighZoomVectorEngine) {
-                drawVectorHdOverlay(
-                    centerLat = drawLat,
-                    centerLng = drawLng,
-                    zoom = drawZoom,
-                    viewportCenterX = mapCenterX,
-                    viewportCenterY = mapCenterY,
-                    isGreek = isGreek
-                )
-            }
-
-            // 3. Offline Vector Fallback (only rendered if no real map tiles or vector HD cells are available offline)
-            if (!drewRealTiles && !drewVectorHd) {
-                drawOfflineVectorBasemap(
-                    centerLat = drawLat,
-                    centerLng = drawLng,
-                    zoom = drawZoom,
-                    viewportCenterX = mapCenterX,
-                    viewportCenterY = mapCenterY,
-                    landColor = landColor,
-                    borderColor = borderColor,
-                    roadMinorColor = roadMinorColor,
-                    roadMajorColor = roadMajorColor,
-                    labelCityColor = labelCityColor,
-                    labelCountryColor = labelCountryColor,
-                    labelWaterColor = labelWaterColor,
-                    isGreek = isGreek
-                )
-            }
-
-            // 4. Current User GPS Dot (subtle blue/white beacon if available)
-            currentLocation?.let { loc ->
-                val userPt = latLngToScreenPx(
-                    lat = loc.latitude,
-                    lng = loc.longitude,
+                // 1. Real Slippy Map Raster Tiles (512x512 Edge-Directed Super-Resolution & Smooth Anti-Aliased Dark Theme)
+                val drewRealTiles = drawSlippyMapTiles(
+                    tileCache = MapTileEngine.memoryCache,
                     centerLat = drawLat,
                     centerLng = drawLng,
                     zoom = drawZoom,
                     viewportCenterX = mapCenterX,
                     viewportCenterY = mapCenterY
                 )
-                if (userPt.x in -40f..(size.width + 40f) && userPt.y in -40f..(size.height + 40f)) {
-                    drawCircle(
-                        color = Color(0xFF4285F4).copy(alpha = 0.28f),
-                        radius = 18.dp.toPx(),
-                        center = userPt
-                    )
-                    drawCircle(
-                        color = Color.White,
-                        radius = 7.dp.toPx(),
-                        center = userPt
-                    )
-                    drawCircle(
-                        color = Color(0xFF4285F4),
-                        radius = 5.dp.toPx(),
-                        center = userPt
+
+                // 2. Infinite-Resolution Vector HD Street/Building/POI Overlay when zoomed in (zoom >= 11.8f)
+                val drewVectorHd = with(HighZoomVectorEngine) {
+                    drawVectorHdOverlay(
+                        centerLat = drawLat,
+                        centerLng = drawLng,
+                        zoom = drawZoom,
+                        viewportCenterX = mapCenterX,
+                        viewportCenterY = mapCenterY,
+                        isGreek = isGreek,
+                        isModernStyle = isModernMapStyle,
+                        isM3ExpressiveStyle = isM3ExpressiveMap,
+                        isDark = isDark,
+                        isOled = isOled,
+                        m3PrimaryColor = m3Primary,
+                        m3SecondaryColor = m3Secondary,
+                        m3TertiaryColor = m3Tertiary,
+                        m3SurfaceContainerColor = m3SurfaceContainer
                     )
                 }
-            }
 
-            // 5. Dynamic Google Photos Purple-Dot & Rainbow Metaball Heatmap Layer
-            if (showPinsOverlay && spots.isNotEmpty()) {
-                with(GooglePhotosHeatmapRenderer) {
-                    drawDynamicSpotsHeatmap(
-                        spots = spots,
+                // 3. Offline Vector Fallback (only rendered if no real map tiles or vector HD cells are available offline)
+                if (!drewRealTiles && !drewVectorHd) {
+                    drawOfflineVectorBasemap(
+                        centerLat = drawLat,
+                        centerLng = drawLng,
+                        zoom = drawZoom,
+                        viewportCenterX = mapCenterX,
+                        viewportCenterY = mapCenterY,
+                        landColor = landColor,
+                        borderColor = borderColor,
+                        roadMinorColor = roadMinorColor,
+                        roadMajorColor = roadMajorColor,
+                        labelCityColor = labelCityColor,
+                        labelCountryColor = labelCountryColor,
+                        labelWaterColor = labelWaterColor,
+                        isGreek = isGreek,
+                        isModernStyle = isModernMapStyle,
+                        isM3ExpressiveStyle = isM3ExpressiveMap,
+                        isDark = isDark,
+                        isOled = isOled,
+                        m3PrimaryColor = m3Primary
+                    )
+                }
+
+                // 4. Current User GPS Dot (subtle blue/white beacon if available)
+                currentLocation?.let { loc ->
+                    val userPt = latLngToScreenPx(
+                        lat = loc.latitude,
+                        lng = loc.longitude,
                         centerLat = drawLat,
                         centerLng = drawLng,
                         zoom = drawZoom,
                         viewportCenterX = mapCenterX,
                         viewportCenterY = mapCenterY
                     )
+                    if (userPt.x in -40f..(size.width + 40f) && userPt.y in -40f..(size.height + 40f)) {
+                        drawCircle(
+                            color = Color(0xFF4285F4).copy(alpha = 0.28f),
+                            radius = 18.dp.toPx(),
+                            center = userPt
+                        )
+                        drawCircle(
+                            color = Color.White,
+                            radius = 7.dp.toPx(),
+                            center = userPt
+                        )
+                        drawCircle(
+                            color = Color(0xFF4285F4),
+                            radius = 5.dp.toPx(),
+                            center = userPt
+                        )
+                    }
+                }
+
+                // 5. Dynamic Google Photos Purple-Dot & Rainbow Metaball Heatmap Layer
+                if (showPinsOverlay && spots.isNotEmpty()) {
+                    with(GooglePhotosHeatmapRenderer) {
+                        drawDynamicSpotsHeatmap(
+                            spots = spots,
+                            centerLat = drawLat,
+                            centerLng = drawLng,
+                            zoom = drawZoom,
+                            viewportCenterX = mapCenterX,
+                            viewportCenterY = mapCenterY
+                        )
+                    }
+                }
+
+                // 5.5. Selected Spot Dot: Very small rotating shape that smoothly transitions into
+                // the next shape in line (from the Settings/About menus) while rotating faster for
+                // the transition and then slowing down.
+                val activeSelectedLatLng = longPressedLatLng ?: selectedSpot?.let { Pair(it.latitude, it.longitude) }
+                activeSelectedLatLng?.let { (pinLat, pinLng) ->
+                    val pinPt = latLngToScreenPx(
+                        lat = pinLat,
+                        lng = pinLng,
+                        centerLat = drawLat,
+                        centerLng = drawLng,
+                        zoom = drawZoom,
+                        viewportCenterX = mapCenterX,
+                        viewportCenterY = mapCenterY
+                    )
+                    if (pinPt.x in -40f..(size.width + 40f) && pinPt.y in -40f..(size.height + 40f)) {
+                        val shapeRadiusPx = 7.8.dp.toPx()
+                        val haloRadiusPx = 11.2.dp.toPx()
+                        buildCyclingMorphingSettingsShapePath(
+                            center = pinPt,
+                            radius = haloRadiusPx,
+                            elapsedSec = animSec,
+                            outPath = morphingHaloPath
+                        )
+                        buildCyclingMorphingSettingsShapePath(
+                            center = pinPt,
+                            radius = shapeRadiusPx,
+                            elapsedSec = animSec,
+                            outPath = morphingMarkerPath
+                        )
+
+                        drawPath(
+                            path = morphingHaloPath,
+                            color = m3Primary.copy(alpha = if (isDark) 0.28f else 0.24f),
+                            style = Fill
+                        )
+                        drawPath(
+                            path = morphingMarkerPath,
+                            color = if (isDark) Color(0xFF101216) else Color(0xFFFFFFFF),
+                            style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round)
+                        )
+                        drawPath(
+                            path = morphingMarkerPath,
+                            color = m3Primary,
+                            style = Fill
+                        )
+                        drawCircle(
+                            color = colorScheme.onPrimary,
+                            radius = 1.9.dp.toPx(),
+                            center = pinPt
+                        )
+                    }
                 }
             }
 
-            // 6. High-Precision Ground Resolution Scale Bar (bottom-left above sheet)
-            drawHighZoomScaleBar(
-                centerLat = drawLat,
-                zoom = drawZoom,
-                bottomY = visibleMapHeightPx - 18.dp.toPx()
-            )
+            if (isMapButtons3dHue && isMapButtonsLensWarp && useHardwareLensShader) {
+                val layerW = size.width.roundToInt().coerceAtLeast(1)
+                val layerH = size.height.roundToInt().coerceAtLeast(1)
+                mapGraphicsLayer.record(
+                    density = this,
+                    layoutDirection = layoutDirection,
+                    size = IntSize(layerW, layerH)
+                ) {
+                    drawAllMapContent()
+                }
+                drawLayer(mapGraphicsLayer)
+            } else {
+                drawAllMapContent()
+            }
+
+            // 6. Ground resolution scale bar is rendered below as a dynamically animated pill overlay
         }
 
-        // TOP FLOATING CONTROLS (Back Button on Left, 3-Dot Menu Button on Right)
-        Row(
+        // UNIFIED LIQUID-GLASS TOP CONTROLS WITH CELL-DIVISION (MITOSIS) & MORPHING CHOREOGRAPHY
+        // 1. Open 3-dot menu: cell divides from 3-dot button into a smaller circle, then smoothly expands
+        //    into the "Add a spot to the map" pill (text fades in smoothly after expansion).
+        // 2. Click "Add a spot to the map": pill smoothly shrinks to ~2/3 size and slides up-left into
+        //    the center slot between the Back & 3-dot circular buttons as "Tap and hold to select a spot".
+        // 3. Exit Add-a-Spot mode: pill smoothly morphs into a 48.dp circle (exact same size as 3-dot button)
+        //    and glides right in an opposite cell-division animation to merge smoothly back into the 3-dot button.
+        var topPillStage by remember(isFarAwayPickerMode) {
+            mutableStateOf(
+                if (isFarAwayPickerMode) TopPillLiquidStage.PICKER_ACTIVE else TopPillLiquidStage.CLOSED
+            )
+        }
+        val topPillAnim = remember { Animatable(if (isFarAwayPickerMode) 1f else 0f) }
+        var topPillAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+        val mitosisBridgePath = remember { Path() }
+
+        fun openDotMenuWithMitosis() {
+            topPillAnimJob?.cancel()
+            showMoreMenu = true
+            topPillStage = TopPillLiquidStage.OPENING_MENU
+            topPillAnimJob = coroutineScope.launch {
+                val startVal = topPillAnim.value.coerceIn(0f, 1f)
+                val durMs = (860f * (1f - startVal)).roundToInt().coerceAtLeast(260)
+                topPillAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = durMs,
+                        easing = LinearEasing
+                    )
+                )
+                topPillStage = TopPillLiquidStage.MENU_OPEN
+            }
+        }
+
+        fun closeDotMenuWithMitosis() {
+            topPillAnimJob?.cancel()
+            showMoreMenu = false
+            topPillStage = TopPillLiquidStage.CLOSING_MENU
+            topPillAnimJob = coroutineScope.launch {
+                val startVal = topPillAnim.value.coerceIn(0f, 1f)
+                val durMs = (760f * startVal).roundToInt().coerceAtLeast(240)
+                topPillAnim.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = durMs,
+                        easing = LinearEasing
+                    )
+                )
+                topPillStage = TopPillLiquidStage.CLOSED
+            }
+        }
+
+        // Keep map-canvas outside taps synced with the smooth reverse cell-division animation
+        LaunchedEffect(showMoreMenu) {
+            if (!showMoreMenu && (topPillStage == TopPillLiquidStage.OPENING_MENU || topPillStage == TopPillLiquidStage.MENU_OPEN)) {
+                closeDotMenuWithMitosis()
+            }
+        }
+
+        fun morphMenuPillToPicker() {
+            topPillAnimJob?.cancel()
+            showMoreMenu = false
+            pickerModeActive = true
+            longPressedLatLng = null
+            longPressedAddress = null
+            isResolvingLongPressAddress = false
+            selectedSpot = null
+            lastAddedSpotBanner = null
+            tileLoadGenerationState.intValue++
+            topPillStage = TopPillLiquidStage.MORPHING_TO_PICKER
+            topPillAnimJob = coroutineScope.launch {
+                topPillAnim.snapTo(0f)
+                topPillAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 880,
+                        easing = LinearEasing
+                    )
+                )
+                topPillStage = TopPillLiquidStage.PICKER_ACTIVE
+            }
+        }
+
+        fun exitPickerWithMergeToDotButton() {
+            topPillAnimJob?.cancel()
+            pickerModeActive = false
+            longPressedLatLng = null
+            longPressedAddress = null
+            isResolvingLongPressAddress = false
+            lastAddedSpotBanner = null
+            tileLoadGenerationState.intValue++
+            topPillStage = TopPillLiquidStage.MERGING_FROM_PICKER
+            topPillAnimJob = coroutineScope.launch {
+                topPillAnim.snapTo(0f)
+                topPillAnim.animateTo(
+                    targetValue = 1f,
+                    animationSpec = tween(
+                        durationMillis = 960,
+                        easing = LinearEasing
+                    )
+                )
+                topPillAnim.snapTo(0f)
+                topPillStage = TopPillLiquidStage.CLOSED
+            }
+        }
+
+        BackHandler(
+            enabled = showMoreMenu ||
+                topPillStage == TopPillLiquidStage.OPENING_MENU ||
+                topPillStage == TopPillLiquidStage.MENU_OPEN
+        ) {
+            closeDotMenuWithMitosis()
+        }
+
+        BackHandler(
+            enabled = !isFarAwayPickerMode && (
+                pickerModeActive ||
+                    topPillStage == TopPillLiquidStage.PICKER_ACTIVE ||
+                    topPillStage == TopPillLiquidStage.MORPHING_TO_PICKER
+                )
+        ) {
+            exitPickerWithMergeToDotButton()
+        }
+
+        // Compute gentle organic 3-dot button elastic deformation during cell division / merge
+        val pVal = topPillAnim.value
+        val (dotBtnScaleX, dotBtnScaleY) = when (topPillStage) {
+            TopPillLiquidStage.OPENING_MENU, TopPillLiquidStage.CLOSING_MENU -> {
+                val divT = (pVal / 0.44f).coerceIn(0f, 1f)
+                val pinch = kotlin.math.sin(divT * Math.PI).toFloat()
+                (1f - 0.055f * pinch) to (1f + 0.085f * pinch)
+            }
+            TopPillLiquidStage.MERGING_FROM_PICKER -> {
+                val absorbPhase = ((pVal - 0.56f) / 0.44f).coerceIn(0f, 1f)
+                val absorb = kotlin.math.sin(absorbPhase * Math.PI).toFloat()
+                (1f + 0.085f * absorb) to (1f - 0.048f * absorb)
+            }
+            else -> 1f to 1f
+        }
+
+        // Top non-blocking overlay holding:
+        // (1) Liquid mitosis bridge + morphing pill (behind 3-dot button so cell buds from / merges into it seamlessly)
+        // (2) Back button (top-left) & 3-Dot button (top-right)
+        // No touch blocker covers empty map area so the user can freely drag & zoom the map at all times!
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
+                .height(140.dp)
         ) {
+            if (topPillStage != TopPillLiquidStage.CLOSED) {
+                SubcomposeLayout(
+                    modifier = Modifier.fillMaxSize()
+                ) { constraints ->
+                    val totalW = constraints.maxWidth.coerceAtLeast(1)
+                    val totalH = constraints.maxHeight.coerceAtLeast(1)
+                    val sidePadPx = 16.dp.toPx()
+                    val topPadPx = 12.dp.toPx()
+                    val dotSizePx = 48.dp.toPx()
+                    val dotRadiusPx = dotSizePx * 0.5f
+                    val dotCenterX = totalW - sidePadPx - dotRadiusPx
+                    val dotCenterY = topPadPx + dotRadiusPx
+                    val pickerSlotCenterX = totalW * 0.5f
+                    val pickerSlotMaxW = (totalW - 2f * (sidePadPx + dotSizePx + 10.dp.toPx())).coerceAtLeast(dotSizePx)
+                    val smallCirclePx = 30.dp.toPx()
+
+                    val measuredMenu = subcompose("unified_menu_measure") {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Add,
+                                contentDescription = null,
+                                tint = activePickerIconColor,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (isGreek) "Προσθήκη σημείου στον χάρτη" else "Add a spot to the map",
+                                color = activeControlIconColor,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
+                    }.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
+
+                    val measuredPicker = subcompose("unified_picker_measure") {
+                        Row(
+                            modifier = Modifier
+                                .heightIn(min = 36.dp)
+                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.Center
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Place,
+                                contentDescription = null,
+                                tint = activePickerIconColor,
+                                modifier = Modifier.size(15.dp)
+                            )
+                            Spacer(modifier = Modifier.width(5.dp))
+                            Text(
+                                text = if (isGreek) "Διαλέξτε ένα σημείο" else "Tap and hold to select a spot",
+                                fontSize = 11.5.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = activeControlIconColor,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }.first().measure(constraints.copy(minWidth = 0, minHeight = 0))
+
+                    val menuFullW = measuredMenu.width.toFloat().coerceIn(dotSizePx, (totalW - 2f * sidePadPx).coerceAtLeast(dotSizePx))
+                    val menuFullH = measuredMenu.height.toFloat().coerceAtLeast(48.dp.toPx())
+                    val menuCenterX = totalW - sidePadPx - menuFullW * 0.5f
+                    val menuCenterY = topPadPx + dotSizePx + 10.dp.toPx() + menuFullH * 0.5f
+
+                    val pickerFullW = measuredPicker.width.toFloat().coerceIn(dotSizePx, pickerSlotMaxW)
+                    val pickerFullH = measuredPicker.height.toFloat().coerceIn(34.dp.toPx(), 40.dp.toPx())
+                    // Target two-thirds scale during transition from Add-a-Spot -> Select-a-Spot
+                    val twoThirdsW = (menuFullW * 0.67f).coerceIn(dotSizePx, pickerSlotMaxW)
+                    val twoThirdsH = (menuFullH * 0.67f).coerceIn(32.dp.toPx(), pickerFullH)
+
+                    val p = topPillAnim.value.coerceIn(0f, 1f)
+                    val curCenterX: Float
+                    val curCenterY: Float
+                    val curW: Float
+                    val curH: Float
+                    val pillAlpha: Float
+                    val menuTextAlpha: Float
+                    val pickerTextAlpha: Float
+                    var showMitosisBridge = false
+                    var bridgeCircle2Radius = 0f
+
+                    when (topPillStage) {
+                        TopPillLiquidStage.OPENING_MENU, TopPillLiquidStage.CLOSING_MENU -> {
+                            val splitEnd = 0.44f
+                            if (p <= splitEnd) {
+                                // Phase 1: Cell division originating directly from 3-dot button into a smaller circle
+                                val divT = quinticSmoothstep(p / splitEnd)
+                                val stretch = kotlin.math.sin(divT * Math.PI).toFloat()
+                                curCenterX = dotCenterX
+                                curCenterY = lerpFloat(dotCenterY, menuCenterY, divT)
+                                val baseDiameter = lerpFloat(dotSizePx * 0.92f, smallCirclePx, divT)
+                                curW = (baseDiameter - 3.dp.toPx() * stretch).coerceAtLeast(smallCirclePx * 0.85f)
+                                curH = (baseDiameter + 5.dp.toPx() * stretch).coerceAtLeast(smallCirclePx)
+                                pillAlpha = cubicSmoothstep(p / 0.10f)
+                                menuTextAlpha = 0f
+                                pickerTextAlpha = 0f
+                                showMitosisBridge = true
+                                bridgeCircle2Radius = min(curW, curH) * 0.5f
+                            } else {
+                                // Phase 2: Smaller circle smoothly expands into the "Add a spot to the map" pill
+                                val expNorm = (p - splitEnd) / (1f - splitEnd)
+                                val expW = quinticSmoothstep(expNorm)
+                                val expH = quinticSmoothstep((expNorm / 0.78f).coerceIn(0f, 1f))
+                                curW = lerpFloat(smallCirclePx, menuFullW, expW)
+                                curH = lerpFloat(smallCirclePx, menuFullH, expH)
+                                curCenterX = lerpFloat(dotCenterX, menuCenterX, expW)
+                                curCenterY = menuCenterY
+                                pillAlpha = 1f
+                                menuTextAlpha = cubicSmoothstep((p - 0.66f) / 0.32f)
+                                pickerTextAlpha = 0f
+                            }
+                        }
+                        TopPillLiquidStage.MENU_OPEN -> {
+                            curCenterX = menuCenterX
+                            curCenterY = menuCenterY
+                            curW = menuFullW
+                            curH = menuFullH
+                            pillAlpha = 1f
+                            menuTextAlpha = 1f
+                            pickerTextAlpha = 0f
+                        }
+                        TopPillLiquidStage.MORPHING_TO_PICKER -> {
+                            // Smoothly shrink to two-thirds size & slide gracefully up-left between Back & 3-dot buttons
+                            val slideT = quinticSmoothstep(p)
+                            val shrinkT = quinticSmoothstep((p / 0.52f).coerceIn(0f, 1f))
+                            val settleT = quinticSmoothstep(((p - 0.44f) / 0.56f).coerceIn(0f, 1f))
+                            val midW = lerpFloat(menuFullW, twoThirdsW, shrinkT)
+                            val midH = lerpFloat(menuFullH, twoThirdsH, shrinkT)
+                            curW = lerpFloat(midW, pickerFullW, settleT)
+                            curH = lerpFloat(midH, pickerFullH, settleT)
+                            curCenterX = lerpFloat(menuCenterX, pickerSlotCenterX, slideT)
+                            val arcLift = 5.dp.toPx() * kotlin.math.sin(slideT * Math.PI).toFloat()
+                            curCenterY = lerpFloat(menuCenterY, dotCenterY, quinticSmoothstep((p / 0.90f).coerceIn(0f, 1f))) - arcLift
+                            pillAlpha = 1f
+                            menuTextAlpha = 1f - cubicSmoothstep(p / 0.28f)
+                            pickerTextAlpha = cubicSmoothstep((p - 0.58f) / 0.40f)
+                        }
+                        TopPillLiquidStage.PICKER_ACTIVE -> {
+                            curCenterX = pickerSlotCenterX
+                            curCenterY = dotCenterY
+                            curW = pickerFullW
+                            curH = pickerFullH
+                            pillAlpha = 1f
+                            menuTextAlpha = 0f
+                            pickerTextAlpha = 1f
+                        }
+                        TopPillLiquidStage.MERGING_FROM_PICKER -> {
+                            // Phase 1 (0..0.44): Smoothly turn into a circle of exact same size as the 3-dot button (48.dp)
+                            // Phase 2 (0.44..1.0): Opposite cell-division merge smoothly into the 3-dot button
+                            val circleEnd = 0.44f
+                            val midMergeX = lerpFloat(pickerSlotCenterX, dotCenterX, 0.30f)
+                            if (p <= circleEnd) {
+                                val circleT = quinticSmoothstep(p / circleEnd)
+                                curW = lerpFloat(pickerFullW, dotSizePx, circleT)
+                                curH = lerpFloat(pickerFullH, dotSizePx, circleT)
+                                curCenterX = lerpFloat(pickerSlotCenterX, midMergeX, circleT)
+                                curCenterY = dotCenterY
+                                pillAlpha = 1f
+                                menuTextAlpha = 0f
+                                pickerTextAlpha = 1f - cubicSmoothstep(p / 0.22f)
+                            } else {
+                                val mergeT = quinticSmoothstep((p - circleEnd) / (1f - circleEnd))
+                                val stretch = kotlin.math.sin(mergeT * Math.PI).toFloat()
+                                curCenterX = lerpFloat(midMergeX, dotCenterX, mergeT)
+                                curCenterY = dotCenterY
+                                curW = (dotSizePx + 6.dp.toPx() * stretch * (1f - mergeT * 0.45f)).coerceAtLeast(dotSizePx * 0.92f)
+                                curH = (dotSizePx - 3.5.dp.toPx() * stretch * (1f - mergeT * 0.45f)).coerceAtLeast(dotSizePx * 0.84f)
+                                pillAlpha = 1f - cubicSmoothstep((p - 0.86f) / 0.14f)
+                                menuTextAlpha = 0f
+                                pickerTextAlpha = 0f
+                                showMitosisBridge = true
+                                bridgeCircle2Radius = min(curW, curH) * 0.5f
+                            }
+                        }
+                        TopPillLiquidStage.CLOSED -> {
+                            curCenterX = dotCenterX
+                            curCenterY = dotCenterY
+                            curW = dotSizePx
+                            curH = dotSizePx
+                            pillAlpha = 0f
+                            menuTextAlpha = 0f
+                            pickerTextAlpha = 0f
+                        }
+                    }
+
+                    val curWInt = curW.roundToInt().coerceAtLeast(16)
+                    val curHInt = curH.roundToInt().coerceAtLeast(16)
+                    val curLeftInt = (curCenterX - curW * 0.5f).roundToInt()
+                    val curTopInt = (curCenterY - curH * 0.5f).roundToInt()
+                    val activeMorphTick = p + topPillStage.ordinal * 2f
+
+                    val bridgePlaceable = if (showMitosisBridge && pillAlpha > 0.02f) {
+                        subcompose("liquid_mitosis_bridge") {
+                            Canvas(modifier = Modifier.fillMaxSize()) {
+                                drawLiquidMitosisBridge(
+                                    c1 = Offset(dotCenterX, dotCenterY),
+                                    r1 = dotRadiusPx * 0.96f,
+                                    c2 = Offset(curCenterX, curCenterY),
+                                    r2 = bridgeCircle2Radius * 0.96f,
+                                    isDark = isDark,
+                                    alphaScale = pillAlpha,
+                                    outPath = mitosisBridgePath
+                                )
+                            }
+                        }.first().measure(Constraints.fixed(totalW, totalH))
+                    } else {
+                        null
+                    }
+
+                    val isClickableMenu = topPillStage == TopPillLiquidStage.MENU_OPEN ||
+                        (topPillStage == TopPillLiquidStage.OPENING_MENU && p > 0.65f)
+                    val isClickablePicker = topPillStage == TopPillLiquidStage.PICKER_ACTIVE ||
+                        (topPillStage == TopPillLiquidStage.MORPHING_TO_PICKER && p > 0.72f)
+                    val pillTestTag = when (topPillStage) {
+                        TopPillLiquidStage.PICKER_ACTIVE, TopPillLiquidStage.MORPHING_TO_PICKER ->
+                            "history_map_picker_hint_pill"
+                        else -> "history_map_menu_select_add_spot"
+                    }
+
+                    val pillPlaceable = subcompose("unified_liquid_pill") {
+                        Surface(
+                            onClick = {
+                                if (isClickableMenu) {
+                                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                                    morphMenuPillToPicker()
+                                } else if (isClickablePicker) {
+                                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                                    exitPickerWithMergeToDotButton()
+                                }
+                            },
+                            enabled = isClickableMenu || isClickablePicker,
+                            shape = CircleShape,
+                            color = if (isMapButtons3dHue) Color.Transparent else menuBgColor,
+                            shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 5.dp,
+                            modifier = Modifier
+                                .size(
+                                    width = with(density) { curWInt.toDp() },
+                                    height = with(density) { curHInt.toDp() }
+                                )
+                                .graphicsLayer { alpha = pillAlpha }
+                                .then(
+                                    if (isMapButtons3dHue) Modifier
+                                    else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                                )
+                                .testTag(pillTestTag)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                MapButton3dHueAndLensBackdrop(
+                                    lensBuffer = moreMenuLensBuffer,
+                                    isCapsule = true,
+                                    showOutline = false,
+                                    blurRadiusDp = 0f,
+                                    morphTick = activeMorphTick
+                                )
+
+                                // "Add a spot to the map" content layer
+                                if (menuTextAlpha > 0.01f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .wrapContentSize(unbounded = true)
+                                            .graphicsLayer {
+                                                alpha = menuTextAlpha
+                                                val s = 0.94f + 0.06f * menuTextAlpha
+                                                scaleX = s
+                                                scaleY = s
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .width(with(density) { menuFullW.roundToInt().toDp() })
+                                                .heightIn(min = 48.dp)
+                                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Add,
+                                                contentDescription = null,
+                                                tint = activePickerIconColor,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(8.dp))
+                                            Text(
+                                                text = if (isGreek) "Προσθήκη σημείου στον χάρτη" else "Add a spot to the map",
+                                                color = activeControlIconColor,
+                                                fontSize = 14.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                maxLines = 1
+                                            )
+                                        }
+                                    }
+                                }
+
+                                // "Tap and hold to select a spot" content layer
+                                if (pickerTextAlpha > 0.01f) {
+                                    Box(
+                                        modifier = Modifier
+                                            .wrapContentSize(unbounded = true)
+                                            .graphicsLayer {
+                                                alpha = pickerTextAlpha
+                                                val s = 0.93f + 0.07f * pickerTextAlpha
+                                                scaleX = s
+                                                scaleY = s
+                                            },
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        Row(
+                                            modifier = Modifier
+                                                .width(with(density) { pickerFullW.roundToInt().toDp() })
+                                                .padding(horizontal = 12.dp, vertical = 8.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.Center
+                                        ) {
+                                            Icon(
+                                                imageVector = Icons.Default.Place,
+                                                contentDescription = null,
+                                                tint = activePickerIconColor,
+                                                modifier = Modifier.size(15.dp)
+                                            )
+                                            Spacer(modifier = Modifier.width(5.dp))
+                                            Text(
+                                                text = if (isGreek) "Διαλέξτε ένα σημείο" else "Tap and hold to select a spot",
+                                                fontSize = 11.5.sp,
+                                                fontWeight = FontWeight.Bold,
+                                                color = activeControlIconColor,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }.first().measure(Constraints.fixed(curWInt, curHInt))
+
+                    layout(totalW, totalH) {
+                        bridgePlaceable?.placeRelative(0, 0)
+                        pillPlaceable.placeRelative(curLeftInt, curTopInt)
+                    }
+                }
+            }
+
+            // Left Circular Back Button
             Surface(
                 onClick = onBack,
                 shape = CircleShape,
-                color = controlBgColor,
-                shadowElevation = 4.dp,
+                color = activeControlBgColor,
+                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
                 modifier = Modifier
+                    .align(Alignment.TopStart)
+                    .padding(start = 16.dp, top = 12.dp)
                     .size(48.dp)
+                    .then(
+                        if (isMapButtons3dHue) Modifier
+                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                    )
                     .testTag("history_map_back_btn")
             ) {
                 Box(contentAlignment = Alignment.Center) {
+                    MapButton3dHueAndLensBackdrop(backBtnLensBuffer, isCapsule = false, showOutline = false)
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
-                        tint = controlIconColor,
+                        tint = activeControlIconColor,
                         modifier = Modifier.size(22.dp)
                     )
                 }
             }
 
-            Box {
-                Surface(
-                    onClick = { showMoreMenu = true },
-                    shape = CircleShape,
-                    color = controlBgColor,
-                    shadowElevation = 4.dp,
-                    modifier = Modifier
-                        .size(48.dp)
-                        .testTag("history_map_more_btn")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.MoreVert,
-                            contentDescription = "More options",
-                            tint = controlIconColor,
-                            modifier = Modifier.size(22.dp)
-                        )
+            // Right Circular 3-Dot Menu Button (cell-division origin & merge target)
+            Surface(
+                onClick = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    when (topPillStage) {
+                        TopPillLiquidStage.PICKER_ACTIVE,
+                        TopPillLiquidStage.MORPHING_TO_PICKER -> exitPickerWithMergeToDotButton()
+                        TopPillLiquidStage.MENU_OPEN,
+                        TopPillLiquidStage.OPENING_MENU -> closeDotMenuWithMitosis()
+                        TopPillLiquidStage.CLOSED,
+                        TopPillLiquidStage.CLOSING_MENU,
+                        TopPillLiquidStage.MERGING_FROM_PICKER -> openDotMenuWithMitosis()
                     }
-                }
-
-                DropdownMenu(
-                    expanded = showMoreMenu,
-                    onDismissRequest = { showMoreMenu = false },
-                    containerColor = Color(0xFF241E19),
-                    shape = RoundedCornerShape(18.dp)
-                ) {
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (isGreek) "Προβολή όλων των τοποθεσιών" else "Fit all saved locations",
-                                color = controlIconColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.FitScreen,
-                                contentDescription = null,
-                                tint = controlIconColor
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            val cam = computeInitialCamera(spots, currentLocation?.latitude, currentLocation?.longitude)
-                            animateCameraTo(cam.first, cam.second, cam.third)
-                        }
+                },
+                shape = CircleShape,
+                color = activeControlBgColor,
+                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(end = 16.dp, top = 12.dp)
+                    .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = dotBtnScaleX
+                        scaleY = dotBtnScaleY
+                    }
+                    .then(
+                        if (isMapButtons3dHue) Modifier
+                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
                     )
-
-                    DropdownMenuItem(
-                        text = {
-                            Text(
-                                text = if (showPinsOverlay) {
-                                    if (isGreek) "Απόκρυψη δεικτών" else "Hide pins"
-                                } else {
-                                    if (isGreek) "Εμφάνιση δεικτών" else "Show pins"
-                                },
-                                color = controlIconColor,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        },
-                        leadingIcon = {
-                            Icon(
-                                imageVector = Icons.Default.Layers,
-                                contentDescription = null,
-                                tint = controlIconColor
-                            )
-                        },
-                        onClick = {
-                            showMoreMenu = false
-                            showPinsOverlay = !showPinsOverlay
-                        }
+                    .testTag("history_map_more_btn")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    MapButton3dHueAndLensBackdrop(moreBtnLensBuffer, isCapsule = false, showOutline = false)
+                    Icon(
+                        imageVector = Icons.Default.MoreVert,
+                        contentDescription = "More options",
+                        tint = activeControlIconColor,
+                        modifier = Modifier.size(22.dp)
                     )
                 }
             }
@@ -960,21 +2228,26 @@ fun HistoryHeatmapMapScreen(
                 }
             },
             shape = CircleShape,
-            color = controlBgColor,
-            shadowElevation = 6.dp,
+            color = activeControlBgColor,
+            shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 6.dp,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 18.dp, bottom = sheetHeight + 18.dp)
                 .size(50.dp)
+                .then(
+                    if (isMapButtons3dHue) Modifier
+                    else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                )
                 .testTag("history_map_my_location_btn")
         ) {
             Box(contentAlignment = Alignment.Center) {
+                MapButton3dHueAndLensBackdrop(myLocBtnLensBuffer, isCapsule = false, showOutline = false)
                 val scaleVal = myLocationScaleAnim.value
                 val rotVal = myLocationSpinAnim.value
                 Icon(
                     imageVector = Icons.Default.MyLocation,
                     contentDescription = "My Location",
-                    tint = controlIconColor,
+                    tint = activeControlIconColor,
                     modifier = Modifier
                         .size((23f * scaleVal).dp)
                         .let { mod ->
@@ -983,6 +2256,422 @@ fun HistoryHeatmapMapScreen(
                             } else mod
                         }
                 )
+            }
+        }
+
+        // FLOATING DYNAMICALLY ANIMATED METRIC HEIGHT / SCALE PILL (bottom-left above sheet)
+        @Composable
+        fun MapScaleBarGlassOverlay() {
+            val scaleLat = centerLatState.doubleValue
+            val scaleZoom = zoomState.floatValue
+            val maxBarPx = with(density) { 110.dp.toPx() }
+            val minBarPx = with(density) { 28.dp.toPx() }
+            val metersPerPixel = (156543.03392 * cos(Math.toRadians(scaleLat)) / 2.0.pow(scaleZoom.toDouble()))
+                .coerceAtLeast(0.005)
+            val maxMeters = metersPerPixel * maxBarPx
+            val niceSteps = doubleArrayOf(
+                1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0,
+                1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0, 500000.0
+            )
+            var chosenMeters = niceSteps.first()
+            for (step in niceSteps) {
+                if (step <= maxMeters) {
+                    chosenMeters = step
+                } else {
+                    break
+                }
+            }
+            val barPx = (chosenMeters / metersPerPixel).toFloat().coerceIn(minBarPx, maxBarPx)
+            val label = if (chosenMeters >= 1000.0) {
+                "${(chosenMeters / 1000.0).toInt()} km"
+            } else {
+                "${chosenMeters.toInt()} m"
+            }
+            val targetPillWidthDp = with(density) { (barPx + 22.dp.toPx()).toDp() }
+            val animatedPillWidthDp by animateDpAsState(
+                targetValue = targetPillWidthDp,
+                animationSpec = androidx.compose.animation.core.spring(
+                    dampingRatio = 0.78f,
+                    stiffness = 175f
+                ),
+                label = "scale_bar_pill_width"
+            )
+            val barTint = activeControlIconColor
+            val barTextArgb = android.graphics.Color.argb(
+                (barTint.alpha * 255).toInt().coerceIn(0, 255),
+                (barTint.red * 255).toInt().coerceIn(0, 255),
+                (barTint.green * 255).toInt().coerceIn(0, 255),
+                (barTint.blue * 255).toInt().coerceIn(0, 255)
+            )
+            val pillSurfaceColor = if (isMapButtons3dHue) {
+                Color.Transparent
+            } else {
+                controlBgColor.copy(alpha = 0.90f)
+            }
+
+            Surface(
+                shape = CircleShape,
+                color = pillSurfaceColor,
+                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
+                modifier = Modifier
+                    .align(Alignment.BottomStart)
+                    .padding(start = 10.dp, bottom = sheetHeight + 13.dp)
+                    .width(animatedPillWidthDp)
+                    .height(28.dp)
+                    .then(
+                        if (isMapButtons3dHue) Modifier
+                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                    )
+                    .testTag("history_map_scale_bar_pill")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    MapButton3dHueAndLensBackdrop(
+                        lensBuffer = scaleBarLensBuffer,
+                        isCapsule = true,
+                        showOutline = false,
+                        blurRadiusDp = 0f
+                    )
+                    Canvas(modifier = Modifier.fillMaxSize()) {
+                        val padX = 11.dp.toPx()
+                        val lineY = size.height - 6.dp.toPx()
+                        val tickH = 4.5.dp.toPx()
+                        val strokeW = 1.6.dp.toPx()
+                        val endX = (size.width - padX).coerceAtLeast(padX + 12.dp.toPx())
+
+                        drawLine(
+                            color = barTint,
+                            start = Offset(padX, lineY),
+                            end = Offset(endX, lineY),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = barTint,
+                            start = Offset(padX, lineY - tickH),
+                            end = Offset(padX, lineY),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Round
+                        )
+                        drawLine(
+                            color = barTint,
+                            start = Offset(endX, lineY - tickH),
+                            end = Offset(endX, lineY),
+                            strokeWidth = strokeW,
+                            cap = StrokeCap.Round
+                        )
+                        scaleBarTextPaint.textSize = 10.sp.toPx()
+                        scaleBarTextPaint.color = barTextArgb
+                        drawContext.canvas.nativeCanvas.drawText(
+                            label,
+                            padX + 3.5.dp.toPx(),
+                            lineY - 4.2.dp.toPx(),
+                            scaleBarTextPaint
+                        )
+                    }
+                }
+            }
+        }
+        MapScaleBarGlassOverlay()
+
+        // FLOATING LONG-PRESSED SPOT SELECTION / ADDITION CARD (Styled to match Settings / Edit Menu UI)
+        AnimatedVisibility(
+            visible = pickerModeActive && longPressedLatLng != null,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 14.dp, end = 14.dp, bottom = sheetHeight + 12.dp)
+        ) {
+            longPressedLatLng?.let { (pickedLat, pickedLng) ->
+                val formattedCoords = remember(pickedLat, pickedLng) {
+                    String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)
+                }
+                val displayTitle = when {
+                    isResolvingLongPressAddress -> if (isGreek) "Αναζήτηση διεύθυνσης..." else "Resolving address..."
+                    !longPressedAddress.isNullOrBlank() &&
+                        !longPressedAddress!!.contains("Unknown", ignoreCase = true) &&
+                        !longPressedAddress!!.contains("Unable", ignoreCase = true) -> longPressedAddress!!
+                    else -> if (isGreek) "Επιλεγμένη Θέση Χάρτη" else "Selected Map Spot"
+                }
+
+                val lpOuterContainerColor = if (isOled) {
+                    Color(0xFF0A0A0A)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainer
+                }
+                val lpInnerCardColor = if (isOled) {
+                    Color(0xFF141414)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHigh
+                }
+                val lpIconBoxColor = if (isOled) {
+                    Color(0xFF1F1F1F)
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                }
+
+                Surface(
+                    shape = RoundedCornerShape(28.dp),
+                    color = lpOuterContainerColor,
+                    shadowElevation = 12.dp,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .let { mod ->
+                            if (isOled) {
+                                mod.border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.38f),
+                                    shape = RoundedCornerShape(28.dp)
+                                )
+                            } else {
+                                mod
+                            }
+                        }
+                        .testTag("map_long_press_spot_card")
+                ) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        // Subtle top handle pill matching Edit Spot sheet
+                        Box(
+                            modifier = Modifier
+                                .width(32.dp)
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(2.dp))
+                                .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.4f))
+                        )
+
+                        // Inner Coordinates Card matching EditSpotDialog & SettingsScreen card layout
+                        Surface(
+                            shape = RoundedCornerShape(20.dp),
+                            color = lpInnerCardColor,
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Surface(
+                                    shape = getSettingsIconContainerShapeForIndex(
+                                        enabled = isDevFunSettingsIcons,
+                                        index = 0,
+                                        defaultCornerDp = 12
+                                    ),
+                                    color = lpIconBoxColor,
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Icon(
+                                            imageVector = Icons.Default.LocationOn,
+                                            contentDescription = null,
+                                            tint = MaterialTheme.colorScheme.primary,
+                                            modifier = Modifier.size(20.dp)
+                                        )
+                                    }
+                                }
+
+                                Spacer(modifier = Modifier.width(12.dp))
+
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = LocalAppStrings.current.parkingCoordinatesHeader,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.Bold,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = displayTitle,
+                                        fontSize = 13.5.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    Text(
+                                        text = "GPS: $formattedCoords",
+                                        fontSize = 11.sp,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+
+                                IconButton(
+                                    onClick = {
+                                        longPressedLatLng = null
+                                        lastAddedSpotBanner = null
+                                        tileLoadGenerationState.intValue++
+                                    },
+                                    modifier = Modifier
+                                        .size(34.dp)
+                                        .testTag("map_long_press_dismiss_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = "Dismiss selected spot",
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+
+                        if (!lastAddedSpotBanner.isNullOrBlank()) {
+                            Surface(
+                                shape = RoundedCornerShape(16.dp),
+                                color = lpInnerCardColor,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircleOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(8.dp))
+                                    Text(
+                                        text = lastAddedSpotBanner!!,
+                                        fontSize = 12.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        maxLines = 2,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                            }
+                        }
+
+                        // Bottom Action Buttons matching EditSpotDialog action buttons
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(10.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                                    viewModel.setCustomFarAwayCoordsInput(formattedCoords)
+                                    viewModel.applyCustomFarAwayCoordinates(
+                                        coordsText = formattedCoords,
+                                        startNavigation = false,
+                                        onResult = { _, msg ->
+                                            lastAddedSpotBanner = if (isGreek) {
+                                                "Προστέθηκε στις θέσεις: $formattedCoords"
+                                            } else {
+                                                msg
+                                            }
+                                        }
+                                    )
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    contentColor = MaterialTheme.colorScheme.onSurface
+                                ),
+                                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("map_long_press_add_entry_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Add,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(17.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGreek) "Προσθήκη" else "Add Entry",
+                                    fontSize = 13.sp,
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 1
+                                )
+                            }
+
+                            if (isFarAwayPickerMode) {
+                                OutlinedButton(
+                                    onClick = {
+                                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                                        viewModel.setCustomFarAwayCoordsInput(formattedCoords)
+                                        onBack()
+                                    },
+                                    shape = RoundedCornerShape(24.dp),
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    colors = ButtonDefaults.outlinedButtonColors(
+                                        contentColor = MaterialTheme.colorScheme.onSurface
+                                    ),
+                                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .heightIn(min = 46.dp)
+                                        .testTag("map_long_press_use_coords_btn")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.CheckCircleOutline,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                        modifier = Modifier.size(16.dp)
+                                    )
+                                    Spacer(modifier = Modifier.width(6.dp))
+                                    Text(
+                                        text = if (isGreek) "Επιλογή" else "Select Spot",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        maxLines = 1
+                                    )
+                                }
+                            }
+
+                            Button(
+                                onClick = {
+                                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                                    viewModel.setCustomFarAwayCoordsInput(formattedCoords)
+                                    viewModel.applyCustomFarAwayCoordinates(
+                                        coordsText = formattedCoords,
+                                        startNavigation = true,
+                                        onResult = { _, _ ->
+                                            onBack()
+                                        }
+                                    )
+                                },
+                                shape = RoundedCornerShape(24.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = MaterialTheme.colorScheme.primary,
+                                    contentColor = MaterialTheme.colorScheme.onPrimary
+                                ),
+                                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .heightIn(min = 46.dp)
+                                    .testTag("map_long_press_navigate_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.NearMe,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(16.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = if (isGreek) "Πλοήγηση" else "Set & Go",
+                                    fontSize = 13.5.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -1025,7 +2714,7 @@ fun HistoryHeatmapMapScreen(
                             .width(38.dp)
                             .height(4.5.dp)
                             .clip(RoundedCornerShape(percent = 50))
-                            .background(Color(0xFF8E8276))
+                            .background(sheetHandleColor)
                     )
 
                     Spacer(modifier = Modifier.height(14.dp))
@@ -1047,7 +2736,7 @@ fun HistoryHeatmapMapScreen(
                         text = countText,
                         fontSize = 21.sp,
                         fontWeight = FontWeight.ExtraBold,
-                        color = Color(0xFFF6EFE8),
+                        color = sheetTitleColor,
                         textAlign = TextAlign.Center,
                         modifier = Modifier.testTag("history_map_visible_count_text")
                     )
@@ -1070,7 +2759,7 @@ fun HistoryHeatmapMapScreen(
                             text = dateRangeSubtitle,
                             fontSize = 15.5.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFD6CBC0),
+                            color = sheetSubtitleColor,
                             textAlign = TextAlign.Center
                         )
                     }
@@ -1104,7 +2793,7 @@ fun HistoryHeatmapMapScreen(
                                         text = dayLabel,
                                         fontSize = 16.sp,
                                         fontWeight = FontWeight.ExtraBold,
-                                        color = Color(0xFFF6EFE8)
+                                        color = sheetTitleColor
                                     )
                                     IconButton(
                                         onClick = {
@@ -1116,7 +2805,7 @@ fun HistoryHeatmapMapScreen(
                                         Icon(
                                             imageVector = Icons.Default.CheckCircleOutline,
                                             contentDescription = "Focus day locations",
-                                            tint = Color(0xFFD6CBC0),
+                                            tint = sheetSubtitleColor,
                                             modifier = Modifier.size(22.dp)
                                         )
                                     }
@@ -1128,6 +2817,8 @@ fun HistoryHeatmapMapScreen(
                                     spot = spot,
                                     isSelected = selectedSpot?.id == spot.id,
                                     isGreek = isGreek,
+                                    isDark = isDark,
+                                    isOled = isOled,
                                     onFocusOnMap = {
                                         selectedSpot = spot
                                         animateCameraTo(spot.latitude, spot.longitude, max(zoomState.floatValue, 16.0f))
@@ -1146,6 +2837,8 @@ fun HistoryHeatmapMapScreen(
                 }
             }
         }
+
+        // (Unified liquid-glass 3-dot menu & select-a-spot pill is rendered inside the top controls overlay above)
     }
 }
 
@@ -1154,6 +2847,8 @@ private fun HistoryMapSpotSheetCard(
     spot: ParkingSpot,
     isSelected: Boolean,
     isGreek: Boolean,
+    isDark: Boolean = true,
+    isOled: Boolean = false,
     onFocusOnMap: () -> Unit,
     onNavigateWaypoint: () -> Unit,
     onOpenGoogleMaps: () -> Unit
@@ -1163,8 +2858,31 @@ private fun HistoryMapSpotSheetCard(
         SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(spot.timestamp))
     }
 
-    val cardBg = if (isSelected) Color(0xFF2E241C) else Color(0xFF241C16)
-    val borderColor = if (isSelected) Color(0xFFD99B66) else Color.Transparent
+    val cardBg = when {
+        !isDark -> if (isSelected) Color(0xFFF0E4D4) else Color(0xFFF4EFE6)
+        isOled -> if (isSelected) Color(0xFF14100C) else Color(0xFF0A0806)
+        else -> if (isSelected) Color(0xFF2E241C) else Color(0xFF241C16)
+    }
+    val borderColor = when {
+        isSelected -> if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66)
+        !isDark -> Color(0xFFE4DDD3)
+        isOled -> Color(0xFF1E1A16)
+        else -> Color.Transparent
+    }
+    val iconCircleBg = when {
+        !isDark -> if (spot.isActive) Color(0xFFE5D4BE) else Color(0xFFEAE2D6)
+        isOled -> if (spot.isActive) Color(0xFF261D15) else Color(0xFF16120E)
+        else -> if (spot.isActive) Color(0xFF4A3828) else Color(0xFF332920)
+    }
+    val iconTint = if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
+    val titleColor = if (!isDark) Color(0xFF1F1914) else Color(0xFFF6EFE8)
+    val timeColor = if (!isDark) Color(0xFF726558) else Color(0xFFBBAE9F)
+    val addressColor = if (!isDark) Color(0xFF5C5044) else Color(0xFFC4B6A6)
+    val tonalBtnBg = when {
+        !isDark -> Color(0xFFE8DDD0)
+        isOled -> Color(0xFF1C1611)
+        else -> Color(0xFF382D24)
+    }
 
     Surface(
         onClick = onFocusOnMap,
@@ -1186,7 +2904,7 @@ private fun HistoryMapSpotSheetCard(
             ) {
                 Surface(
                     shape = CircleShape,
-                    color = if (spot.isActive) Color(0xFF4A3828) else Color(0xFF332920),
+                    color = iconCircleBg,
                     modifier = Modifier.size(38.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
@@ -1197,7 +2915,7 @@ private fun HistoryMapSpotSheetCard(
                                 else -> Icons.Default.DirectionsCar
                             },
                             contentDescription = null,
-                            tint = Color(0xFFF3DFC1),
+                            tint = iconTint,
                             modifier = Modifier.size(19.dp)
                         )
                     }
@@ -1215,7 +2933,7 @@ private fun HistoryMapSpotSheetCard(
                             text = spot.spotName,
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Bold,
-                            color = Color(0xFFF6EFE8),
+                            color = titleColor,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
@@ -1225,7 +2943,7 @@ private fun HistoryMapSpotSheetCard(
                             text = timeStr,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
-                            color = Color(0xFFBBAE9F)
+                            color = timeColor
                         )
                     }
 
@@ -1236,10 +2954,57 @@ private fun HistoryMapSpotSheetCard(
                             String.format(Locale.US, "%.5f, %.5f", spot.latitude, spot.longitude)
                         },
                         fontSize = 12.5.sp,
-                        color = Color(0xFFC4B6A6),
+                        color = addressColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                if (!spot.photoUri.isNullOrBlank()) {
+                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
+                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
+                        photoUri = spot.photoUri,
+                        maxDimensionPx = 256
+                    )
+                    Spacer(modifier = Modifier.width(10.dp))
+                    Surface(
+                        shape = RoundedCornerShape(14.dp),
+                        color = iconCircleBg,
+                        modifier = Modifier
+                            .size(50.dp)
+                            .border(
+                                width = 1.dp,
+                                color = if (!isDark) Color(0xFFD8CEC0) else Color(0xFF473A2E),
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .clip(RoundedCornerShape(14.dp))
+                            .clickable { showPhotoViewer = true }
+                            .testTag("history_map_spot_photo_thumb_${spot.id}")
+                    ) {
+                        if (thumbBitmap != null) {
+                            androidx.compose.foundation.Image(
+                                bitmap = thumbBitmap,
+                                contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        } else {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoCamera,
+                                    contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
+                                    tint = iconTint.copy(alpha = 0.65f),
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+                    if (showPhotoViewer) {
+                        com.example.ui.components.SpotPhotoLightboxDialog(
+                            photoUri = spot.photoUri,
+                            onDismiss = { showPhotoViewer = false }
+                        )
+                    }
                 }
             }
 
@@ -1253,8 +3018,8 @@ private fun HistoryMapSpotSheetCard(
                     onClick = onNavigateWaypoint,
                     shape = RoundedCornerShape(12.dp),
                     colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = Color(0xFF382D24),
-                        contentColor = Color(0xFFF3DFC1)
+                        containerColor = tonalBtnBg,
+                        contentColor = iconTint
                     ),
                     contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                     modifier = Modifier.height(32.dp)
@@ -1673,6 +3438,17 @@ private object GooglePhotosHeatmapRenderer {
         )
     }
 
+    fun DrawScope.drawCachedHeatmapAtOffset(offsetLeftPx: Float, offsetTopPx: Float) {
+        val imgBmp = cachedImageBitmap ?: return
+        if (lastCanvasW <= 0 || lastCanvasH <= 0) return
+        drawImage(
+            image = imgBmp,
+            dstOffset = IntOffset((-offsetLeftPx).toInt(), (-offsetTopPx).toInt()),
+            dstSize = IntSize(lastCanvasW, lastCanvasH),
+            filterQuality = FilterQuality.Low
+        )
+    }
+
     fun releaseMemory() {
         gridW = 0
         gridH = 0
@@ -1736,7 +3512,9 @@ private val scaleBarTextPaint = android.graphics.Paint(android.graphics.Paint.AN
 private fun DrawScope.drawHighZoomScaleBar(
     centerLat: Double,
     zoom: Float,
-    bottomY: Float
+    bottomY: Float,
+    isDark: Boolean = true,
+    isOled: Boolean = false
 ) {
     val metersPerPixel = (156543.03392 * cos(Math.toRadians(centerLat)) / 2.0.pow(zoom.toDouble())).coerceAtLeast(0.005)
     val maxBarPx = 110.dp.toPx()
@@ -1767,8 +3545,14 @@ private fun DrawScope.drawHighZoomScaleBar(
     val pillW = barPx + 18.dp.toPx()
     val pillH = 24.dp.toPx()
 
+    val pillBg = when {
+        !isDark -> Color(0xDAFDF9F3)
+        isOled -> Color(0xE6000000)
+        else -> Color(0xCC151D2A)
+    }
+
     drawRoundRect(
-        color = Color(0xCC151D2A),
+        color = pillBg,
         topLeft = Offset(startX - 9.dp.toPx(), barY - pillH + 5.dp.toPx()),
         size = Size(pillW, pillH),
         cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
@@ -1776,7 +3560,7 @@ private fun DrawScope.drawHighZoomScaleBar(
 
     val lineStroke = 1.8.dp.toPx()
     val tickH = 5.dp.toPx()
-    val barColor = Color(0xFFD8E2F0)
+    val barColor = if (!isDark) Color(0xFF1F2937) else Color(0xFFD8E2F0)
 
     // Horizontal scale line + left/right ticks
     drawLine(
@@ -1799,6 +3583,11 @@ private fun DrawScope.drawHighZoomScaleBar(
     )
 
     scaleBarTextPaint.textSize = 10.sp.toPx()
+    scaleBarTextPaint.color = if (!isDark) {
+        android.graphics.Color.rgb(31, 41, 55)
+    } else {
+        android.graphics.Color.rgb(216, 226, 240)
+    }
     drawContext.canvas.nativeCanvas.drawText(
         label,
         startX + 4.dp.toPx(),
@@ -1839,10 +3628,17 @@ private fun DrawScope.drawSlippyMapTiles(
     val centerTileX = lngToTileX(centerLng, tileZ)
     val centerTileY = latToTileY(centerLat, tileZ)
 
-    val halfCols = (ceilToInt((size.width / scaledTileSize) / 2f) + 1).coerceIn(1, 6)
-    val halfRows = (ceilToInt((size.height / scaledTileSize) / 2f) + 1).coerceIn(1, 9)
-    val baseCol = floor(centerTileX).toInt()
-    val baseRow = floor(centerTileY).toInt()
+    val rawMinCol = floor(centerTileX + (0f - viewportCenterX) / scaledTileSize).toInt() - 1
+    val rawMaxCol = floor(centerTileX + (size.width - viewportCenterX) / scaledTileSize).toInt() + 1
+    val rawMinRow = floor(centerTileY + (0f - viewportCenterY) / scaledTileSize).toInt() - 1
+    val rawMaxRow = floor(centerTileY + (size.height - viewportCenterY) / scaledTileSize).toInt() + 1
+
+    val midCol = (rawMinCol + rawMaxCol) / 2
+    val midRow = (rawMinRow + rawMaxRow) / 2
+    val minCol = rawMinCol.coerceAtLeast(midCol - 8)
+    val maxCol = rawMaxCol.coerceAtMost(midCol + 8)
+    val minRow = rawMinRow.coerceAtLeast(midRow - 11).coerceAtLeast(0)
+    val maxRow = rawMaxRow.coerceAtMost(midRow + 11).coerceAtMost(n - 1)
 
     // FilterQuality.Low maps to single-pass hardware GL_LINEAR filtering on Android GPU,
     // avoiding slow software/shader cubic convolution during rapid pinch-to-zoom gestures.
@@ -1852,11 +3648,9 @@ private fun DrawScope.drawSlippyMapTiles(
     val dstTileSide = (ceilToInt(scaledTileSize) + 1).coerceAtLeast(1)
     val dstSize = IntSize(dstTileSide, dstTileSide)
 
-    for (dy in -halfRows..halfRows) {
-        val ty = baseRow + dy
+    for (ty in minRow..maxRow) {
         if (ty !in 0 until n) continue
-        for (dx in -halfCols..halfCols) {
-            val rawCol = baseCol + dx
+        for (rawCol in minCol..maxCol) {
             val tx = ((rawCol % n) + n) % n
             val key = "$tileZ/$tx/$ty"
 
@@ -1961,7 +3755,12 @@ private fun DrawScope.drawOfflineVectorBasemap(
     labelCityColor: Color,
     labelCountryColor: Color,
     labelWaterColor: Color,
-    isGreek: Boolean
+    isGreek: Boolean,
+    isModernStyle: Boolean = false,
+    isM3ExpressiveStyle: Boolean = false,
+    isDark: Boolean = true,
+    isOled: Boolean = false,
+    m3PrimaryColor: Color = Color(0xFF9BC0EA)
 ) {
     fun project(lat: Double, lng: Double): Offset = latLngToScreenPx(
         lat = lat,
@@ -1973,6 +3772,45 @@ private fun DrawScope.drawOfflineVectorBasemap(
         viewportCenterY = viewportCenterY
     )
 
+    // Extra detail for Modern / M3 Expressive modes: subtle cartographic graticule grid lines
+    if ((isModernStyle || isM3ExpressiveStyle) && zoom <= 11.5f) {
+        val gridStep = when {
+            zoom < 5.0f -> 5.0
+            zoom < 8.0f -> 1.0
+            else -> 0.25
+        }
+        val gridColor = if (isM3ExpressiveStyle) {
+            m3PrimaryColor.copy(alpha = if (!isDark) 0.14f else 0.08f)
+        } else if (!isDark) {
+            Color(0xFF4272A8).copy(alpha = 0.12f)
+        } else {
+            Color(0xFF6088B8).copy(alpha = 0.08f)
+        }
+        val gridStroke = 0.8.dp.toPx()
+        val minLat = (floor((centerLat - 12.0) / gridStep) * gridStep).coerceAtLeast(-70.0)
+        val maxLat = (ceil((centerLat + 12.0) / gridStep) * gridStep).coerceAtMost(75.0)
+        var gLat = minLat
+        while (gLat <= maxLat) {
+            val p1 = project(gLat, centerLng - 25.0)
+            val p2 = project(gLat, centerLng + 25.0)
+            if (p1.y in 0f..size.height) {
+                drawLine(color = gridColor, start = Offset(0f, p1.y), end = Offset(size.width, p2.y), strokeWidth = gridStroke)
+            }
+            gLat += gridStep
+        }
+        val minLng = (floor((centerLng - 16.0) / gridStep) * gridStep).coerceAtLeast(-180.0)
+        val maxLng = (ceil((centerLng + 16.0) / gridStep) * gridStep).coerceAtMost(180.0)
+        var gLng = minLng
+        while (gLng <= maxLng) {
+            val p1 = project(centerLat + 20.0, gLng)
+            val p2 = project(centerLat - 20.0, gLng)
+            if (p1.x in 0f..size.width) {
+                drawLine(color = gridColor, start = Offset(p1.x, 0f), end = Offset(p2.x, size.height), strokeWidth = gridStroke)
+            }
+            gLng += gridStep
+        }
+    }
+
     val path = offlineReusablePath
 
     // Simplified landmasses so water/land contrast is always visible even offline
@@ -1983,6 +3821,17 @@ private fun DrawScope.drawOfflineVectorBasemap(
             if (i == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
         }
         path.close()
+        if (isModernStyle || isM3ExpressiveStyle) {
+            // Subtle outer bathymetric coastal glow
+            val glowColor = if (isM3ExpressiveStyle) {
+                m3PrimaryColor.copy(alpha = 0.14f)
+            } else if (!isDark) {
+                Color(0xFF5690C8).copy(alpha = 0.22f)
+            } else {
+                Color(0xFF426A9E).copy(alpha = 0.18f)
+            }
+            drawPath(path = path, color = glowColor, style = Stroke(width = 3.6.dp.toPx(), join = StrokeJoin.Round))
+        }
         drawPath(path = path, color = landColor, style = Fill)
         drawPath(path = path, color = borderColor, style = Stroke(width = 1.2.dp.toPx()))
     }
@@ -1996,11 +3845,30 @@ private fun DrawScope.drawOfflineVectorBasemap(
                 val pt = project(road.points[i].first, road.points[i].second)
                 if (i == 0) path.moveTo(pt.x, pt.y) else path.lineTo(pt.x, pt.y)
             }
+            if ((isModernStyle || isM3ExpressiveStyle) && road.isMajor) {
+                drawPath(
+                    path = path,
+                    color = (if (!isDark) Color(0xFFB89E7C) else if (isOled) Color(0xFF000000) else Color(0xFF0A101B)).copy(alpha = 0.65f),
+                    style = Stroke(width = roadWidth + 1.8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                )
+            }
             drawPath(
                 path = path,
                 color = if (road.isMajor) roadMajorColor else roadMinorColor,
                 style = Stroke(width = roadWidth, cap = StrokeCap.Round, join = StrokeJoin.Round)
             )
+            if ((isModernStyle || isM3ExpressiveStyle) && road.isMajor && zoom >= 8.5f) {
+                drawPath(
+                    path = path,
+                    color = Color.White.copy(alpha = if (!isDark) 0.55f else 0.25f),
+                    style = Stroke(
+                        width = 0.7.dp.toPx(),
+                        cap = StrokeCap.Round,
+                        join = StrokeJoin.Round,
+                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 5.dp.toPx()), 0f)
+                    )
+                )
+            }
         }
     }
 
@@ -2015,20 +3883,25 @@ private fun DrawScope.drawOfflineVectorBasemap(
                 val textWidth = paint.measureText(shield.code)
                 val boxW = textWidth + 10.dp.toPx()
                 val boxH = 17.dp.toPx()
-                val bgColor = if (shield.isEuropean) Color(0xFF4F7A4E) else Color(0xFF3E6796)
+                val bgColor = when {
+                    isM3ExpressiveStyle && !shield.isEuropean -> lerp(Color(0xFF3E6796), m3PrimaryColor, 0.32f)
+                    shield.isEuropean -> Color(0xFF4F7A4E)
+                    else -> Color(0xFF3E6796)
+                }
                 val strokeColor = if (shield.isEuropean) Color(0xFFA7CCA4) else Color(0xFF9BC0EA)
+                val cornerR = if (isM3ExpressiveStyle) 6.dp.toPx() else 4.dp.toPx()
 
                 drawRoundRect(
                     color = bgColor,
                     topLeft = Offset(pt.x - boxW / 2f, pt.y - boxH / 2f),
                     size = Size(boxW, boxH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx())
+                    cornerRadius = CornerRadius(cornerR, cornerR)
                 )
                 drawRoundRect(
                     color = strokeColor,
                     topLeft = Offset(pt.x - boxW / 2f, pt.y - boxH / 2f),
                     size = Size(boxW, boxH),
-                    cornerRadius = CornerRadius(4.dp.toPx(), 4.dp.toPx()),
+                    cornerRadius = CornerRadius(cornerR, cornerR),
                     style = Stroke(width = 1.dp.toPx())
                 )
                 paint.color = android.graphics.Color.rgb(235, 242, 235)
@@ -2076,14 +3949,14 @@ private fun DrawScope.drawOfflineVectorBasemap(
                     )
                     drawContext.canvas.nativeCanvas.drawText(label, pt.x, pt.y, paint)
                 } else {
-                    // City dot + warm peach label matching screenshots
+                    // City dot + label
                     drawCircle(
-                        color = Color(0xFF152338),
+                        color = if (!isDark) Color(0xFFFFFFFF) else if (isOled) Color(0xFF000000) else Color(0xFF152338),
                         radius = 3.5.dp.toPx(),
                         center = pt
                     )
                     drawCircle(
-                        color = Color(0xFFEAE0D5),
+                        color = if (!isDark) Color(0xFF2B3544) else Color(0xFFEAE0D5),
                         radius = 2.dp.toPx(),
                         center = pt
                     )
@@ -2128,6 +4001,78 @@ internal object MapTileEngine {
     private const val MAX_CACHE_BYTES = 64L * 1024L * 1024L // 64 MB cap (~250 256x256 tiles)
     private const val MAX_CACHE_TILES = 250
     private const val MAX_RAW19_TILES = 12
+
+    @Volatile private var isModernStyleActive: Boolean = false
+    @Volatile private var isM3ExpressiveActive: Boolean = false
+    @Volatile private var isDarkThemeActive: Boolean = true
+    @Volatile private var isOledThemeActive: Boolean = false
+    @Volatile private var m3PrimaryArgb: Int = 0xFF9BC0EA.toInt()
+    @Volatile private var m3SecondaryArgb: Int = 0xFFB0C6FF.toInt()
+    @Volatile private var m3TertiaryArgb: Int = 0xFFD9BFFA.toInt()
+    @Volatile private var m3SurfaceContainerArgb: Int = 0xFF1E2636.toInt()
+    @Volatile private var activeStyleSignature: String = "classic"
+
+    private fun activeDiskCacheFolder(): String {
+        val sig = activeStyleSignature
+        return if (sig == "classic") DISK_CACHE_FOLDER else "${DISK_CACHE_FOLDER}_$sig"
+    }
+
+    fun updateStyleConfig(
+        isModern: Boolean,
+        isM3Expressive: Boolean,
+        isDark: Boolean = true,
+        isOled: Boolean = false,
+        primaryRgb: Int,
+        secondaryRgb: Int,
+        tertiaryRgb: Int,
+        surfaceRgb: Int
+    ): Boolean {
+        val effectiveOled = isDark && isOled
+        val newSig = buildString {
+            when {
+                !isDark -> append("light_")
+                effectiveOled -> append("oled_")
+                else -> {}
+            }
+            when {
+                isModern && isM3Expressive -> append("mod_m3_")
+                isModern -> append("mod_")
+                isM3Expressive -> append("m3_")
+                else -> append("classic")
+            }
+            if (isM3Expressive) {
+                append(Integer.toHexString(primaryRgb and 0xFFFFFF))
+            }
+        }
+        val changed = isModernStyleActive != isModern ||
+            isM3ExpressiveActive != isM3Expressive ||
+            isDarkThemeActive != isDark ||
+            isOledThemeActive != effectiveOled ||
+            (isM3Expressive && (m3PrimaryArgb != primaryRgb || m3SecondaryArgb != secondaryRgb || m3TertiaryArgb != tertiaryRgb))
+        isModernStyleActive = isModern
+        isM3ExpressiveActive = isM3Expressive
+        isDarkThemeActive = isDark
+        isOledThemeActive = effectiveOled
+        m3PrimaryArgb = primaryRgb
+        m3SecondaryArgb = secondaryRgb
+        m3TertiaryArgb = tertiaryRgb
+        m3SurfaceContainerArgb = surfaceRgb
+        activeStyleSignature = newSig
+        if (changed) {
+            synchronized(cacheLock) {
+                memoryCache.clear()
+                memoryCacheBytesByKey.clear()
+                currentCacheBytes.set(0L)
+            }
+            diskCheckedMissing.clear()
+            diskQueue.clear()
+            diskQueuedKeys.clear()
+            networkQueue.clear()
+            queuedKeys.clear()
+            notifyTileLoaded()
+        }
+        return changed
+    }
 
     private val isMapOpen = AtomicBoolean(false)
     private val cacheLock = Any()
@@ -2211,6 +4156,49 @@ internal object MapTileEngine {
     private val WARM_RAMP_G = IntArray(256)
     private val WARM_RAMP_B = IntArray(256)
 
+    // Modern map look luminance ramps: deeper obsidian-slate land, crisper architectural contrast, luminous street casings
+    private val MODERN_NEUTRAL_RAMP_R = IntArray(256)
+    private val MODERN_NEUTRAL_RAMP_G = IntArray(256)
+    private val MODERN_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val MODERN_WARM_RAMP_R = IntArray(256)
+    private val MODERN_WARM_RAMP_G = IntArray(256)
+    private val MODERN_WARM_RAMP_B = IntArray(256)
+
+    // AMOLED Pure Black luminance ramps: #000000 land background with crisp dark-slate buildings and clearly defined streets
+    private val OLED_NEUTRAL_RAMP_R = IntArray(256)
+    private val OLED_NEUTRAL_RAMP_G = IntArray(256)
+    private val OLED_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val OLED_WARM_RAMP_R = IntArray(256)
+    private val OLED_WARM_RAMP_G = IntArray(256)
+    private val OLED_WARM_RAMP_B = IntArray(256)
+
+    private val MODERN_OLED_NEUTRAL_RAMP_R = IntArray(256)
+    private val MODERN_OLED_NEUTRAL_RAMP_G = IntArray(256)
+    private val MODERN_OLED_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val MODERN_OLED_WARM_RAMP_R = IntArray(256)
+    private val MODERN_OLED_WARM_RAMP_G = IntArray(256)
+    private val MODERN_OLED_WARM_RAMP_B = IntArray(256)
+
+    // Daylight / Light Mode luminance ramps: warm alabaster / modern porcelain land, crisp dark charcoal typography, white streets
+    private val LIGHT_NEUTRAL_RAMP_R = IntArray(256)
+    private val LIGHT_NEUTRAL_RAMP_G = IntArray(256)
+    private val LIGHT_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val LIGHT_WARM_RAMP_R = IntArray(256)
+    private val LIGHT_WARM_RAMP_G = IntArray(256)
+    private val LIGHT_WARM_RAMP_B = IntArray(256)
+
+    private val MODERN_LIGHT_NEUTRAL_RAMP_R = IntArray(256)
+    private val MODERN_LIGHT_NEUTRAL_RAMP_G = IntArray(256)
+    private val MODERN_LIGHT_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val MODERN_LIGHT_WARM_RAMP_R = IntArray(256)
+    private val MODERN_LIGHT_WARM_RAMP_G = IntArray(256)
+    private val MODERN_LIGHT_WARM_RAMP_B = IntArray(256)
+
     init {
         val neutralKnots = arrayOf(
             intArrayOf(0, 240, 244, 252),
@@ -2231,6 +4219,101 @@ internal object MapTileEngine {
             intArrayOf(240, 34, 40, 52),
             intArrayOf(255, 36, 42, 54)
         )
+        val modernNeutralKnots = arrayOf(
+            intArrayOf(0, 248, 251, 255),
+            intArrayOf(75, 222, 232, 248),
+            intArrayOf(135, 146, 162, 188),
+            intArrayOf(175, 82, 98, 124),
+            intArrayOf(215, 44, 56, 76),
+            intArrayOf(240, 54, 68, 92),
+            intArrayOf(255, 66, 82, 110)
+        )
+        val modernWarmKnots = arrayOf(
+            intArrayOf(0, 244, 226, 198),
+            intArrayOf(75, 216, 194, 162),
+            intArrayOf(135, 148, 138, 124),
+            intArrayOf(172, 98, 104, 116),
+            intArrayOf(202, 46, 56, 74),
+            intArrayOf(224, 34, 44, 60),
+            intArrayOf(240, 22, 30, 44),
+            intArrayOf(255, 24, 32, 46)
+        )
+        val oledNeutralKnots = arrayOf(
+            intArrayOf(0, 246, 250, 255),
+            intArrayOf(75, 218, 226, 242),
+            intArrayOf(135, 138, 152, 174),
+            intArrayOf(175, 68, 80, 100),
+            intArrayOf(215, 18, 24, 34),
+            intArrayOf(240, 30, 38, 52),
+            intArrayOf(255, 40, 50, 68)
+        )
+        val oledWarmKnots = arrayOf(
+            intArrayOf(0, 242, 222, 192),
+            intArrayOf(75, 212, 188, 154),
+            intArrayOf(135, 142, 128, 108),
+            intArrayOf(172, 86, 82, 74),
+            intArrayOf(202, 20, 25, 34),
+            intArrayOf(224, 12, 15, 22),
+            intArrayOf(236, 0, 0, 0),
+            intArrayOf(255, 0, 0, 0)
+        )
+        val modernOledNeutralKnots = arrayOf(
+            intArrayOf(0, 250, 253, 255),
+            intArrayOf(75, 226, 236, 252),
+            intArrayOf(135, 148, 164, 192),
+            intArrayOf(175, 74, 90, 116),
+            intArrayOf(215, 16, 22, 32),
+            intArrayOf(240, 26, 36, 52),
+            intArrayOf(255, 36, 48, 68)
+        )
+        val modernOledWarmKnots = arrayOf(
+            intArrayOf(0, 246, 228, 202),
+            intArrayOf(75, 218, 196, 166),
+            intArrayOf(135, 148, 138, 124),
+            intArrayOf(172, 88, 96, 110),
+            intArrayOf(202, 16, 22, 32),
+            intArrayOf(224, 9, 13, 20),
+            intArrayOf(236, 0, 0, 0),
+            intArrayOf(255, 0, 0, 0)
+        )
+        val lightNeutralKnots = arrayOf(
+            intArrayOf(0, 20, 26, 36),
+            intArrayOf(75, 52, 62, 78),
+            intArrayOf(135, 118, 130, 148),
+            intArrayOf(175, 174, 182, 196),
+            intArrayOf(215, 232, 236, 242),
+            intArrayOf(240, 250, 251, 253),
+            intArrayOf(255, 255, 255, 255)
+        )
+        val lightWarmKnots = arrayOf(
+            intArrayOf(0, 38, 30, 22),
+            intArrayOf(75, 78, 64, 50),
+            intArrayOf(135, 138, 124, 108),
+            intArrayOf(172, 184, 172, 156),
+            intArrayOf(202, 224, 215, 202),
+            intArrayOf(224, 234, 226, 214),
+            intArrayOf(240, 246, 242, 233),
+            intArrayOf(255, 248, 244, 236)
+        )
+        val modernLightNeutralKnots = arrayOf(
+            intArrayOf(0, 14, 20, 30),
+            intArrayOf(75, 44, 54, 70),
+            intArrayOf(135, 108, 122, 142),
+            intArrayOf(175, 166, 178, 194),
+            intArrayOf(215, 226, 233, 242),
+            intArrayOf(240, 248, 250, 254),
+            intArrayOf(255, 255, 255, 255)
+        )
+        val modernLightWarmKnots = arrayOf(
+            intArrayOf(0, 24, 30, 42),
+            intArrayOf(75, 58, 68, 84),
+            intArrayOf(135, 122, 132, 148),
+            intArrayOf(172, 170, 180, 194),
+            intArrayOf(202, 214, 223, 235),
+            intArrayOf(224, 225, 232, 242),
+            intArrayOf(240, 242, 245, 249),
+            intArrayOf(255, 244, 247, 252)
+        )
 
         fun fillRamp(knots: Array<IntArray>, outR: IntArray, outG: IntArray, outB: IntArray) {
             for (k in 0 until knots.size - 1) {
@@ -2248,6 +4331,16 @@ internal object MapTileEngine {
 
         fillRamp(neutralKnots, NEUTRAL_RAMP_R, NEUTRAL_RAMP_G, NEUTRAL_RAMP_B)
         fillRamp(warmKnots, WARM_RAMP_R, WARM_RAMP_G, WARM_RAMP_B)
+        fillRamp(modernNeutralKnots, MODERN_NEUTRAL_RAMP_R, MODERN_NEUTRAL_RAMP_G, MODERN_NEUTRAL_RAMP_B)
+        fillRamp(modernWarmKnots, MODERN_WARM_RAMP_R, MODERN_WARM_RAMP_G, MODERN_WARM_RAMP_B)
+        fillRamp(oledNeutralKnots, OLED_NEUTRAL_RAMP_R, OLED_NEUTRAL_RAMP_G, OLED_NEUTRAL_RAMP_B)
+        fillRamp(oledWarmKnots, OLED_WARM_RAMP_R, OLED_WARM_RAMP_G, OLED_WARM_RAMP_B)
+        fillRamp(modernOledNeutralKnots, MODERN_OLED_NEUTRAL_RAMP_R, MODERN_OLED_NEUTRAL_RAMP_G, MODERN_OLED_NEUTRAL_RAMP_B)
+        fillRamp(modernOledWarmKnots, MODERN_OLED_WARM_RAMP_R, MODERN_OLED_WARM_RAMP_G, MODERN_OLED_WARM_RAMP_B)
+        fillRamp(lightNeutralKnots, LIGHT_NEUTRAL_RAMP_R, LIGHT_NEUTRAL_RAMP_G, LIGHT_NEUTRAL_RAMP_B)
+        fillRamp(lightWarmKnots, LIGHT_WARM_RAMP_R, LIGHT_WARM_RAMP_G, LIGHT_WARM_RAMP_B)
+        fillRamp(modernLightNeutralKnots, MODERN_LIGHT_NEUTRAL_RAMP_R, MODERN_LIGHT_NEUTRAL_RAMP_G, MODERN_LIGHT_NEUTRAL_RAMP_B)
+        fillRamp(modernLightWarmKnots, MODERN_LIGHT_WARM_RAMP_R, MODERN_LIGHT_WARM_RAMP_G, MODERN_LIGHT_WARM_RAMP_B)
     }
 
     fun cleanupLegacyCacheOnce(cacheDir: File) {
@@ -2269,6 +4362,7 @@ internal object MapTileEngine {
                     File(cacheDir, "osm_vector_hd_bin_v6").deleteRecursively()
                     File(cacheDir, "osm_vector_hd_bin_v7").deleteRecursively()
                     File(cacheDir, "osm_vector_hd_bin_v8").deleteRecursively()
+                    File(cacheDir, "osm_vector_hd_bin_v9").deleteRecursively()
                 } catch (_: Exception) {
                 }
             }
@@ -2700,7 +4794,7 @@ internal object MapTileEngine {
                             }
                             if (!inFlightDisk.add(job.key)) continue
                             try {
-                                val tileFile = File(cacheDir, "$DISK_CACHE_FOLDER/${job.z}/${job.x}/${job.y}.webp")
+                                val tileFile = File(cacheDir, "${activeDiskCacheFolder()}/${job.z}/${job.x}/${job.y}.webp")
                                 if (tileFile.exists() && tileFile.length() > 160) {
                                     val opts = BitmapFactory.Options().apply {
                                         inPreferredConfig = Bitmap.Config.ARGB_8888
@@ -2811,7 +4905,7 @@ internal object MapTileEngine {
             var tempBmp: Bitmap? = null
             try {
                 tempBmp = Bitmap.createBitmap(pixelsCopy, w, h, Bitmap.Config.ARGB_8888)
-                val tileFile = File(cacheDir, "$DISK_CACHE_FOLDER/${job.z}/${job.x}/${job.y}.webp")
+                val tileFile = File(cacheDir, "${activeDiskCacheFolder()}/${job.z}/${job.x}/${job.y}.webp")
                 tileFile.parentFile?.mkdirs()
                 tileFile.outputStream().buffered(8192).use { out ->
                     @Suppress("DEPRECATION")
@@ -3101,12 +5195,56 @@ internal object MapTileEngine {
             idx++
         }
 
-        val nR = NEUTRAL_RAMP_R
-        val nG = NEUTRAL_RAMP_G
-        val nB = NEUTRAL_RAMP_B
-        val wR = WARM_RAMP_R
-        val wG = WARM_RAMP_G
-        val wB = WARM_RAMP_B
+        val useModern = isModernStyleActive
+        val useM3 = isM3ExpressiveActive
+        val useDark = isDarkThemeActive
+        val useOled = useDark && isOledThemeActive
+        val pR = (m3PrimaryArgb ushr 16) and 0xFF
+        val pG = (m3PrimaryArgb ushr 8) and 0xFF
+        val pB = m3PrimaryArgb and 0xFF
+        val tR = (m3TertiaryArgb ushr 16) and 0xFF
+        val tG = (m3TertiaryArgb ushr 8) and 0xFF
+        val tB = m3TertiaryArgb and 0xFF
+        val scR = (m3SurfaceContainerArgb ushr 16) and 0xFF
+        val scG = (m3SurfaceContainerArgb ushr 8) and 0xFF
+        val scB = m3SurfaceContainerArgb and 0xFF
+
+        val nR = when {
+            !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_R else LIGHT_NEUTRAL_RAMP_R
+            useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_R else OLED_NEUTRAL_RAMP_R
+            useModern -> MODERN_NEUTRAL_RAMP_R
+            else -> NEUTRAL_RAMP_R
+        }
+        val nG = when {
+            !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_G else LIGHT_NEUTRAL_RAMP_G
+            useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_G else OLED_NEUTRAL_RAMP_G
+            useModern -> MODERN_NEUTRAL_RAMP_G
+            else -> NEUTRAL_RAMP_G
+        }
+        val nB = when {
+            !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_B else LIGHT_NEUTRAL_RAMP_B
+            useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_B else OLED_NEUTRAL_RAMP_B
+            useModern -> MODERN_NEUTRAL_RAMP_B
+            else -> NEUTRAL_RAMP_B
+        }
+        val wR = when {
+            !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_R else LIGHT_WARM_RAMP_R
+            useOled -> if (useModern) MODERN_OLED_WARM_RAMP_R else OLED_WARM_RAMP_R
+            useModern -> MODERN_WARM_RAMP_R
+            else -> WARM_RAMP_R
+        }
+        val wG = when {
+            !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_G else LIGHT_WARM_RAMP_G
+            useOled -> if (useModern) MODERN_OLED_WARM_RAMP_G else OLED_WARM_RAMP_G
+            useModern -> MODERN_WARM_RAMP_G
+            else -> WARM_RAMP_G
+        }
+        val wB = when {
+            !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_B else LIGHT_WARM_RAMP_B
+            useOled -> if (useModern) MODERN_OLED_WARM_RAMP_B else OLED_WARM_RAMP_B
+            useModern -> MODERN_WARM_RAMP_B
+            else -> WARM_RAMP_B
+        }
         val maxX = w - 1
         val maxY = h - 1
 
@@ -3152,9 +5290,10 @@ internal object MapTileEngine {
                 if (lDR < minLum3x3) minLum3x3 = lDR
 
                 // Boost effective foreground darkness when pixel is locally darker than neighbors (e.g. anti-aliased
-                // letters, small POI icons, road casings, building borders) so they map to high-visibility bright tones
-                val effectiveLum = if (localDip > 4 && lum < 210) {
-                    (lum - localDip * 2).coerceIn(0, 255)
+                // letters, small POI icons, road casings, building borders) so they map to high-visibility tones
+                val dipMultiplier = if (useModern || useM3) 25 else 20 // 2.5x vs 2.0x (scaled by 10)
+                val effectiveLum = if (localDip > 3 && lum < 214) {
+                    (lum - (localDip * dipMultiplier) / 10).coerceIn(0, 255)
                 } else {
                     lum
                 }
@@ -3167,6 +5306,23 @@ internal object MapTileEngine {
                 var outG = (nG[effectiveLum] * invWarm + wG[effectiveLum] * warmWeight) shr 8
                 var outB = (nB[effectiveLum] * invWarm + wB[effectiveLum] * warmWeight) shr 8
 
+                if (useM3) {
+                    // Material 3 Expressive tonal infusion: harmonize background land, buildings, and road strokes
+                    if (effectiveLum >= 210 && (!useOled || effectiveLum < 234)) {
+                        val blendW = if (!useDark) 40 else 56
+                        val invW = 256 - blendW
+                        outR = (outR * invW + scR * blendW) shr 8
+                        outG = (outG * invW + scG * blendW) shr 8
+                        outB = (outB * invW + scB * blendW) shr 8
+                    } else if (effectiveLum in 155..209) {
+                        val blendW = if (!useDark) 34 else 44
+                        val invW = 256 - blendW
+                        outR = (outR * invW + pR * blendW) shr 8
+                        outG = (outG * invW + pG * blendW) shr 8
+                        outB = (outB * invW + pB * blendW) shr 8
+                    }
+                }
+
                 // 2. Smooth Chromatic Feature Shading (Water, Parks & Forest Trees/Labels, Warm Arterial Roads)
                 val blueExcess = max(b - max(r, g - 10), (b + g) / 2 - r - 12)
                 val greenExcess = g - max(r + 3, b + 2)
@@ -3175,16 +5331,51 @@ internal object MapTileEngine {
                 if (blueExcess > 6) {
                     val wBlue = ((blueExcess - 6) * 14).coerceIn(0, 256)
                     if (lum >= 155 && localDip <= 8) {
-                        // Water body background fill — matches exact Canvas waterColor RGB(26, 38, 57) (#1A2639)
-                        // so sea tiles and the background canvas blend with zero square seams!
-                        val targetR = 26
-                        val targetG = 38
-                        val targetB = 57
+                        // Water body background fill — matches exact Canvas waterColor so sea tiles and background blend with zero seams
+                        val targetR = when {
+                            !useDark && useM3 -> (156 * 204 + pR * 52) shr 8
+                            !useDark && useModern -> 144
+                            !useDark -> 164
+                            useOled && useModern -> 2
+                            useOled -> 3
+                            useM3 -> (20 * 196 + pR * 60) shr 8
+                            useModern -> 15
+                            else -> 26
+                        }
+                        val targetG = when {
+                            !useDark && useM3 -> (202 * 204 + pG * 52) shr 8
+                            !useDark && useModern -> 194
+                            !useDark -> 206
+                            useOled && useModern -> 7
+                            useOled -> 9
+                            useM3 -> (32 * 196 + pG * 60) shr 8
+                            useModern -> 26
+                            else -> 38
+                        }
+                        val targetB = when {
+                            !useDark && useM3 -> (240 * 204 + pB * 52) shr 8
+                            !useDark && useModern -> 238
+                            !useDark -> 240
+                            useOled && useModern -> 16
+                            useOled -> 20
+                            useM3 -> (50 * 196 + pB * 60) shr 8
+                            useModern -> 44
+                            else -> 57
+                        }
+                        outR = (outR * (256 - wBlue) + targetR * wBlue) shr 8
+                        outG = (outG * (256 - wBlue) + targetG * wBlue) shr 8
+                        outB = (outB * (256 - wBlue) + targetB * wBlue) shr 8
+                    } else if (!useDark) {
+                        // Daylight blue transit/parking/water label or icon -> deep sapphire-cobalt
+                        val fgDark = ((175 - effectiveLum) * 2).coerceIn(0, 110)
+                        val targetR = (42 - fgDark / 3).coerceIn(14, 52)
+                        val targetG = (102 - fgDark / 3).coerceIn(58, 112)
+                        val targetB = (182 - fgDark / 5).coerceIn(138, 196)
                         outR = (outR * (256 - wBlue) + targetR * wBlue) shr 8
                         outG = (outG * (256 - wBlue) + targetG * wBlue) shr 8
                         outB = (outB * (256 - wBlue) + targetB * wBlue) shr 8
                     } else {
-                        // Blue transit/parking/water label or icon -> luminous ice-sky blue
+                        // Dark / AMOLED blue transit/parking/water label or icon -> luminous ice-sky blue
                         val fgBoost = ((175 - effectiveLum) * 2).coerceIn(0, 110)
                         val targetR = (135 + fgBoost).coerceIn(135, 235)
                         val targetG = (185 + (fgBoost * 2) / 3).coerceIn(185, 248)
@@ -3195,16 +5386,38 @@ internal object MapTileEngine {
                     }
                 } else if (greenExcess > 5) {
                     val wGreen = ((greenExcess - 5) * 14).coerceIn(0, 256)
-                    // Distinguish background park/forest fill vs green foreground (tree icons #689956, swimmer icon, green park text)
-                    // Forest background in OSM has lum ~ 188..235 and localDip <= 4.
-                    // Tree icons (#689956) have lum ~ 132..162 and localDip >= 6.
-                    // Green park/pool labels have lum ~ 55..155 and localDip >= 8.
                     val isGreenForeground = lum < 168 || localDip >= 6
                     if (!isGreenForeground) {
                         val shade = ((lum - 195) * 16) / 100
-                        val targetR = (24 + shade).coerceIn(18, 40)
-                        val targetG = (50 + shade).coerceIn(38, 68)
-                        val targetB = (43 + shade).coerceIn(32, 58)
+                        var targetR = when {
+                            !useDark -> ((if (useModern) 194 else 206) + shade).coerceIn(176, 224)
+                            useOled -> ((if (useModern) 5 else 4) + shade / 2).coerceIn(2, 16)
+                            else -> ((if (useModern) 18 else 24) + shade).coerceIn(14, 42)
+                        }
+                        var targetG = when {
+                            !useDark -> ((if (useModern) 228 else 232) + shade).coerceIn(210, 244)
+                            useOled -> ((if (useModern) 24 else 20) + shade).coerceIn(12, 38)
+                            else -> ((if (useModern) 54 else 50) + shade).coerceIn(38, 74)
+                        }
+                        var targetB = when {
+                            !useDark -> ((if (useModern) 200 else 200) + shade).coerceIn(182, 220)
+                            useOled -> ((if (useModern) 18 else 15) + shade).coerceIn(8, 30)
+                            else -> ((if (useModern) 46 else 43) + shade).coerceIn(30, 62)
+                        }
+                        if (useM3) {
+                            targetR = (targetR * 216 + pR * 40) shr 8
+                            targetG = (targetG * 216 + pG * 40) shr 8
+                            targetB = (targetB * 216 + pB * 40) shr 8
+                        }
+                        outR = (outR * (256 - wGreen) + targetR * wGreen) shr 8
+                        outG = (outG * (256 - wGreen) + targetG * wGreen) shr 8
+                        outB = (outB * (256 - wGreen) + targetB * wGreen) shr 8
+                    } else if (!useDark) {
+                        // Daylight forest tree icons and park text -> rich botanical emerald
+                        val fgStrength = ((174 - lum) + localDip * 3).coerceIn(12, 180)
+                        val targetR = (54 - (fgStrength * 18) / 100).coerceIn(22, 58)
+                        val targetG = (132 - (fgStrength * 24) / 100).coerceIn(82, 138)
+                        val targetB = (78 - (fgStrength * 18) / 100).coerceIn(42, 84)
                         outR = (outR * (256 - wGreen) + targetR * wGreen) shr 8
                         outG = (outG * (256 - wGreen) + targetG * wGreen) shr 8
                         outB = (outB * (256 - wGreen) + targetB * wGreen) shr 8
@@ -3223,26 +5436,63 @@ internal object MapTileEngine {
                     val chromaW = ((warmExcess - 16) * 9).coerceIn(0, 256)
                     val lumW = ((lum - 120) * 4).coerceIn(0, 256)
                     val wRoad = (chromaW * lumW) shr 8
-                    // Smoothly vary warmth with (r - g) and luminance so anti-aliased road borders never speckle
                     val orangeTone = ((r - g - 6) * 3).coerceIn(0, 32)
                     val lumMod = ((lum - 190) * 22) / 100
-                    val targetR = (126 + orangeTone + lumMod).coerceIn(96, 168)
-                    val targetG = (100 + orangeTone / 2 + lumMod).coerceIn(76, 132)
-                    val targetB = (72 + lumMod).coerceIn(54, 96)
+                    var targetR = when {
+                        !useDark -> ((if (useModern) 246 else 242) - orangeTone / 3 + lumMod / 2).coerceIn(216, 252)
+                        useOled -> ((if (useModern) 126 else 112) + orangeTone + lumMod).coerceIn(82, 168)
+                        else -> ((if (useModern) 142 else 126) + orangeTone + lumMod).coerceIn(96, 184)
+                    }
+                    var targetG = when {
+                        !useDark -> ((if (useModern) 194 else 198) - orangeTone / 2 + lumMod / 2).coerceIn(162, 224)
+                        useOled -> ((if (useModern) 96 else 88) + orangeTone / 2 + lumMod).coerceIn(64, 132)
+                        else -> ((if (useModern) 110 else 100) + orangeTone / 2 + lumMod).coerceIn(76, 146)
+                    }
+                    var targetB = when {
+                        !useDark -> ((if (useModern) 114 else 124) - orangeTone + lumMod / 2).coerceIn(88, 164)
+                        useOled -> ((if (useModern) 62 else 58) + lumMod).coerceIn(42, 92)
+                        else -> ((if (useModern) 76 else 72) + lumMod).coerceIn(54, 108)
+                    }
+                    if (useM3) {
+                        val m3W = if (!useDark) 48 else 72
+                        val invM3W = 256 - m3W
+                        targetR = (targetR * invM3W + tR * m3W) shr 8
+                        targetG = (targetG * invM3W + tG * m3W) shr 8
+                        targetB = (targetB * invM3W + tB * m3W) shr 8
+                    }
                     outR = (outR * (256 - wRoad) + targetR * wRoad) shr 8
                     outG = (outG * (256 - wRoad) + targetG * wRoad) shr 8
                     outB = (outB * (256 - wRoad) + targetB * wRoad) shr 8
                 }
 
-                // 3. White Text/Icon Halo Inversion & Casing Contrast Enhancer:
+                // 3. Text/Icon Halo & Casing Contrast Enhancer:
                 // In OSM tiles, dark text strokes and POI icons (minLum3x3 < 152) are surrounded by a bright halo (lum >= 204).
-                // Darkening this halo to a deep navy-slate outline (#101622) makes every letter and icon razor-sharp!
+                // In Dark mode we pull this halo to deep navy-slate (#101622), in AMOLED mode to pure black (#000000),
+                // and in Light mode to crisp white (#FFFFFF) so every letter and icon is razor-sharp!
                 if (lum >= 202 && minLum3x3 < 152 && (lum - minLum3x3) >= 38) {
                     val haloStrength = (((lum - 200) * 5).coerceIn(0, 256) * ((156 - minLum3x3) * 3).coerceIn(0, 256)) shr 8
-                    val clampedHalo = haloStrength.coerceIn(0, 220)
-                    outR = (outR * (256 - clampedHalo) + 16 * clampedHalo) shr 8
-                    outG = (outG * (256 - clampedHalo) + 22 * clampedHalo) shr 8
-                    outB = (outB * (256 - clampedHalo) + 32 * clampedHalo) shr 8
+                    val clampedHalo = haloStrength.coerceIn(0, if (useModern || useM3 || useOled || !useDark) 238 else 220)
+                    val haloR = when {
+                        !useDark -> 255
+                        useOled -> 0
+                        useModern -> 10
+                        else -> 16
+                    }
+                    val haloG = when {
+                        !useDark -> 255
+                        useOled -> 0
+                        useModern -> 16
+                        else -> 22
+                    }
+                    val haloB = when {
+                        !useDark -> 255
+                        useOled -> 0
+                        useModern -> 26
+                        else -> 32
+                    }
+                    outR = (outR * (256 - clampedHalo) + haloR * clampedHalo) shr 8
+                    outG = (outG * (256 - clampedHalo) + haloG * clampedHalo) shr 8
+                    outB = (outB * (256 - clampedHalo) + haloB * clampedHalo) shr 8
                 }
 
                 pixels[i] = (0xFF shl 24) or (outR.coerceIn(0, 255) shl 16) or (outG.coerceIn(0, 255) shl 8) or outB.coerceIn(0, 255)
@@ -3525,6 +5775,123 @@ private fun ceilToInt(v: Float): Int {
     return kotlin.math.ceil(v.coerceIn(-1_000_000f, 1_000_000f).toDouble()).toInt()
 }
 
+private enum class TopPillLiquidStage {
+    CLOSED,
+    OPENING_MENU,
+    MENU_OPEN,
+    CLOSING_MENU,
+    MORPHING_TO_PICKER,
+    PICKER_ACTIVE,
+    MERGING_FROM_PICKER
+}
+
+private fun lerpFloat(a: Float, b: Float, t: Float): Float = a + (b - a) * t
+
+private fun cubicSmoothstep(x: Float): Float {
+    val c = x.coerceIn(0f, 1f)
+    return c * c * (3f - 2f * c)
+}
+
+private fun quinticSmoothstep(x: Float): Float {
+    val c = x.coerceIn(0f, 1f)
+    return c * c * c * (c * (c * 6f - 15f) + 10f)
+}
+
+/**
+ * Computes the minimum zoom level corresponding to a 500 km scale bar cap at [latitude],
+ * preventing the user from zooming out past 500 km.
+ */
+private fun computeMinZoomFor500Km(latitude: Double, maxBarPx: Float): Float {
+    val safeBarPx = maxBarPx.coerceAtLeast(100f).toDouble()
+    val cosLat = cos(Math.toRadians(latitude.coerceIn(-80.0, 80.0))).coerceAtLeast(0.15)
+    val maxMetersPerPixel = 525_000.0 / safeBarPx
+    return (ln(156543.03392 * cosLat / maxMetersPerPixel) / ln(2.0))
+        .toFloat()
+        .coerceIn(3.5f, 8.5f)
+}
+
+/**
+ * Draws a translucent liquid-glass metaball bridge (neck) connecting two dividing or merging
+ * circular droplets during cell-division / opposite merge animations.
+ */
+private fun DrawScope.drawLiquidMitosisBridge(
+    c1: Offset,
+    r1: Float,
+    c2: Offset,
+    r2: Float,
+    isDark: Boolean,
+    alphaScale: Float,
+    outPath: Path
+) {
+    val dx = c2.x - c1.x
+    val dy = c2.y - c1.y
+    val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
+    val maxReach = (r1 + r2) * 1.48f
+    val minDist = abs(r1 - r2) + 2f
+    if (dist <= minDist || dist >= maxReach) return
+
+    val sep = ((dist - minDist) / (maxReach - minDist)).coerceIn(0f, 1f)
+    val bridgeStrength = (1f - sep).toDouble().pow(1.35).toFloat() * alphaScale
+    if (bridgeStrength <= 0.015f) return
+
+    val ux = dx / dist
+    val uy = dy / dist
+    val nx = -uy
+    val ny = ux
+
+    val waist = min(r1, r2) * bridgeStrength * 0.88f
+    val midAlong = (dist + r1 - r2) * 0.5f
+    val midX = c1.x + ux * midAlong
+    val midY = c1.y + uy * midAlong
+
+    val p1TopX = c1.x + ux * (r1 * 0.50f) + nx * (r1 * 0.82f)
+    val p1TopY = c1.y + uy * (r1 * 0.50f) + ny * (r1 * 0.82f)
+    val p1BotX = c1.x + ux * (r1 * 0.50f) - nx * (r1 * 0.82f)
+    val p1BotY = c1.y + uy * (r1 * 0.50f) - ny * (r1 * 0.82f)
+
+    val p2TopX = c2.x - ux * (r2 * 0.50f) + nx * (r2 * 0.82f)
+    val p2TopY = c2.y - uy * (r2 * 0.50f) + ny * (r2 * 0.82f)
+    val p2BotX = c2.x - ux * (r2 * 0.50f) - nx * (r2 * 0.82f)
+    val p2BotY = c2.y - uy * (r2 * 0.50f) - ny * (r2 * 0.82f)
+
+    val ctrlTopX = midX + nx * waist
+    val ctrlTopY = midY + ny * waist
+    val ctrlBotX = midX - nx * waist
+    val ctrlBotY = midY - ny * waist
+
+    outPath.reset()
+    outPath.moveTo(p1TopX, p1TopY)
+    outPath.quadraticTo(ctrlTopX, ctrlTopY, p2TopX, p2TopY)
+    outPath.lineTo(p2BotX, p2BotY)
+    outPath.quadraticTo(ctrlBotX, ctrlBotY, p1BotX, p1BotY)
+    outPath.close()
+
+    val fillColor = if (isDark) {
+        Color(0xFFFFFFFF).copy(alpha = 0.16f * bridgeStrength)
+    } else {
+        Color(0xFFFFFFFF).copy(alpha = 0.34f * bridgeStrength)
+    }
+    drawPath(path = outPath, color = fillColor, style = Fill)
+
+    val rimColor = if (isDark) {
+        Color(0xFFFFFFFF).copy(alpha = 0.48f * bridgeStrength)
+    } else {
+        Color(0xFFFFFFFF).copy(alpha = 0.78f * bridgeStrength)
+    }
+    // Luminous liquid-glass rim specular curves along both pinched hyperbolic edges
+    val topEdge = Path().apply {
+        moveTo(p1TopX, p1TopY)
+        quadraticTo(ctrlTopX, ctrlTopY, p2TopX, p2TopY)
+    }
+    val botEdge = Path().apply {
+        moveTo(p1BotX, p1BotY)
+        quadraticTo(ctrlBotX, ctrlBotY, p2BotX, p2BotY)
+    }
+    val rimWidth = 1.4.dp.toPx()
+    drawPath(path = topEdge, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
+    drawPath(path = botEdge, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
+}
+
 internal fun computeInitialCamera(
     spots: List<ParkingSpot>,
     userLat: Double?,
@@ -3534,8 +5901,8 @@ internal fun computeInitialCamera(
         if (userLat != null && userLng != null) {
             return Triple(userLat, userLng, 12.5f)
         }
-        // Default overview over Greece / Southeastern Europe matching screenshots
-        return Triple(39.6650, 20.8537, 6.2f)
+        // Default overview over Greece / Southeastern Europe matching screenshots (clamped to 500km max)
+        return Triple(39.6650, 20.8537, max(6.2f, computeMinZoomFor500Km(39.6650, 300f)))
     }
     if (spots.size == 1) {
         return Triple(spots[0].latitude, spots[0].longitude, 13.5f)
@@ -3559,16 +5926,17 @@ internal fun computeInitialCamera(
     val lngSpan = (maxLng - minLng).coerceAtLeast(0.002)
     val maxSpan = max(latSpan, lngSpan)
 
+    val minZoom500Km = computeMinZoomFor500Km(centerLat, 300f)
     val computedZoom = when {
-        maxSpan > 25.0 -> 3.8f
-        maxSpan > 10.0 -> 5.0f
-        maxSpan > 4.0 -> 6.2f
+        maxSpan > 25.0 -> minZoom500Km
+        maxSpan > 10.0 -> max(5.8f, minZoom500Km)
+        maxSpan > 4.0 -> max(6.4f, minZoom500Km)
         maxSpan > 1.5 -> 7.6f
         maxSpan > 0.5 -> 9.2f
         maxSpan > 0.15 -> 11.0f
         maxSpan > 0.04 -> 12.6f
         else -> 14.2f
-    }
+    }.coerceAtLeast(minZoom500Km)
 
     return Triple(centerLat, centerLng, computedZoom)
 }
@@ -3747,7 +6115,9 @@ private val OFFLINE_WATER_LABELS: List<OfflineWaterLabel> = listOf(
     OfflineWaterLabel("Αιγαίο Πέλαγος", "Aegean Sea", 38.50, 25.20, 5.0f, 9.5f),
     OfflineWaterLabel("Ιόνιο Πέλαγος", "Ionian Sea", 38.20, 19.20, 5.0f, 9.5f),
     OfflineWaterLabel("Μαύρη Θάλασσα", "Black Sea", 43.30, 34.00, 3.5f, 8.0f),
-    OfflineWaterLabel("Λίμνη Παμβώτιδα", "Lake Pamvotida", 39.662, 20.892, 10.0f, 16.5f)
+    OfflineWaterLabel("Λίμνη Παμβώτιδα", "Lake Pamvotida", 39.662, 20.892, 10.0f, 16.5f),
+    OfflineWaterLabel("Κορινθιακός Κόλπος", "Gulf of Corinth", 38.28, 22.35, 7.5f, 12.0f),
+    OfflineWaterLabel("Θερμαϊκός Κόλπος", "Thermaic Gulf", 40.42, 22.78, 7.5f, 12.0f)
 )
 
 private val OFFLINE_MAP_PLACES: List<OfflineMapPlace> = listOf(
@@ -3812,8 +6182,605 @@ private val OFFLINE_MAP_PLACES: List<OfflineMapPlace> = listOf(
     OfflineMapPlace("Νίκαια Λάρισας", "Nikaia Larissa", 39.5664, 22.4662, isCountry = false, minZoom = 9.5f, maxZoom = 17.0f),
     OfflineMapPlace("Αγιά", "Agia", 39.7186, 22.7581, isCountry = false, minZoom = 8.5f, maxZoom = 17.0f),
     OfflineMapPlace("Μελιβοία", "Melivoia", 39.7495, 22.7955, isCountry = false, minZoom = 8.5f, maxZoom = 18.0f),
+    // Notable Tourist Destinations & Islands
+    OfflineMapPlace("Μετέωρα", "Meteora", 39.7217, 21.6306, isCountry = false, minZoom = 7.2f, maxZoom = 16.5f),
+    OfflineMapPlace("Δελφοί", "Delphi", 38.4824, 22.5010, isCountry = false, minZoom = 7.2f, maxZoom = 16.5f),
+    OfflineMapPlace("Αρχαία Ολυμπία", "Ancient Olympia", 37.6383, 21.6300, isCountry = false, minZoom = 7.5f, maxZoom = 16.5f),
+    OfflineMapPlace("Ναύπλιο", "Nafplio", 37.5673, 22.8016, isCountry = false, minZoom = 7.5f, maxZoom = 16.5f),
+    OfflineMapPlace("Ζαγοροχώρια", "Zagorochoria", 39.8825, 20.7350, isCountry = false, minZoom = 8.5f, maxZoom = 16.5f),
+    OfflineMapPlace("Κέρκυρα", "Corfu", 39.6243, 19.9217, isCountry = false, minZoom = 6.2f, maxZoom = 15.5f),
+    OfflineMapPlace("Λευκάδα", "Lefkada", 38.8304, 20.7069, isCountry = false, minZoom = 6.8f, maxZoom = 15.5f),
+    OfflineMapPlace("Κεφαλονιά", "Kefalonia", 38.1754, 20.5692, isCountry = false, minZoom = 6.5f, maxZoom = 15.0f),
+    OfflineMapPlace("Ζάκυνθος", "Zakynthos", 37.7870, 20.8999, isCountry = false, minZoom = 6.5f, maxZoom = 15.0f),
+    OfflineMapPlace("Σαντορίνη", "Santorini", 36.3932, 25.4615, isCountry = false, minZoom = 6.0f, maxZoom = 15.5f),
+    OfflineMapPlace("Μύκονος", "Mykonos", 37.4467, 25.3289, isCountry = false, minZoom = 6.5f, maxZoom = 15.5f),
+    OfflineMapPlace("Πάρος", "Paros", 37.0853, 25.1520, isCountry = false, minZoom = 6.8f, maxZoom = 15.0f),
+    OfflineMapPlace("Νάξος", "Naxos", 37.1036, 25.3761, isCountry = false, minZoom = 6.8f, maxZoom = 15.0f),
+    OfflineMapPlace("Ρόδος", "Rhodes", 36.4341, 28.2176, isCountry = false, minZoom = 6.0f, maxZoom = 15.5f),
+    OfflineMapPlace("Ηράκλειο", "Heraklion", 35.3387, 25.1442, isCountry = false, minZoom = 5.8f, maxZoom = 15.5f),
+    OfflineMapPlace("Χανιά", "Chania", 35.5138, 24.0180, isCountry = false, minZoom = 6.0f, maxZoom = 15.5f),
+    OfflineMapPlace("Βόλος", "Volos", 39.3666, 22.9427, isCountry = false, minZoom = 6.8f, maxZoom = 16.0f),
+    OfflineMapPlace("Πάτρα", "Patras", 38.2466, 21.7346, isCountry = false, minZoom = 6.5f, maxZoom = 15.5f),
+    OfflineMapPlace("Καβάλα", "Kavala", 40.9396, 24.4069, isCountry = false, minZoom = 6.8f, maxZoom = 15.5f),
+    OfflineMapPlace("Σκιάθος", "Skiathos", 39.1621, 23.4904, isCountry = false, minZoom = 7.2f, maxZoom = 15.5f),
     OfflineMapPlace("Κωνσταντινούπολη", "Istanbul", 41.0082, 28.9784, isCountry = false, minZoom = 4.0f, maxZoom = 14.0f),
     OfflineMapPlace("Βουκουρέστι", "Bucharest", 44.4268, 26.1025, isCountry = false, minZoom = 4.5f, maxZoom = 14.0f),
     OfflineMapPlace("Βελιγράδι", "Belgrade", 44.7866, 20.4489, isCountry = false, minZoom = 4.5f, maxZoom = 14.0f),
     OfflineMapPlace("Βουδαπέστη", "Budapest", 47.4979, 19.0402, isCountry = false, minZoom = 4.5f, maxZoom = 14.0f)
 )
+
+private const val OPTICAL_LENS_AGSL_SHADER = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uIsDark;
+
+float computeGlassSphereRefract(float r, float z, float nr, float nz, float eta) {
+    float sinT = nr * eta;
+    float cosT = sqrt(max(1.0 - sinT * sinT, 0.001));
+    float tanDeflect = (nr * cosT - nz * sinT) / max(nz * cosT + nr * sinT, 0.05);
+    float deflect = 0.62 * (z + 0.30) * tanDeflect;
+    return clamp(r - deflect, 0.0, 1.0);
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uSize * 0.5;
+    float R = max(min(halfSize.x, halfSize.y), 1.0);
+    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
+    float2 p = fragCoord - halfSize;
+
+    // Unified exact SDF spine projection for circles AND horizontal/vertical capsules:
+    // - Circles: innerHalf == (0,0), anchorPt == (0,0), basePt == halfSize
+    // - Capsule pills & glass menu: anchorPt slides along the inner spine so both straight
+    //   walls and semicircular end caps share C1-continuous crystal glass dome refraction
+    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
+    float2 dVec = p - anchorPt;
+    float dist = length(dVec);
+    float r = clamp(dist / R, 0.0, 1.0);
+    float2 dir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
+    float2 basePt = halfSize + anchorPt;
+
+    float2 minBound = float2(0.5, 0.5);
+    float2 maxBound = max(uSize - float2(0.5, 0.5), minBound);
+
+    // Super-spherical crystal glass dome: crystal-clear near-1:1 center steepening smoothly into
+    // an intense curved outer wall that bends straight lines & splits prismatic yellow/blue fringes
+    float rClamped = r * 0.985;
+    float r2 = rClamped * rClamped;
+    float r3 = r2 * rClamped;
+    float z = sqrt(max(1.0 - r3, 0.018));
+    float slope = (1.55 * r2) / z;
+    float invLen = 1.0 / sqrt(1.0 + slope * slope);
+    float nr = slope * invLen;
+    float nz = invLen;
+
+    // 4-wavelength physical Snell's-law chromatic dispersion (Red, Amber-Yellow, Cyan-Green, Sapphire-Blue)
+    float rSrcR = computeGlassSphereRefract(r, z, nr, nz, 0.705);
+    float rSrcY = computeGlassSphereRefract(r, z, nr, nz, 0.665);
+    float rSrcC = computeGlassSphereRefract(r, z, nr, nz, 0.625);
+    float rSrcB = computeGlassSphereRefract(r, z, nr, nz, 0.575);
+
+    float2 posR = clamp(basePt + dir * (rSrcR * R), minBound, maxBound);
+    float2 posY = clamp(basePt + dir * (rSrcY * R), minBound, maxBound);
+    float2 posC = clamp(basePt + dir * (rSrcC * R), minBound, maxBound);
+    float2 posB = clamp(basePt + dir * (rSrcB * R), minBound, maxBound);
+
+    half4 cR = content.eval(posR);
+    half4 cY = content.eval(posY);
+    half4 cC = content.eval(posC);
+    half4 cB = content.eval(posB);
+
+    // Spectral recombination yielding authentic warm yellow-gold & cool sapphire-blue prism fringes
+    half3 rgb = half3(
+        cR.r * half(0.62) + cY.r * half(0.38),
+        cY.g * half(0.36) + cC.g * half(0.64),
+        cC.b * half(0.26) + cB.b * half(0.74)
+    );
+
+    // Subtle total-internal-reflection rim wrap at the extreme outer edge
+    float rimWrap = smoothstep(0.86, 0.995, r);
+    if (rimWrap > 0.001) {
+        float2 oppPos = clamp(basePt - dir * (r * 0.72 * R), minBound, maxBound);
+        half3 oppCol = content.eval(oppPos).rgb;
+        rgb = mix(rgb, oppCol, half(rimWrap * 0.22));
+    }
+
+    // Studio Fresnel 3D glass volume shading (silky rim depth & subtle caustic without any hard outline)
+    float fresnel = max(1.0 - nz, 0.0);
+    float fresnel2 = fresnel * fresnel;
+    float topArc = clamp(-dir.y * 0.55 + 0.45, 0.0, 1.0);
+    float bottomArc = clamp(dir.y * 0.55 + 0.45, 0.0, 1.0);
+    float2 normRel = float2(p.x / max(halfSize.x, 1.0), p.y / max(halfSize.y, 1.0));
+    float causticDist = length(normRel - float2(0.30, 0.34));
+
+    if (uIsDark < 0.5) {
+        float rimShade = fresnel2 * (0.14 + 0.16 * topArc + 0.10 * bottomArc);
+        rgb = mix(rgb, half3(half(0.38), half(0.42), half(0.46)) * cC.a, half(rimShade));
+        float caustic = (1.0 - smoothstep(0.0, 0.44, causticDist)) * 0.06 * float(cC.a);
+        rgb = clamp(rgb + half3(half(caustic)), half3(0.0), half3(cC.a));
+    } else {
+        float darkDepth = smoothstep(0.60, 0.92, r) * 0.14;
+        rgb = rgb * half(1.0 - darkDepth);
+        float rimGlow = fresnel2 * (0.14 + 0.16 * topArc + 0.08 * bottomArc) * float(cC.a);
+        float caustic = (1.0 - smoothstep(0.0, 0.42, causticDist)) * 0.05 * float(cC.a);
+        rgb = clamp(rgb + half3(half(rimGlow + caustic)), half3(0.0), half3(cC.a));
+    }
+
+    return half4(rgb, cC.a);
+}
+"""
+
+private const val OPTICAL_EDGE_SCOOP_AGSL_SHADER = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uIsDark;
+uniform float uIsCapsule;
+uniform float uMarginPx;
+uniform float2 uValidMin;
+uniform float2 uValidMax;
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uSize * 0.5;
+    float R = max(min(halfSize.x, halfSize.y), 1.0);
+    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
+    float2 p = fragCoord - halfSize;
+
+    // Exact circle & horizontal capsule SDF spine projection
+    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
+    float2 dVec = p - anchorPt;
+    float dist = length(dVec);
+    float r = clamp(dist / R, 0.0, 1.0);
+    float2 dir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
+    float2 basePt = halfSize + anchorPt;
+
+    float2 minTex = float2(0.5, 0.5);
+    float2 maxTex = max(uSize - float2(0.5, 0.5), minTex);
+    float2 marginVec = float2(uMarginPx, uMarginPx);
+    float2 texScale = uSize / max(uSize + marginVec * 2.0, float2(1.0, 1.0));
+
+    float bevelStart;
+    float t;
+    float rSrc;
+    float dispAmp;
+
+    if (uIsCapsule < 0.5) {
+        // === CIRCULAR BUTTONS: Active 360-degree Liquid Glass Edge Scoop ===
+        // Crystal-clear 1:1 center plateau transitioning smoothly into a deep outward
+        // refractive meniscus that actively scoops live map pixels from OUTSIDE the edge
+        // right onto the curved outer glass wall (zero painted white ring).
+        bevelStart = 0.44;
+        t = clamp((r - bevelStart) / (1.0 - bevelStart), 0.0, 1.0);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        rSrc = r + 0.78 * t2 + 0.26 * t3;
+        dispAmp = 0.044 * t2;
+    } else {
+        // === HORIZONTAL PILLS & GLASS MENU: Independently Tuned Capsule Edge Scoop ===
+        // Straight top/bottom rails stay 1:1 across the middle strip so labels & scale bars
+        // stay razor-sharp while top/bottom lips actively scoop the background above & below.
+        // Semicircular left/right end caps scoop smoothly 180 degrees around the ends.
+        float capMix = smoothstep(0.0, 0.84, abs(dir.x));
+        bevelStart = mix(0.42, 0.36, capMix);
+        t = clamp((r - bevelStart) / max(1.0 - bevelStart, 0.05), 0.0, 1.0);
+        float t2 = t * t;
+        float t3 = t2 * t;
+        float scoopQuad = mix(0.82, 0.86, capMix);
+        float scoopCube = mix(0.26, 0.28, capMix);
+        rSrc = r + scoopQuad * t2 + scoopCube * t3;
+
+        if (innerHalf.x > 0.5) {
+            float endSign = anchorPt.x >= 0.0 ? 1.0 : -1.0;
+            float spinePull = endSign * R * 0.035 * t2 * capMix;
+            basePt.x = basePt.x + spinePull;
+        }
+        dispAmp = mix(0.036, 0.044, capMix) * t2;
+    }
+
+    // Clamp to valid map viewport coordinates so buttons near screen edges scoop real map
+    // pixels cleanly without bleeding off-screen fill color
+    float2 screenR = clamp(basePt + dir * ((rSrc + dispAmp) * R), uValidMin, uValidMax);
+    float2 screenY = clamp(basePt + dir * ((rSrc + dispAmp * 0.35) * R), uValidMin, uValidMax);
+    float2 screenC = clamp(basePt + dir * ((rSrc - dispAmp * 0.35) * R), uValidMin, uValidMax);
+    float2 screenB = clamp(basePt + dir * ((rSrc - dispAmp) * R), uValidMin, uValidMax);
+
+    float2 posR = clamp((screenR + marginVec) * texScale, minTex, maxTex);
+    float2 posY = clamp((screenY + marginVec) * texScale, minTex, maxTex);
+    float2 posC = clamp((screenC + marginVec) * texScale, minTex, maxTex);
+    float2 posB = clamp((screenB + marginVec) * texScale, minTex, maxTex);
+
+    half4 cR = content.eval(posR);
+    half4 cY = content.eval(posY);
+    half4 cC = content.eval(posC);
+    half4 cB = content.eval(posB);
+
+    half3 rgb = half3(
+        cR.r * half(0.62) + cY.r * half(0.38),
+        cY.g * half(0.36) + cC.g * half(0.64),
+        cC.b * half(0.26) + cB.b * half(0.74)
+    );
+    half alpha = cC.a;
+
+    // Pure transparent optical glass depth — ZERO permanent white ring!
+    // Preserves the exact scooped background hue everywhere (uniform water stays pure water)
+    // with only delicate hue-preserving glass thickness contrast at the grazing edge.
+    float glassEdgeDepth = t * t;
+    if (uIsDark < 0.5) {
+        float absorb = glassEdgeDepth * 0.10;
+        rgb = rgb * half(1.0 - absorb);
+    } else {
+        float absorb = smoothstep(0.10, 0.72, t) * (1.0 - smoothstep(0.78, 1.0, t)) * 0.12;
+        rgb = rgb * half(1.0 - absorb);
+        float ty = clamp(-dir.y, 0.0, 1.0);
+        float topSheen = (ty * ty * ty) * smoothstep(0.65, 0.98, r) * 0.10 * float(alpha);
+        rgb = clamp(rgb + half3(half(topSheen)), half3(0.0), half3(alpha));
+    }
+
+    return half4(rgb, alpha);
+}
+"""
+
+private const val SNELL_LIQUID_GLASS_AGSL_SHADER = """
+uniform shader content;
+uniform float2 uSize;
+uniform float uIsDark;
+uniform float uIsCapsule;
+
+float computeConvexSquircleDisplacement(
+    float xNorm,
+    float baseThickness,
+    float bezelHeight,
+    float slopeScale,
+    float eta,
+    float maxDisp
+) {
+    // Convex squircle height profile h(x) = (1 - (1 - x)^4)^(1/4), strictly GPU-safe (no pow(0, y))
+    float u = clamp(1.0 - xNorm, 0.0, 1.0);
+    float u2 = u * u;
+    float u3 = u2 * u;
+    float u4 = u2 * u2;
+    float inner = max(1.0 - u4, 0.0004);
+    float h = sqrt(sqrt(inner));
+    float h3 = max(h * h * h, 0.010);
+
+    float slope = slopeScale * (u3 / h3);
+    float invLen = 1.0 / sqrt(1.0 + slope * slope);
+    float nr = slope * invLen;
+    float nz = invLen;
+
+    // Physical Snell's Law: n1 * sin(theta1) = n2 * sin(theta2), eta = 1.0 / IOR
+    float sinT = min(nr * eta, 0.995);
+    float cosT = sqrt(max(1.0 - sinT * sinT, 0.001));
+    // Refracted ray deflects INWARD toward the lens interior by angle (theta1 - theta2)
+    float tanDeflect = max(nr * cosT - nz * sinT, 0.0) / max(nz * cosT + nr * sinT, 0.045);
+
+    float totalHeight = baseThickness + h * bezelHeight;
+    return min(totalHeight * tanDeflect, maxDisp);
+}
+
+half4 main(float2 fragCoord) {
+    float2 halfSize = uSize * 0.5;
+    float R = max(min(halfSize.x, halfSize.y), 1.0);
+    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
+    float2 p = fragCoord - halfSize;
+
+    // Exact C1-continuous SDF spine projection for circles (innerHalf == 0) & capsule pills
+    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
+    float2 dVec = p - anchorPt;
+    float dist = length(dVec);
+    float distFromEdge = max(R - dist, 0.0);
+    float2 outwardDir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
+
+    float2 minBound = float2(0.5, 0.5);
+    float2 maxBound = max(uSize - float2(0.5, 0.5), minBound);
+
+    float bezelWidth;
+    float baseThickness;
+    float bezelHeight;
+    float slopeScale;
+    float maxDisp;
+    if (uIsCapsule < 0.5) {
+        // Circular glass dome: clear center transitioning smoothly into deep convex rim wrap
+        bezelWidth = R * 0.88;
+        baseThickness = R * 1.12;
+        bezelHeight = R * 0.56;
+        slopeScale = 1.00;
+        maxDisp = R * 1.52;
+    } else {
+        // Horizontal pill / capsule glass: crystal-clear unblurred center strip + scale-adapted
+        // convex Snell refraction bezel wrapping seamlessly around rails and semicircular end caps
+        bezelWidth = R * 0.76;
+        baseThickness = R * 1.16;
+        bezelHeight = R * 0.55;
+        slopeScale = 1.04;
+        maxDisp = R * 1.50;
+    }
+
+    float xNorm = clamp(distFromEdge / max(bezelWidth, 1.0), 0.0, 1.0);
+
+    // Subtle physical glass chromatic dispersion (IOR_R = 1.49, IOR_G = 1.52, IOR_B = 1.55)
+    float dispR = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6711, maxDisp);
+    float dispG = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6579, maxDisp);
+    float dispB = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6452, maxDisp);
+
+    // Refracted rays bend INWARD (-outwardDir), keeping every sample at 1:1 native map resolution
+    float2 posR = clamp(fragCoord - outwardDir * dispR, minBound, maxBound);
+    float2 posG = clamp(fragCoord - outwardDir * dispG, minBound, maxBound);
+    float2 posB = clamp(fragCoord - outwardDir * dispB, minBound, maxBound);
+
+    half4 cR = content.eval(posR);
+    half4 cG = content.eval(posG);
+    half4 cB = content.eval(posB);
+
+    half3 rgb = half3(cR.r, cG.g, cB.b);
+    half alpha = cG.a;
+
+    // Surface slope normal for authentic Fresnel & dual-lobe rim specular lighting
+    float u = clamp(1.0 - xNorm, 0.0, 1.0);
+    float u2 = u * u;
+    float u3 = u2 * u;
+    float u4 = u2 * u2;
+    float h = sqrt(sqrt(max(1.0 - u4, 0.0004)));
+    float slope = slopeScale * (u3 / max(h * h * h, 0.010));
+    float nz = 1.0 / sqrt(1.0 + slope * slope);
+    float fresnel = max(1.0 - nz, 0.0);
+    float fresnel2 = fresnel * fresnel;
+
+    // Dual-lobe studio rim reflection axis (top-left <-> bottom-right)
+    float2 lightDir = float2(-0.552, -0.834);
+    float align = abs(dot(outwardDir, lightDir));
+    float align2 = align * align;
+
+    // Scale-adapted crisp hairline specular rim & subtle inner bezel depth contour
+    float hairlineIn = clamp(R * 0.015, 0.55, 1.05);
+    float hairlineOut = clamp(R * 0.052, 1.45, 2.35);
+    float hairline = 1.0 - smoothstep(hairlineIn, hairlineOut, distFromEdge);
+    float cIn = clamp(R * 0.028, 0.85, 1.45);
+    float cMid = clamp(R * 0.090, 2.20, 4.30);
+    float cOut = clamp(R * 0.215, 4.80, 10.00);
+    float innerContour = smoothstep(cIn, cMid, distFromEdge) * (1.0 - smoothstep(cMid, cOut, distFromEdge));
+
+    float bottomArc = clamp(outwardDir.y, 0.0, 1.0);
+    if (uIsCapsule < 0.5) {
+        // Circle: crystal-clear optical dome with crisp rim highlight and subtle bottom thickness
+        float depthShade = innerContour * (0.04 + 0.05 * bottomArc);
+        rgb = rgb * half(1.0 - depthShade);
+
+        float sheen = (uIsDark < 0.5)
+            ? (0.022 + fresnel2 * (0.045 + 0.055 * align2) + hairline * (0.24 + 0.34 * align2))
+            : (0.018 + fresnel2 * (0.040 + 0.055 * align2) + hairline * (0.22 + 0.36 * align2));
+        rgb = mix(rgb, half3(alpha), half(clamp(sheen, 0.0, 0.62)));
+    } else {
+        // Pill: crystal-clear unblurred optical liquid glass adapted to pill scale & size
+        float depthShade = innerContour * (uIsDark < 0.5 ? (0.045 + 0.045 * bottomArc) : (0.060 + 0.045 * bottomArc));
+        rgb = rgb * half(1.0 - depthShade);
+
+        float sheen = (uIsDark < 0.5)
+            ? (0.018 + fresnel2 * (0.048 + 0.058 * align2) + hairline * (0.25 + 0.35 * align2))
+            : (0.015 + fresnel2 * (0.042 + 0.056 * align2) + hairline * (0.23 + 0.37 * align2));
+        rgb = mix(rgb, half3(alpha), half(clamp(sheen, 0.0, 0.62)));
+    }
+
+    return half4(clamp(rgb, half3(0.0), half3(alpha)), alpha);
+}
+"""
+
+private class MapLensButtonBuffer {
+    var buttonRootOffset by mutableStateOf(Offset.Zero)
+
+    // Cached API 33+ GPU RuntimeShader (and optional Blur) RenderEffect keyed by button size, blur, mode & theme
+    private var cachedEffectW = -1f
+    private var cachedEffectH = -1f
+    private var cachedBlurPx = -1f
+    private var cachedIsDark: Boolean? = null
+    private var cachedEdgeScoop: Boolean? = null
+    private var cachedLiquidGlass: Boolean? = null
+    private var cachedIsCapsule: Boolean? = null
+    private var cachedMarginPx = -1f
+    private var cachedValidMinX = Float.NaN
+    private var cachedValidMinY = Float.NaN
+    private var cachedValidMaxX = Float.NaN
+    private var cachedValidMaxY = Float.NaN
+    private var cachedComposeRenderEffect: androidx.compose.ui.graphics.RenderEffect? = null
+    private var cachedLiquidShader: RuntimeShader? = null
+    private var cachedEdgeScoopShader: RuntimeShader? = null
+    private var cachedLegacyLensShader: RuntimeShader? = null
+
+    fun getOrCreateHardwareLensEffect(
+        widthPx: Float,
+        heightPx: Float,
+        blurRadiusPx: Float,
+        isDark: Boolean,
+        edgeScoop: Boolean = false,
+        liquidGlass: Boolean = false,
+        isCapsule: Boolean = false,
+        marginPx: Float = 0f,
+        validMinX: Float = 0f,
+        validMinY: Float = 0f,
+        validMaxX: Float = widthPx,
+        validMaxY: Float = heightPx
+    ): androidx.compose.ui.graphics.RenderEffect? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
+        val w = widthPx.coerceAtLeast(2f)
+        val h = heightPx.coerceAtLeast(2f)
+        val blur = if (blurRadiusPx <= 0.05f) 0f else blurRadiusPx.coerceIn(0.8f, 10f)
+        val useEdgeScoop = edgeScoop && !liquidGlass
+        val safeMargin = if (useEdgeScoop) marginPx.coerceAtLeast(0f) else 0f
+        if (cachedComposeRenderEffect != null &&
+            abs(w - cachedEffectW) < 0.5f &&
+            abs(h - cachedEffectH) < 0.5f &&
+            abs(blur - cachedBlurPx) < 0.2f &&
+            cachedIsDark == isDark &&
+            cachedEdgeScoop == useEdgeScoop &&
+            cachedLiquidGlass == liquidGlass &&
+            cachedIsCapsule == isCapsule &&
+            abs(safeMargin - cachedMarginPx) < 0.5f &&
+            (!useEdgeScoop || (
+                abs(validMinX - cachedValidMinX) < 0.5f &&
+                abs(validMinY - cachedValidMinY) < 0.5f &&
+                abs(validMaxX - cachedValidMaxX) < 0.5f &&
+                abs(validMaxY - cachedValidMaxY) < 0.5f
+            ))
+        ) {
+            return cachedComposeRenderEffect
+        }
+        return try {
+            val shader = when {
+                liquidGlass -> {
+                    val s = cachedLiquidShader ?: RuntimeShader(SNELL_LIQUID_GLASS_AGSL_SHADER).also {
+                        cachedLiquidShader = it
+                    }
+                    s.apply {
+                        setFloatUniform("uSize", w, h)
+                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
+                        setFloatUniform("uIsCapsule", if (isCapsule) 1.0f else 0.0f)
+                    }
+                }
+                useEdgeScoop -> {
+                    val s = cachedEdgeScoopShader ?: RuntimeShader(OPTICAL_EDGE_SCOOP_AGSL_SHADER).also {
+                        cachedEdgeScoopShader = it
+                    }
+                    s.apply {
+                        setFloatUniform("uSize", w, h)
+                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
+                        setFloatUniform("uIsCapsule", if (isCapsule) 1.0f else 0.0f)
+                        setFloatUniform("uMarginPx", safeMargin)
+                        setFloatUniform("uValidMin", validMinX, validMinY)
+                        setFloatUniform("uValidMax", validMaxX, validMaxY)
+                    }
+                }
+                else -> {
+                    val s = cachedLegacyLensShader ?: RuntimeShader(OPTICAL_LENS_AGSL_SHADER).also {
+                        cachedLegacyLensShader = it
+                    }
+                    s.apply {
+                        setFloatUniform("uSize", w, h)
+                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
+                    }
+                }
+            }
+            val lensEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
+            val finalEffect = if (blur > 0.05f) {
+                val blurEffect = RenderEffect.createBlurEffect(
+                    blur,
+                    blur,
+                    android.graphics.Shader.TileMode.CLAMP
+                )
+                RenderEffect.createChainEffect(lensEffect, blurEffect).asComposeRenderEffect()
+            } else {
+                lensEffect.asComposeRenderEffect()
+            }
+            cachedEffectW = w
+            cachedEffectH = h
+            cachedBlurPx = blur
+            cachedIsDark = isDark
+            cachedEdgeScoop = useEdgeScoop
+            cachedLiquidGlass = liquidGlass
+            cachedIsCapsule = isCapsule
+            cachedMarginPx = safeMargin
+            cachedValidMinX = validMinX
+            cachedValidMinY = validMinY
+            cachedValidMaxX = validMaxX
+            cachedValidMaxY = validMaxY
+            cachedComposeRenderEffect = finalEffect
+            finalEffect
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    // 3-slot Bitmap ring buffer for API 24-32 fallback so RenderThread never races with UI bitmap writes
+    private val ringSize = 3
+    private val ringBitmaps = arrayOfNulls<Bitmap>(ringSize)
+    private val ringImageBitmaps = arrayOfNulls<ImageBitmap>(ringSize)
+    private val ringCanvases = arrayOfNulls<androidx.compose.ui.graphics.Canvas>(ringSize)
+    private var ringIndex = 0
+    private val canvasDrawScope = CanvasDrawScope()
+
+    private val meshDivs = 16
+    private val meshVerts = FloatArray((meshDivs + 1) * (meshDivs + 1) * 2)
+    private val meshPaint = android.graphics.Paint(
+        android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
+    )
+
+    fun drawWarpedMapBackground(
+        targetScope: DrawScope,
+        density: Density,
+        layoutDirection: LayoutDirection,
+        widthPx: Float,
+        heightPx: Float,
+        drawContent: DrawScope.() -> Unit
+    ) {
+        // Native 1:1 sharp mesh sampling without blur on API < 33 fallback
+        val blurScale = 1.0f
+        val w = (widthPx * blurScale).roundToInt().coerceIn(4, 768)
+        val h = (heightPx * blurScale).roundToInt().coerceIn(4, 384)
+
+        val slot = ringIndex
+        ringIndex = (ringIndex + 1) % ringSize
+
+        var bmp = ringBitmaps[slot]
+        if (bmp == null || bmp.width != w || bmp.height != h) {
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            ringBitmaps[slot] = bmp
+            val imgBmp = bmp.asImageBitmap()
+            ringImageBitmaps[slot] = imgBmp
+            ringCanvases[slot] = androidx.compose.ui.graphics.Canvas(imgBmp)
+        } else {
+            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
+        }
+
+        val canvas = ringCanvases[slot] ?: return
+        canvasDrawScope.draw(
+            density = density,
+            layoutDirection = layoutDirection,
+            canvas = canvas,
+            size = Size(widthPx.coerceAtLeast(1f), heightPx.coerceAtLeast(1f))
+        ) {
+            val sx = w.toFloat() / widthPx.coerceAtLeast(1f)
+            val sy = h.toFloat() / heightPx.coerceAtLeast(1f)
+            withTransform({
+                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
+            }) {
+                drawContent()
+            }
+        }
+
+        // Stronger smooth water-droplet lens mesh expansion for API < 33 devices
+        val isCircle = widthPx <= heightPx * 1.15f
+        val halfW = widthPx * 0.5f
+        val halfH = heightPx * 0.5f
+        var idx = 0
+        for (iy in 0..meshDivs) {
+            val v = iy.toFloat() / meshDivs.toFloat()
+            val ny = (v - 0.5f) * 2f
+            for (ix in 0..meshDivs) {
+                val u = ix.toFloat() / meshDivs.toFloat()
+                val nx = (u - 0.5f) * 2f
+                val r = kotlin.math.sqrt(nx * nx + ny * ny).coerceIn(0f, 1.42f)
+                val normalizedR = (r / 1.0f).coerceIn(0f, 1f)
+                val r2 = normalizedR * normalizedR
+                val lensBulge = if (isCircle) {
+                    // High-curvature rim bending without over-magnifying center
+                    1f + 0.30f * (1f - r2) + 0.78f * normalizedR * (1f - normalizedR)
+                } else {
+                    1f + 0.92f * (1f - r2)
+                }
+                val warpedNx = (nx * lensBulge).coerceIn(-1.14f, 1.14f)
+                val warpedNy = (ny * lensBulge).coerceIn(-1.14f, 1.14f)
+                meshVerts[idx++] = halfW + warpedNx * halfW
+                meshVerts[idx++] = halfH + warpedNy * halfH
+            }
+        }
+
+        targetScope.drawContext.canvas.nativeCanvas.drawBitmapMesh(
+            bmp,
+            meshDivs,
+            meshDivs,
+            meshVerts,
+            0,
+            null,
+            0,
+            meshPaint
+        )
+    }
+}
+

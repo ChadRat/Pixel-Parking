@@ -29,8 +29,13 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
 
+    <uses-feature android:name="android.hardware.camera" android:required="false" />
+
     <queries>
         <package android:name="com.google.android.apps.maps" />
+        <intent>
+            <action android:name="android.media.action.IMAGE_CAPTURE" />
+        </intent>
         <intent>
             <action android:name="android.intent.action.VIEW" />
             <data android:scheme="geo" />
@@ -65,6 +70,7 @@
             android:exported="true"
             android:label="@string/app_name"
             android:theme="@style/Theme.MyApplication"
+            android:configChanges="uiMode"
             android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -124,13 +130,12 @@
             </intent-filter>
         </receiver>
 
-        <!-- Geofence transitions receiver for perimeter departure auto-saving -->
+        <!-- Walk Away activity transitions & passive driving location receiver -->
         <receiver
             android:name=".receiver.GeofenceTransitionsReceiver"
             android:exported="true"
             android:enabled="true">
             <intent-filter>
-                <action android:name="com.example.autopark.ACTION_GEOFENCE_TRANSITION" />
                 <action android:name="com.example.autopark.ACTION_SIMULATE_GEOFENCE_EXIT" />
                 <action android:name="com.example.autopark.ACTION_ACTIVITY_TRANSITION" />
                 <action android:name="com.example.autopark.ACTION_ACTIVITY_UPDATE" />
