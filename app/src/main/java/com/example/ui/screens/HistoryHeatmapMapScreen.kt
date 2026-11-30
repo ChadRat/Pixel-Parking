@@ -147,6 +147,10 @@ import com.example.data.entity.isBluetoothEntry
 import com.example.data.entity.isCustomFarAwayEntry
 import com.example.data.entity.isGeofenceEntry
 import com.example.data.entity.isUndergroundFallback
+import com.example.data.entity.undergroundEntrySource
+import com.example.ui.components.CustomFarAwayIcon
+import com.example.ui.components.GeofenceIcon
+import com.example.ui.components.UndergroundParkingIcon
 import com.example.ui.components.buildCyclingMorphingSettingsShapePath
 import com.example.ui.components.getSettingsIconContainerShapeForIndex
 import com.example.ui.i18n.AppLanguage
@@ -2855,7 +2859,16 @@ private fun HistoryMapSpotSheetCard(
 ) {
     val strings = LocalAppStrings.current
     val timeStr = remember(spot.timestamp) {
-        SimpleDateFormat("HH:mm", Locale.getDefault()).format(Date(spot.timestamp))
+        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
+    }
+    val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
+        if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
+            spot.address
+        } else if (spot.spotName.isNotBlank() && spot.spotName != "My Parked Car") {
+            spot.spotName
+        } else {
+            String.format(Locale.US, "GPS: %.4f, %.4f", spot.latitude, spot.longitude)
+        }
     }
 
     val cardBg = when {
@@ -2865,96 +2878,138 @@ private fun HistoryMapSpotSheetCard(
     }
     val borderColor = when {
         isSelected -> if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66)
-        !isDark -> Color(0xFFE4DDD3)
-        isOled -> Color(0xFF1E1A16)
         else -> Color.Transparent
     }
+    val isUnderground = spot.isUndergroundFallback
+    val isGeo = spot.isGeofenceEntry
+    val isBt = spot.isBluetoothEntry
+    val isFarAway = spot.isCustomFarAwayEntry
+    val isAccentIcon = isUnderground || isGeo || isBt || isFarAway || spot.isActive
+
     val iconCircleBg = when {
-        !isDark -> if (spot.isActive) Color(0xFFE5D4BE) else Color(0xFFEAE2D6)
-        isOled -> if (spot.isActive) Color(0xFF261D15) else Color(0xFF16120E)
-        else -> if (spot.isActive) Color(0xFF4A3828) else Color(0xFF332920)
+        !isDark -> if (isAccentIcon) Color(0xFFE5D4BE) else Color(0xFFEAE2D6)
+        isOled -> if (isAccentIcon) Color(0xFF261D15) else Color(0xFF16120E)
+        else -> if (isAccentIcon) Color(0xFF4A3828) else Color(0xFF332920)
     }
-    val iconTint = if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
+    val iconTint = if (isAccentIcon) {
+        if (!isDark) Color(0xFF8C531E) else Color(0xFFD99B66)
+    } else {
+        if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
+    }
     val titleColor = if (!isDark) Color(0xFF1F1914) else Color(0xFFF6EFE8)
     val timeColor = if (!isDark) Color(0xFF726558) else Color(0xFFBBAE9F)
-    val addressColor = if (!isDark) Color(0xFF5C5044) else Color(0xFFC4B6A6)
     val tonalBtnBg = when {
         !isDark -> Color(0xFFE8DDD0)
         isOled -> Color(0xFF1C1611)
         else -> Color(0xFF382D24)
     }
+    val tonalIconTint = if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
 
-    Surface(
-        onClick = onFocusOnMap,
-        shape = RoundedCornerShape(18.dp),
-        color = cardBg,
+    val barHeight = 68.dp
+    val leftCapsuleShape = RoundedCornerShape(
+        topStart = 26.dp,
+        bottomStart = 26.dp,
+        topEnd = 8.dp,
+        bottomEnd = 8.dp
+    )
+    val waypointSegmentShape = RoundedCornerShape(8.dp)
+    val mapsSegmentShape = RoundedCornerShape(
+        topStart = 8.dp,
+        bottomStart = 8.dp,
+        topEnd = 26.dp,
+        bottomEnd = 26.dp
+    )
+
+    Row(
         modifier = Modifier
             .fillMaxWidth()
-            .border(1.5.dp, borderColor, RoundedCornerShape(18.dp))
-            .testTag("history_map_spot_card_${spot.id}")
+            .testTag("history_map_spot_card_${spot.id}"),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        // Left Main Spot Capsule (matching Home RecentSpotItem look)
+        Surface(
+            onClick = onFocusOnMap,
+            shape = leftCapsuleShape,
+            color = cardBg,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .weight(1f)
+                .height(barHeight)
+                .then(
+                    if (isSelected) {
+                        Modifier.border(1.5.dp, borderColor, leftCapsuleShape)
+                    } else {
+                        Modifier
+                    }
+                )
+                .clip(leftCapsuleShape)
         ) {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 13.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Surface(
                     shape = CircleShape,
                     color = iconCircleBg,
-                    modifier = Modifier.size(38.dp)
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = when {
-                                spot.isBluetoothEntry -> Icons.Default.Bluetooth
-                                spot.isGeofenceEntry -> Icons.Default.Place
-                                else -> Icons.Default.DirectionsCar
-                            },
-                            contentDescription = null,
-                            tint = iconTint,
-                            modifier = Modifier.size(19.dp)
-                        )
+                        if (isUnderground) {
+                            UndergroundParkingIcon(
+                                source = spot.undergroundEntrySource,
+                                modifier = Modifier.size(24.dp),
+                                tint = iconTint
+                            )
+                        } else if (isFarAway) {
+                            CustomFarAwayIcon(
+                                modifier = Modifier.size(22.dp),
+                                tint = iconTint
+                            )
+                        } else if (isGeo) {
+                            GeofenceIcon(
+                                modifier = Modifier.size(22.dp),
+                                tint = iconTint
+                            )
+                        } else if (isBt) {
+                            Icon(
+                                imageVector = Icons.Default.Bluetooth,
+                                contentDescription = "Bluetooth Saved Spot",
+                                tint = iconTint,
+                                modifier = Modifier.size(22.dp)
+                            )
+                        } else {
+                            Icon(
+                                imageVector = Icons.Default.DirectionsCar,
+                                contentDescription = null,
+                                tint = iconTint,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text(
-                            text = spot.spotName,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = titleColor,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = timeStr,
-                            fontSize = 12.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            color = timeColor
-                        )
-                    }
-
-                    Spacer(modifier = Modifier.height(2.dp))
-
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
                     Text(
-                        text = spot.address.ifBlank {
-                            String.format(Locale.US, "%.5f, %.5f", spot.latitude, spot.longitude)
-                        },
+                        text = displayTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = titleColor,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                    Spacer(modifier = Modifier.height(2.dp))
+                    Text(
+                        text = timeStr,
                         fontSize = 12.5.sp,
-                        color = addressColor,
+                        fontWeight = FontWeight.Medium,
+                        color = timeColor,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -2966,38 +3021,18 @@ private fun HistoryMapSpotSheetCard(
                         photoUri = spot.photoUri,
                         maxDimensionPx = 256
                     )
-                    Spacer(modifier = Modifier.width(10.dp))
-                    Surface(
-                        shape = RoundedCornerShape(14.dp),
-                        color = iconCircleBg,
-                        modifier = Modifier
-                            .size(50.dp)
-                            .border(
-                                width = 1.dp,
-                                color = if (!isDark) Color(0xFFD8CEC0) else Color(0xFF473A2E),
-                                shape = RoundedCornerShape(14.dp)
-                            )
-                            .clip(RoundedCornerShape(14.dp))
-                            .clickable { showPhotoViewer = true }
-                            .testTag("history_map_spot_photo_thumb_${spot.id}")
-                    ) {
-                        if (thumbBitmap != null) {
-                            androidx.compose.foundation.Image(
-                                bitmap = thumbBitmap,
-                                contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier.fillMaxSize()
-                            )
-                        } else {
-                            Box(contentAlignment = Alignment.Center) {
-                                Icon(
-                                    imageVector = Icons.Default.PhotoCamera,
-                                    contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
-                                    tint = iconTint.copy(alpha = 0.65f),
-                                    modifier = Modifier.size(20.dp)
-                                )
-                            }
-                        }
+                    if (thumbBitmap != null) {
+                        Spacer(modifier = Modifier.width(8.dp))
+                        androidx.compose.foundation.Image(
+                            bitmap = thumbBitmap,
+                            contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
+                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                            modifier = Modifier
+                                .size(40.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .clickable { showPhotoViewer = true }
+                                .testTag("history_map_spot_photo_thumb_${spot.id}")
+                        )
                     }
                     if (showPhotoViewer) {
                         com.example.ui.components.SpotPhotoLightboxDialog(
@@ -3007,42 +3042,49 @@ private fun HistoryMapSpotSheetCard(
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+        // Center Segment: Waypoint Radar Icon Button (Edit Menu segmented button style)
+        Surface(
+            onClick = onNavigateWaypoint,
+            shape = waypointSegmentShape,
+            color = tonalBtnBg,
+            modifier = Modifier
+                .size(width = 50.dp, height = barHeight)
+                .testTag("history_map_waypoint_btn_${spot.id}")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                FilledTonalButton(
-                    onClick = onNavigateWaypoint,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = tonalBtnBg,
-                        contentColor = iconTint
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.NearMe, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(strings.waypointRadar, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
-                }
+                Icon(
+                    imageVector = Icons.Default.NearMe,
+                    contentDescription = strings.waypointRadar,
+                    tint = tonalIconTint,
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
 
-                Button(
-                    onClick = onOpenGoogleMaps,
-                    shape = RoundedCornerShape(12.dp),
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = Color(0xFFD99B66),
-                        contentColor = Color(0xFF23170B)
-                    ),
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                    modifier = Modifier.height(32.dp)
-                ) {
-                    Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(14.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(strings.googleMaps, fontSize = 11.5.sp, fontWeight = FontWeight.Bold)
-                }
+        // Far Right Segment: Google Maps Icon Button (Edit Menu right segmented button style)
+        Surface(
+            onClick = onOpenGoogleMaps,
+            shape = mapsSegmentShape,
+            color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
+            modifier = Modifier
+                .size(width = 50.dp, height = barHeight)
+                .testTag("history_map_gmaps_btn_${spot.id}")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Map,
+                    contentDescription = strings.googleMaps,
+                    tint = if (!isDark) Color.White else Color(0xFF23170B),
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }

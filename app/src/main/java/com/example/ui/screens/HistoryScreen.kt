@@ -629,18 +629,19 @@ fun SwipeableHistorySpotRow(
 ) {
     val coroutineScope = rememberCoroutineScope()
     val offsetX = remember { Animatable(0f) }
-    val maxSwipePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val maxRightSwipePx = with(LocalDensity.current) { 72.dp.toPx() }
+    val maxLeftSwipePx = with(LocalDensity.current) { 156.dp.toPx() }
     val deleteRed = Color(0xFF92312E)
 
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
+            .clip(RoundedCornerShape(26.dp))
             .testTag("history_spot_row_${spot.id}")
     ) {
         // Background Action on Left: Delete (revealed when swiped right)
         if (offsetX.value > 0f) {
-            val leftProgress = (offsetX.value / maxSwipePx).coerceIn(0f, 1f)
+            val leftProgress = (offsetX.value / maxRightSwipePx).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .matchParentSize()
@@ -677,46 +678,97 @@ fun SwipeableHistorySpotRow(
             }
         }
 
-        // Background Action on Right: Edit (revealed when swiped left)
+        // Background Actions on Right: Pin, Share & Edit (revealed when swiped left)
         if (offsetX.value < 0f) {
-            val rightProgress = (-offsetX.value / maxSwipePx).coerceIn(0f, 1f)
+            val rightProgress = (-offsetX.value / maxLeftSwipePx).coerceIn(0f, 1f)
             Box(
                 modifier = Modifier
                     .matchParentSize()
-                    .padding(horizontal = 8.dp),
+                    .padding(horizontal = 6.dp),
                 contentAlignment = Alignment.CenterEnd
             ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = MaterialTheme.colorScheme.primaryContainer,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .graphicsLayer {
-                            scaleX = 0.5f + 0.5f * rightProgress
-                            scaleY = 0.5f + 0.5f * rightProgress
-                            alpha = rightProgress
-                        }
-                        .clickable {
-                            coroutineScope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                            }
-                            onEdit()
-                        }
-                        .testTag("swipe_edit_btn_${spot.id}")
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    modifier = Modifier.graphicsLayer {
+                        scaleX = 0.65f + 0.35f * rightProgress
+                        scaleY = 0.65f + 0.35f * rightProgress
+                        alpha = rightProgress
+                    }
                 ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Edit,
-                            contentDescription = "Edit Spot Details",
-                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.size(20.dp)
-                        )
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable {
+                                coroutineScope.launch {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                }
+                                onTogglePin()
+                            }
+                            .testTag("history_pin_btn_${spot.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                                contentDescription = if (isPinned) "Unpin entry" else "Pin entry to top",
+                                tint = if (isPinned) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable {
+                                coroutineScope.launch {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                }
+                                onShare()
+                            }
+                            .testTag("history_share_btn_${spot.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Share,
+                                contentDescription = "Share",
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(16.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .clickable {
+                                coroutineScope.launch {
+                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                }
+                                onEdit()
+                            }
+                            .testTag("swipe_edit_btn_${spot.id}")
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = Icons.Default.Edit,
+                                contentDescription = "Edit Spot Details",
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                                modifier = Modifier.size(18.dp)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        // Foreground History Card
+        // Foreground History Card (Home-style capsule + paired segmented Waypoint & Maps buttons)
         HistorySpotCardContent(
             spot = spot,
             isPinned = isPinned,
@@ -724,23 +776,24 @@ fun SwipeableHistorySpotRow(
             onNavigateMaps = onNavigateMaps,
             onNavigateCompass = onNavigateCompass,
             onShare = onShare,
+            onClick = onEdit,
             modifier = Modifier
                 .offset { IntOffset(offsetX.value.roundToInt(), 0) }
                 .pointerInput(spot.id) {
                     detectHorizontalDragGestures(
                         onHorizontalDrag = { change, dragAmount ->
                             change.consume()
-                            val target = (offsetX.value + dragAmount).coerceIn(-maxSwipePx, maxSwipePx)
+                            val target = (offsetX.value + dragAmount).coerceIn(-maxLeftSwipePx, maxRightSwipePx)
                             coroutineScope.launch {
                                 offsetX.snapTo(target)
                             }
                         },
                         onDragEnd = {
                             coroutineScope.launch {
-                                if (offsetX.value > maxSwipePx * 0.45f) {
-                                    offsetX.animateTo(maxSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                } else if (offsetX.value < -maxSwipePx * 0.45f) {
-                                    offsetX.animateTo(-maxSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                if (offsetX.value > maxRightSwipePx * 0.45f) {
+                                    offsetX.animateTo(maxRightSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
+                                } else if (offsetX.value < -maxLeftSwipePx * 0.35f) {
+                                    offsetX.animateTo(-maxLeftSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
                                 } else {
                                     offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
                                 }
@@ -765,73 +818,104 @@ fun HistorySpotCardContent(
     onNavigateMaps: () -> Unit,
     onNavigateCompass: () -> Unit,
     onShare: () -> Unit,
+    onClick: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
     val dateStr = remember(spot.timestamp) {
         SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
     }
+    val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
+        if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
+            spot.address
+        } else if (spot.spotName.isNotBlank() && spot.spotName != "My Parked Car") {
+            spot.spotName
+        } else {
+            String.format(Locale.US, "GPS: %.4f, %.4f", spot.latitude, spot.longitude)
+        }
+    }
 
-    Card(
+    val barHeight = 68.dp
+    val leftCapsuleShape = RoundedCornerShape(
+        topStart = 26.dp,
+        bottomStart = 26.dp,
+        topEnd = 8.dp,
+        bottomEnd = 8.dp
+    )
+    val waypointSegmentShape = RoundedCornerShape(8.dp)
+    val mapsSegmentShape = RoundedCornerShape(
+        topStart = 8.dp,
+        bottomStart = 8.dp,
+        topEnd = 26.dp,
+        bottomEnd = 26.dp
+    )
+
+    Row(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
             .testTag("history_spot_${spot.id}"),
-        shape = RoundedCornerShape(20.dp),
-        colors = CardDefaults.cardColors(
-            containerColor = if (spot.isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
-        )
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically
     ) {
-        Column(
+        // Left Main Spot Capsule (matching Home RecentSpotItem look)
+        Surface(
+            onClick = onClick,
             modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 14.dp, vertical = 12.dp)
+                .weight(1f)
+                .height(barHeight)
+                .clip(leftCapsuleShape),
+            shape = leftCapsuleShape,
+            color = if (spot.isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
         ) {
-            // Main Top Row: Icon Capsule + Spot Name & Address + Date
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(start = 13.dp, end = 10.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                // Circular car, underground, geofence, bluetooth, or custom far away icon
                 val isUnderground = spot.isUndergroundFallback
                 val isGeo = spot.isGeofenceEntry
                 val isBt = spot.isBluetoothEntry
                 val isFarAway = spot.isCustomFarAwayEntry
                 Surface(
                     shape = CircleShape,
-                    color = if (spot.isActive) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHighest,
-                    modifier = Modifier.size(38.dp)
+                    color = if (isUnderground || isGeo || isBt || isFarAway || spot.isActive) {
+                        MaterialTheme.colorScheme.primaryContainer
+                    } else {
+                        MaterialTheme.colorScheme.surfaceContainerHighest
+                    },
+                    modifier = Modifier.size(44.dp)
                 ) {
                     Box(contentAlignment = Alignment.Center) {
                         if (isUnderground) {
                             UndergroundParkingIcon(
                                 source = spot.undergroundEntrySource,
-                                modifier = Modifier.size(22.dp),
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                modifier = Modifier.size(24.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         } else if (isFarAway) {
                             CustomFarAwayIcon(
-                                modifier = Modifier.size(20.dp),
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         } else if (isGeo) {
                             GeofenceIcon(
-                                modifier = Modifier.size(20.dp),
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface
+                                modifier = Modifier.size(22.dp),
+                                tint = MaterialTheme.colorScheme.primary
                             )
                         } else if (isBt) {
                             Icon(
                                 imageVector = Icons.Default.Bluetooth,
                                 contentDescription = "Bluetooth Saved Spot",
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(22.dp)
                             )
                         } else {
                             Icon(
                                 imageVector = Icons.Default.DirectionsCar,
                                 contentDescription = null,
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(18.dp)
+                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(20.dp)
                             )
                         }
                     }
@@ -839,39 +923,36 @@ fun HistorySpotCardContent(
 
                 Spacer(modifier = Modifier.width(12.dp))
 
-                Column(modifier = Modifier.weight(1f)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.Center
+                ) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text(
+                            text = displayTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
-                        ) {
-                            Text(
-                                text = spot.spotName,
-                                fontSize = 15.sp,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                        )
+                        if (isPinned) {
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Icon(
+                                imageVector = Icons.Filled.PushPin,
+                                contentDescription = "Pinned",
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(13.dp)
                             )
                         }
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = dateStr,
-                            fontSize = 11.sp,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f)
-                        )
                     }
-
                     Spacer(modifier = Modifier.height(2.dp))
-
                     Text(
-                        text = spot.address.ifBlank { String.format(Locale.US, "GPS: %.5f, %.5f", spot.latitude, spot.longitude) },
-                        fontSize = 12.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = dateStr,
+                        fontSize = 12.5.sp,
+                        fontWeight = FontWeight.Medium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
@@ -884,13 +965,13 @@ fun HistorySpotCardContent(
                         maxDimensionPx = 240
                     )
                     if (thumbBitmap != null) {
-                        Spacer(modifier = Modifier.width(10.dp))
+                        Spacer(modifier = Modifier.width(8.dp))
                         androidx.compose.foundation.Image(
                             bitmap = thumbBitmap,
                             contentDescription = "Parking spot photo",
                             contentScale = androidx.compose.ui.layout.ContentScale.Crop,
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(40.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .clickable { showPhotoViewer = true }
                                 .testTag("history_spot_photo_thumb_${spot.id}")
@@ -904,76 +985,49 @@ fun HistorySpotCardContent(
                     }
                 }
             }
+        }
 
-            Spacer(modifier = Modifier.height(10.dp))
-
-            // Action Buttons: Slimmer Pixel-style tonal action pills + simple pin & share buttons
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
+        // Center Segment: Waypoint Radar Icon Button (matching Edit Menu photo/camera button style)
+        Surface(
+            onClick = onNavigateCompass,
+            shape = waypointSegmentShape,
+            color = MaterialTheme.colorScheme.surfaceContainerHigh,
+            modifier = Modifier
+                .size(width = 50.dp, height = barHeight)
+                .testTag("history_compass_btn_${spot.id}")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(
-                        onClick = onNavigateCompass,
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .testTag("history_compass_btn_${spot.id}")
-                    ) {
-                        Icon(Icons.Default.NearMe, contentDescription = null, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.waypointRadar, fontSize = 11.sp, fontWeight = FontWeight.Medium)
-                    }
+                Icon(
+                    imageVector = Icons.Default.NearMe,
+                    contentDescription = strings.waypointRadar,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                    modifier = Modifier.size(21.dp)
+                )
+            }
+        }
 
-                    Button(
-                        onClick = onNavigateMaps,
-                        shape = RoundedCornerShape(14.dp),
-                        contentPadding = PaddingValues(horizontal = 11.dp, vertical = 4.dp),
-                        modifier = Modifier
-                            .height(32.dp)
-                            .testTag("history_nav_btn_${spot.id}")
-                    ) {
-                        Icon(Icons.Default.Map, contentDescription = null, modifier = Modifier.size(13.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text(strings.googleMaps, fontSize = 11.sp, fontWeight = FontWeight.SemiBold)
-                    }
-                }
-
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(2.dp)
-                ) {
-                    // Small simple pin button
-                    IconButton(
-                        onClick = onTogglePin,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("history_pin_btn_${spot.id}")
-                    ) {
-                        Icon(
-                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                            contentDescription = if (isPinned) "Unpin entry" else "Pin entry to top",
-                            tint = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.6f),
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-
-                    IconButton(
-                        onClick = onShare,
-                        modifier = Modifier
-                            .size(32.dp)
-                            .testTag("history_share_btn_${spot.id}")
-                    ) {
-                        Icon(
-                            Icons.Default.Share,
-                            contentDescription = "Share",
-                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.size(16.dp)
-                        )
-                    }
-                }
+        // Far Right Segment: Google Maps Icon Button (matching Edit Menu right camera button style)
+        Surface(
+            onClick = onNavigateMaps,
+            shape = mapsSegmentShape,
+            color = MaterialTheme.colorScheme.primary,
+            modifier = Modifier
+                .size(width = 50.dp, height = barHeight)
+                .testTag("history_nav_btn_${spot.id}")
+        ) {
+            Box(
+                modifier = Modifier.fillMaxSize(),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Default.Map,
+                    contentDescription = strings.googleMaps,
+                    tint = MaterialTheme.colorScheme.onPrimary,
+                    modifier = Modifier.size(21.dp)
+                )
             }
         }
     }

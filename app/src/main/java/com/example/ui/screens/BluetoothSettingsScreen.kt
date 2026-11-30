@@ -7,6 +7,7 @@ import android.os.Build
 import android.widget.Toast
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
@@ -19,6 +20,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -26,15 +28,16 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.BluetoothSearching
+import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
@@ -45,13 +48,11 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
-import androidx.compose.material3.TextButton
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -64,17 +65,21 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.luminance
 import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
@@ -448,89 +453,199 @@ fun BluetoothSettingsContent(
         }
     }
 
-    // RENAME VEHICLE DIALOG
+    // RENAME VEHICLE DIALOG (Minimal Settings-style floating window)
     if (deviceToRename != null) {
         val targetDev = deviceToRename!!
-        AlertDialog(
-            onDismissRequest = { deviceToRename = null },
-            shape = RoundedCornerShape(28.dp),
-            title = {
-                Text(
-                    "Rename Vehicle",
-                    color = MaterialTheme.colorScheme.onSurface,
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 20.sp
-                )
-            },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                    Text(
-                        text = "Set a custom display name for this vehicle Bluetooth device.",
-                        fontSize = 13.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                    OutlinedTextField(
-                        value = renameInputText,
-                        onValueChange = { renameInputText = it },
-                        label = { Text("Vehicle Name") },
-                        placeholder = { Text("e.g. My Tesla, Work Truck") },
-                        singleLine = true,
-                        shape = RoundedCornerShape(16.dp),
-                        colors = OutlinedTextFieldDefaults.colors(
-                            focusedBorderColor = MaterialTheme.colorScheme.primary,
-                            unfocusedBorderColor = MaterialTheme.colorScheme.outlineVariant
-                        ),
+        val originalBtName = targetDev.originalName.ifBlank { targetDev.name }
+        var isNameFocused by remember { mutableStateOf(false) }
+
+        Dialog(onDismissRequest = { deviceToRename = null }) {
+            Surface(
+                shape = RoundedCornerShape(28.dp),
+                color = MaterialTheme.colorScheme.surfaceContainer,
+                tonalElevation = 6.dp,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("rename_bt_dialog")
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(20.dp),
+                    verticalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    // Settings-style minimal header row
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.primaryContainer,
+                            modifier = Modifier.size(40.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.Bluetooth,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = strings.renameVehicle,
+                                fontSize = 18.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = originalBtName,
+                                fontSize = 12.sp,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+
+                    // Minimal Settings-card tonal text input
+                    Surface(
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                        border = if (isNameFocused) {
+                            BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary)
+                        } else {
+                            null
+                        },
                         modifier = Modifier
                             .fillMaxWidth()
-                            .testTag("rename_bt_input")
-                    )
-                    Text(
-                        text = "Original BT: ${if (targetDev.originalName.isNotBlank()) targetDev.originalName else targetDev.name} • MAC: ${targetDev.address}",
-                        fontSize = 11.sp,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
-                    )
-                }
-            },
-            confirmButton = {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(
-                        onClick = {
-                            val activeName = if (renameInputText.isNotBlank()) renameInputText.trim() else targetDev.name
-                            if (renameInputText.isNotBlank() && renameInputText.trim() != targetDev.name) {
-                                viewModel.renameBluetoothDevice(targetDev.address, renameInputText.trim())
-                            }
-                            viewModel.simulateBluetoothDisconnect(activeName, targetDev.address)
-                            deviceToRename = null
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.testTag("test_disconnect_dialog_btn")
+                            .height(54.dp)
                     ) {
-                        Text("Test Disconnect", fontSize = 12.sp)
-                    }
-                    Button(
-                        onClick = {
-                            if (renameInputText.isNotBlank()) {
-                                viewModel.renameBluetoothDevice(targetDev.address, renameInputText.trim())
+                        Row(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(start = 16.dp, end = 6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier.weight(1f),
+                                contentAlignment = Alignment.CenterStart
+                            ) {
+                                if (renameInputText.isEmpty()) {
+                                    Text(
+                                        text = originalBtName,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.55f),
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                }
+                                BasicTextField(
+                                    value = renameInputText,
+                                    onValueChange = { renameInputText = it },
+                                    singleLine = true,
+                                    textStyle = TextStyle(
+                                        color = MaterialTheme.colorScheme.onSurface,
+                                        fontSize = 15.sp,
+                                        fontWeight = FontWeight.SemiBold
+                                    ),
+                                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .onFocusChanged { isNameFocused = it.isFocused }
+                                        .testTag("rename_bt_input")
+                                )
                             }
-                            deviceToRename = null
-                        },
-                        shape = RoundedCornerShape(20.dp),
-                        modifier = Modifier.testTag("confirm_rename_bt_btn")
+
+                            if (renameInputText.isNotEmpty()) {
+                                IconButton(
+                                    onClick = { renameInputText = "" },
+                                    modifier = Modifier.size(40.dp)
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Default.Close,
+                                        contentDescription = strings.cancel,
+                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    // Dev-only disconnect trigger (hidden during normal use for minimal UI)
+                    if (isBtDisconnectTestEnabled) {
+                        FilledTonalButton(
+                            onClick = {
+                                val activeName = if (renameInputText.isNotBlank()) renameInputText.trim() else targetDev.name
+                                if (renameInputText.isNotBlank() && renameInputText.trim() != targetDev.name) {
+                                    viewModel.renameBluetoothDevice(targetDev.address, renameInputText.trim())
+                                }
+                                viewModel.simulateBluetoothDisconnect(activeName, targetDev.address)
+                                deviceToRename = null
+                            },
+                            shape = RoundedCornerShape(18.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 42.dp)
+                                .testTag("test_disconnect_dialog_btn")
+                        ) {
+                            Text(
+                                text = "Test Disconnect",
+                                fontSize = 13.sp,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+                    }
+
+                    // Balanced single-row Cancel + Save pills
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text("Save", fontWeight = FontWeight.SemiBold)
+                        OutlinedButton(
+                            onClick = { deviceToRename = null },
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 46.dp)
+                        ) {
+                            Text(
+                                text = strings.cancel,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        }
+
+                        Button(
+                            onClick = {
+                                if (renameInputText.isNotBlank()) {
+                                    viewModel.renameBluetoothDevice(targetDev.address, renameInputText.trim())
+                                }
+                                deviceToRename = null
+                            },
+                            shape = RoundedCornerShape(22.dp),
+                            modifier = Modifier
+                                .weight(1.2f)
+                                .heightIn(min = 46.dp)
+                                .testTag("confirm_rename_bt_btn")
+                        ) {
+                            Text(
+                                text = strings.save,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
                     }
                 }
-            },
-            dismissButton = {
-                TextButton(
-                    onClick = { deviceToRename = null },
-                    shape = RoundedCornerShape(20.dp)
-                ) {
-                    Text("Cancel")
-                }
-            },
-            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
-        )
+            }
+        }
     }
 }
 
