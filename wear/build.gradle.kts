@@ -11,8 +11,8 @@ android {
     applicationId = "com.PixelParking.app"
     minSdk = 26
     targetSdk = 36
-    versionCode = 72
-    versionName = "0.74"
+    versionCode = 73
+    versionName = "0.75"
   }
 
   signingConfigs {

@@ -17,8 +17,8 @@ android {
     applicationId = "com.PixelParking.app"
     minSdk = 24
     targetSdk = 36
-    versionCode = 72
-    versionName = "0.74"
+    versionCode = 73
+    versionName = "0.75"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

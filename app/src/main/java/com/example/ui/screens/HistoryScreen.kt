@@ -76,6 +76,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -87,7 +88,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -628,141 +631,310 @@ fun SwipeableHistorySpotRow(
     modifier: Modifier = Modifier
 ) {
     val coroutineScope = rememberCoroutineScope()
-    val offsetX = remember { Animatable(0f) }
-    val maxRightSwipePx = with(LocalDensity.current) { 72.dp.toPx() }
-    val maxLeftSwipePx = with(LocalDensity.current) { 156.dp.toPx() }
+    val density = LocalDensity.current
+    val maxRightSwipePx = with(density) { 72.dp.toPx() }
+    val maxLeftSwipePx = with(density) { 156.dp.toPx() }
+    val edgeSwipeZonePx = with(density) { 30.dp.toPx() }
+    val tabSwitchFlickSpeedPxPerMs = with(density) { 2.2f.dp.toPx() }
     val deleteRed = Color(0xFF92312E)
+
+    // Synchronous float state read ONLY in graphicsLayer, pointerInput, and onClick (0 recompositions during drag!)
+    val currentOffsetXState = remember(spot.id) { mutableFloatStateOf(0f) }
+    val settleJobHolder = remember(spot.id) { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    // 0 = closed, 1 = right-swiped (Delete revealed), -1 = left-swiped (Pin/Share/Edit revealed)
+    // Updated ONLY when the row settles open/closed so clickable(enabled) NEVER flips mid-drag!
+    var openSide by remember(spot.id) { mutableIntStateOf(0) }
+
+    fun animateOffsetTo(target: Float, initialVelocity: Float = 0f) {
+        settleJobHolder[0]?.cancel()
+        openSide = when {
+            target > 0f -> 1
+            target < 0f -> -1
+            else -> 0
+        }
+        val startValue = currentOffsetXState.floatValue
+        if (kotlin.math.abs(startValue - target) < 0.5f && kotlin.math.abs(initialVelocity) < 10f) {
+            currentOffsetXState.floatValue = target
+            return
+        }
+        settleJobHolder[0] = coroutineScope.launch {
+            Animatable(startValue).animateTo(
+                targetValue = target,
+                initialVelocity = initialVelocity,
+                animationSpec = spring(
+                    dampingRatio = 0.84f,
+                    stiffness = 520f
+                )
+            ) {
+                currentOffsetXState.floatValue = value
+            }
+        }
+    }
 
     Box(
         modifier = modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(26.dp))
+            .pointerInput(spot.id) {
+                // Match HorizontalPager / LazyColumn slop exactly so deliberate row slides are never stolen first
+                val slopPx = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = PointerEventPass.Main)
+                    val pointerId = down.id
+                    val downTime = down.uptimeMillis
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    val rowWidth = size.width.toFloat().coerceAtLeast(1f)
+                    val wasAlreadyOpen = kotlin.math.abs(currentOffsetXState.floatValue) > 6f
+
+                    // 1. If the row is closed and the gesture starts in the outer screen-edge bezel zone,
+                    // yield immediately so edge swipes always switch tabs cleanly.
+                    val startedInScreenEdgeZone =
+                        startX < edgeSwipeZonePx || startX > (rowWidth - edgeSwipeZonePx)
+                    if (!wasAlreadyOpen && startedInScreenEdgeZone) {
+                        return@awaitEachGesture
+                    }
+
+                    val velocityTracker = VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    var isRowDragging = false
+                    var yieldedToParent = false
+                    var dragAnchorX = startX
+                    var dragAnchorOffsetX = currentOffsetXState.floatValue
+                    var lastAppliedX = startX
+
+                    while (true) {
+                        val event = awaitPointerEvent(PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) {
+                            if (isRowDragging) {
+                                change.consume()
+                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            break
+                        }
+
+                        if (yieldedToParent) {
+                            continue
+                        }
+
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                        if (!isRowDragging) {
+                            if (change.isConsumed) {
+                                yieldedToParent = true
+                                continue
+                            }
+
+                            val dxFromStart = change.position.x - startX
+                            val dyFromStart = change.position.y - startY
+                            val absDx = kotlin.math.abs(dxFromStart)
+                            val absDy = kotlin.math.abs(dyFromStart)
+
+                            // Wait until the finger moves past touch slop so taps on revealed buttons & card fire cleanly
+                            if (absDx < slopPx && absDy < slopPx) {
+                                continue
+                            }
+
+                            // Vertical scroll -> yield immediately to LazyColumn
+                            if (absDy > absDx * 0.85f) {
+                                yieldedToParent = true
+                                continue
+                            }
+
+                            // If the row is closed, distinguish fast tab-navigation flicks from deliberate row slides
+                            if (!wasAlreadyOpen) {
+                                val elapsedMs = (change.uptimeMillis - downTime).coerceAtLeast(1L)
+                                val initialSpeedPxPerMs = absDx / elapsedMs.toFloat()
+                                if (initialSpeedPxPerMs >= tabSwitchFlickSpeedPxPerMs && elapsedMs < 65L) {
+                                    yieldedToParent = true
+                                    continue
+                                }
+                            }
+
+                            isRowDragging = true
+                            settleJobHolder[0]?.cancel()
+                            dragAnchorX = change.position.x
+                            dragAnchorOffsetX = currentOffsetXState.floatValue
+                            lastAppliedX = change.position.x
+                            change.consume()
+                        } else {
+                            change.consume()
+                            // Filter sub-pixel capacitive jitter when user holds finger still
+                            if (kotlin.math.abs(change.position.x - lastAppliedX) < 0.75f) {
+                                continue
+                            }
+                            lastAppliedX = change.position.x
+                            // Track directly in stationary parent Box coordinate space (zero feedback oscillation!)
+                            val rawNext = dragAnchorOffsetX + (change.position.x - dragAnchorX)
+                            currentOffsetXState.floatValue = when {
+                                rawNext > maxRightSwipePx -> {
+                                    val extra = rawNext - maxRightSwipePx
+                                    maxRightSwipePx + (extra * 0.18f).coerceAtMost(24f)
+                                }
+                                rawNext < -maxLeftSwipePx -> {
+                                    val extra = -maxLeftSwipePx - rawNext
+                                    -maxLeftSwipePx - (extra * 0.18f).coerceAtMost(28f)
+                                }
+                                else -> rawNext
+                            }
+                        }
+                    }
+
+                    if (isRowDragging) {
+                        val offsetNow = currentOffsetXState.floatValue
+                        val velocityX = velocityTracker.calculateVelocity().x
+                        val target = when {
+                            // Swiping/opening to the right (revealing Delete on left)
+                            offsetNow > 0f -> {
+                                if (offsetNow > maxRightSwipePx * 0.45f || velocityX > 550f) {
+                                    maxRightSwipePx
+                                } else {
+                                    0f
+                                }
+                            }
+                            // Swiping/opening to the left (revealing Pin, Share, Edit on right)
+                            offsetNow < 0f -> {
+                                if (offsetNow < -maxLeftSwipePx * 0.38f || velocityX < -550f) {
+                                    -maxLeftSwipePx
+                                } else {
+                                    0f
+                                }
+                            }
+                            else -> 0f
+                        }
+                        animateOffsetTo(target, initialVelocity = velocityX)
+                    }
+                }
+            }
             .testTag("history_spot_row_${spot.id}")
     ) {
-        // Background Action on Left: Delete (revealed when swiped right)
-        if (offsetX.value > 0f) {
-            val leftProgress = (offsetX.value / maxRightSwipePx).coerceIn(0f, 1f)
-            Box(
+        // Background Action on Left: Delete (always mounted and animated in GPU graphicsLayer with 0 recompositions)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = deleteRed,
                 modifier = Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 8.dp),
-                contentAlignment = Alignment.CenterStart
-            ) {
-                Surface(
-                    shape = RoundedCornerShape(16.dp),
-                    color = deleteRed,
-                    modifier = Modifier
-                        .size(46.dp)
-                        .graphicsLayer {
-                            scaleX = 0.5f + 0.5f * leftProgress
-                            scaleY = 0.5f + 0.5f * leftProgress
-                            alpha = leftProgress
-                        }
-                        .clickable {
-                            coroutineScope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                            }
+                    .size(46.dp)
+                    .graphicsLayer {
+                        val p = (currentOffsetXState.floatValue / maxRightSwipePx).coerceIn(0f, 1f)
+                        alpha = p
+                        val s = 0.6f + 0.4f * p
+                        scaleX = s
+                        scaleY = s
+                        translationX = -(1f - p) * 14f
+                    }
+                    .clickable(enabled = openSide == 1) {
+                        if (currentOffsetXState.floatValue > maxRightSwipePx * 0.4f) {
+                            animateOffsetTo(0f)
                             onDelete()
                         }
-                        .testTag("swipe_delete_btn_${spot.id}")
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        Icon(
-                            imageVector = Icons.Default.Delete,
-                            contentDescription = "Delete Spot",
-                            tint = Color.White,
-                            modifier = Modifier.size(20.dp)
-                        )
                     }
+                    .testTag("swipe_delete_btn_${spot.id}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete Spot",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
                 }
             }
         }
 
-        // Background Actions on Right: Pin, Share & Edit (revealed when swiped left)
-        if (offsetX.value < 0f) {
-            val rightProgress = (-offsetX.value / maxLeftSwipePx).coerceIn(0f, 1f)
-            Box(
-                modifier = Modifier
-                    .matchParentSize()
-                    .padding(horizontal = 6.dp),
-                contentAlignment = Alignment.CenterEnd
+        // Background Actions on Right: Pin, Share & Edit (always mounted and animated in GPU graphicsLayer with 0 recompositions)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.graphicsLayer {
+                    val p = (-currentOffsetXState.floatValue / maxLeftSwipePx).coerceIn(0f, 1f)
+                    alpha = p
+                    val s = 0.72f + 0.28f * p
+                    scaleX = s
+                    scaleY = s
+                    translationX = (1f - p) * 18f
+                }
             ) {
-                Row(
-                    horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    modifier = Modifier.graphicsLayer {
-                        scaleX = 0.65f + 0.35f * rightProgress
-                        scaleY = 0.65f + 0.35f * rightProgress
-                        alpha = rightProgress
-                    }
-                ) {
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable {
-                                coroutineScope.launch {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                }
+                val actionsEnabled = openSide == -1
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(enabled = actionsEnabled) {
+                            if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
+                                animateOffsetTo(0f)
                                 onTogglePin()
                             }
-                            .testTag("history_pin_btn_${spot.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                                contentDescription = if (isPinned) "Unpin entry" else "Pin entry to top",
-                                tint = if (isPinned) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
+                        .testTag("history_pin_btn_${spot.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = if (isPinned) Icons.Filled.PushPin else Icons.Outlined.PushPin,
+                            contentDescription = if (isPinned) "Unpin entry" else "Pin entry to top",
+                            tint = if (isPinned) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable {
-                                coroutineScope.launch {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(enabled = actionsEnabled) {
+                            if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
+                                animateOffsetTo(0f)
                                 onShare()
                             }
-                            .testTag("history_share_btn_${spot.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Share,
-                                contentDescription = "Share",
-                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
+                        .testTag("history_share_btn_${spot.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Share,
+                            contentDescription = "Share",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
+                }
 
-                    Surface(
-                        shape = RoundedCornerShape(16.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        modifier = Modifier
-                            .size(44.dp)
-                            .clickable {
-                                coroutineScope.launch {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                }
+                Surface(
+                    shape = RoundedCornerShape(16.dp),
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .clickable(enabled = actionsEnabled) {
+                            if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
+                                animateOffsetTo(0f)
                                 onEdit()
                             }
-                            .testTag("swipe_edit_btn_${spot.id}")
-                    ) {
-                        Box(contentAlignment = Alignment.Center) {
-                            Icon(
-                                imageVector = Icons.Default.Edit,
-                                contentDescription = "Edit Spot Details",
-                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.size(18.dp)
-                            )
                         }
+                        .testTag("swipe_edit_btn_${spot.id}")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Icon(
+                            imageVector = Icons.Default.Edit,
+                            contentDescription = "Edit Spot Details",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(18.dp)
+                        )
                     }
                 }
             }
@@ -776,35 +948,16 @@ fun SwipeableHistorySpotRow(
             onNavigateMaps = onNavigateMaps,
             onNavigateCompass = onNavigateCompass,
             onShare = onShare,
-            onClick = onEdit,
+            onClick = {
+                if (kotlin.math.abs(currentOffsetXState.floatValue) > 8f) {
+                    animateOffsetTo(0f)
+                } else {
+                    onEdit()
+                }
+            },
             modifier = Modifier
-                .offset { IntOffset(offsetX.value.roundToInt(), 0) }
-                .pointerInput(spot.id) {
-                    detectHorizontalDragGestures(
-                        onHorizontalDrag = { change, dragAmount ->
-                            change.consume()
-                            val target = (offsetX.value + dragAmount).coerceIn(-maxLeftSwipePx, maxRightSwipePx)
-                            coroutineScope.launch {
-                                offsetX.snapTo(target)
-                            }
-                        },
-                        onDragEnd = {
-                            coroutineScope.launch {
-                                if (offsetX.value > maxRightSwipePx * 0.45f) {
-                                    offsetX.animateTo(maxRightSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                } else if (offsetX.value < -maxLeftSwipePx * 0.35f) {
-                                    offsetX.animateTo(-maxLeftSwipePx, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                } else {
-                                    offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                                }
-                            }
-                        },
-                        onDragCancel = {
-                            coroutineScope.launch {
-                                offsetX.animateTo(0f, spring(dampingRatio = 0.8f, stiffness = 400f))
-                            }
-                        }
-                    )
+                .graphicsLayer {
+                    translationX = currentOffsetXState.floatValue
                 }
         )
     }
@@ -836,28 +989,29 @@ fun HistorySpotCardContent(
     }
 
     val barHeight = 68.dp
-    val leftCapsuleShape = RoundedCornerShape(
-        topStart = 26.dp,
-        bottomStart = 26.dp,
+    val actionButtonSize = 46.dp
+    val leftCapsuleShape = RoundedCornerShape(26.dp)
+    val waypointSegmentShape = RoundedCornerShape(
+        topStart = 16.dp,
+        bottomStart = 16.dp,
         topEnd = 8.dp,
         bottomEnd = 8.dp
     )
-    val waypointSegmentShape = RoundedCornerShape(8.dp)
     val mapsSegmentShape = RoundedCornerShape(
         topStart = 8.dp,
         bottomStart = 8.dp,
-        topEnd = 26.dp,
-        bottomEnd = 26.dp
+        topEnd = 16.dp,
+        bottomEnd = 16.dp
     )
 
     Row(
         modifier = modifier
             .fillMaxWidth()
             .testTag("history_spot_${spot.id}"),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        // Left Main Spot Capsule (matching Home RecentSpotItem look)
+        // Left Main Spot Capsule (matching Home RecentSpotItem look with fully rounded corners)
         Surface(
             onClick = onClick,
             modifier = Modifier
@@ -987,47 +1141,53 @@ fun HistorySpotCardContent(
             }
         }
 
-        // Center Segment: Waypoint Radar Icon Button (matching Edit Menu photo/camera button style)
-        Surface(
-            onClick = onNavigateCompass,
-            shape = waypointSegmentShape,
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            modifier = Modifier
-                .size(width = 50.dp, height = barHeight)
-                .testTag("history_compass_btn_${spot.id}")
+        // Paired Compact Segmented Action Buttons (Waypoint + Google Maps, each sized like the 46dp Delete button)
+        Row(
+            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            verticalAlignment = Alignment.CenterVertically
         ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+            // Left Segment: Waypoint Radar Icon Button (rounded far-left corners + inner seam)
+            Surface(
+                onClick = onNavigateCompass,
+                shape = waypointSegmentShape,
+                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                modifier = Modifier
+                    .size(actionButtonSize)
+                    .testTag("history_compass_btn_${spot.id}")
             ) {
-                Icon(
-                    imageVector = Icons.Default.NearMe,
-                    contentDescription = strings.waypointRadar,
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                    modifier = Modifier.size(21.dp)
-                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NearMe,
+                        contentDescription = strings.waypointRadar,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
-        }
 
-        // Far Right Segment: Google Maps Icon Button (matching Edit Menu right camera button style)
-        Surface(
-            onClick = onNavigateMaps,
-            shape = mapsSegmentShape,
-            color = MaterialTheme.colorScheme.primary,
-            modifier = Modifier
-                .size(width = 50.dp, height = barHeight)
-                .testTag("history_nav_btn_${spot.id}")
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
+            // Right Segment: Google Maps Icon Button (inner seam + rounded outer right corners)
+            Surface(
+                onClick = onNavigateMaps,
+                shape = mapsSegmentShape,
+                color = MaterialTheme.colorScheme.primary,
+                modifier = Modifier
+                    .size(actionButtonSize)
+                    .testTag("history_nav_btn_${spot.id}")
             ) {
-                Icon(
-                    imageVector = Icons.Default.Map,
-                    contentDescription = strings.googleMaps,
-                    tint = MaterialTheme.colorScheme.onPrimary,
-                    modifier = Modifier.size(21.dp)
-                )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Map,
+                        contentDescription = strings.googleMaps,
+                        tint = MaterialTheme.colorScheme.onPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
             }
         }
     }

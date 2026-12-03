@@ -191,11 +191,7 @@ data class AppStrings(
     val checkWhatsNew: String = "Check Whats New",
     val checkWhatsNewSubtitle: String = "See recent features and improvements in this release",
     val whatsNewMessage: String =
-        "• Big improvements and optimization on the Walk Away feature\n" +
-        "• Redesigned interface of the history tab map\n" +
-        "• Added user data backup option in the about window\n" +
-        "• Animation improvements\n" +
-        "• Bug fixes",
+        "Finally the Walk Away feature is stable and power efficient so feel free to try it out :)",
 
     // Sub-groups to avoid hitting the 254 parameter limit
     val timerStrings: TimerStrings = TimerStrings(),
@@ -625,7 +621,7 @@ val EnglishStrings = AppStrings(
     sunScheduleTitle = "Sunrise & Sunset Schedule",
     sunScheduleSubtitle = "Makes automatic light dark theming independent from the system.",
     oledMode = "Pure Black",
-    oledSubtitle = "Deep black backgrounds for AMOLED screens",
+    oledSubtitle = "Deep black background for AMOLED screens",
     smoothThemeTransition = "Smooth Transition",
     smoothThemeTransitionSubtitle = "Hardware-accelerated cross-fade optimized for 60 to 144 Hz displays",
     dynamicColor = "Dynamic Color",
@@ -664,7 +660,7 @@ val EnglishStrings = AppStrings(
     clearSpotsSubtitle = "Remove all recorded parking entries",
     historyClearedToast = "Parking history cleared",
     aboutSection = "About Pixel Parking",
-    appVersion = "Version 0.65 • Material You",
+    appVersion = "Version 0.75 • Material You",
     sourceCodeGitHub = "Source Code on GitHub",
     sourceCodeSubtitle = "github.com/ChadRat/Pixel-Parking",
     licenseTitle = "GNU General Public License v3.0",
@@ -850,7 +846,7 @@ val GreekStrings = AppStrings(
     clearSpotsSubtitle = "Διαγραφή όλων των καταγεγραμμένων θέσεων",
     historyClearedToast = "Το ιστορικό στάθμευσης διαγράφηκε",
     aboutSection = "Σχετικά με το Pixel Parking",
-    appVersion = "Έκδοση 0.65 • Material You",
+    appVersion = "Έκδοση 0.75 • Material You",
     sourceCodeGitHub = "Πηγαίος Κώδικας στο GitHub",
     sourceCodeSubtitle = "github.com/ChadRat/Pixel-Parking",
     licenseTitle = "GNU General Public License v3.0",
@@ -881,11 +877,7 @@ val GreekStrings = AppStrings(
     checkWhatsNew = "Δείτε τι νέο υπάρχει",
     checkWhatsNewSubtitle = "Δείτε τα νέα χαρακτηριστικά και τις βελτιώσεις της έκδοσης",
     whatsNewMessage =
-        "• Μεγάλες βελτιώσεις και βελτιστοποίηση στη λειτουργία Walk Away\n" +
-        "• Επανασχεδιασμένη διεπαφή του χάρτη στην καρτέλα Ιστορικού\n" +
-        "• Προστέθηκε επιλογή αντιγράφου ασφαλείας δεδομένων χρήστη στο παράθυρο Σχετικά\n" +
-        "• Βελτιώσεις στα κινούμενα σχέδια\n" +
-        "• Διορθώσεις bugs",
+        "Επιτέλους η λειτουργία Walk Away είναι σταθερή και οικονομική σε μπαταρία, οπότε δοκιμάστε την ελεύθερα :)",
 
     timerStrings = TimerStrings(
         parkingTimerTitle = "Χρονόμετρο Στάθμευσης",

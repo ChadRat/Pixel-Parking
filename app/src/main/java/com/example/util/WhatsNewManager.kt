@@ -27,11 +27,7 @@ object WhatsNewManager {
      * Default What's New message for the latest version.
      */
     const val CURRENT_MESSAGE: String =
-        "• Big improvements and optimization on the Walk Away feature\n" +
-        "• Redesigned interface of the history tab map\n" +
-        "• Added user data backup option in the about window\n" +
-        "• Animation improvements\n" +
-        "• Bug fixes"
+        "Finally the Walk Away feature is stable and power efficient so feel free to try it out :)"
 
     private val _showWhatsNewEvent = MutableSharedFlow<String>(
         replay = 0,

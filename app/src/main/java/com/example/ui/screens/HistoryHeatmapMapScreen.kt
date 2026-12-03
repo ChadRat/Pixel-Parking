@@ -27,6 +27,7 @@ import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculateCentroid
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
@@ -58,6 +59,7 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Bluetooth
 import androidx.compose.material.icons.filled.CheckCircleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Map
@@ -66,6 +68,7 @@ import androidx.compose.material.icons.filled.MyLocation
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Place
+import androidx.compose.material.icons.filled.Share
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -303,6 +306,8 @@ fun HistoryHeatmapMapScreen(
 
     var mapCanvasRootOffset by remember { mutableStateOf(Offset.Zero) }
     var mapCanvasSizePx by remember { mutableStateOf(Size(1080f, 1920f)) }
+    val visibleMapHeightPxState = remember { mutableFloatStateOf(1600f) }
+    val mapCenterYState = remember { mutableFloatStateOf(800f) }
     val mapGraphicsLayer = rememberGraphicsLayer()
     val useHardwareLensShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
     val backBtnLensBuffer = remember { MapLensButtonBuffer() }
@@ -570,7 +575,7 @@ fun HistoryHeatmapMapScreen(
         val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
         val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
         val localVpCx = (mapCanvasSizePx.width * 0.5f) - localLeftPx
-        val localVpCy = (mapCanvasSizePx.height * 0.5f) - localTopPx
+        val localVpCy = mapCenterYState.floatValue - localTopPx
 
         lensBuffer.drawWarpedMapBackground(
             targetScope = this,
@@ -710,7 +715,8 @@ fun HistoryHeatmapMapScreen(
                     val drawZoom = zoomState.floatValue
                     val gen = tileLoadGenerationState.intValue
                     val anim = selectedSpotAnimElapsedSec.floatValue
-                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && anim.isFinite() && morphTick.isFinite()) {
+                    val drawMapCy = mapCenterYState.floatValue
+                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && anim.isFinite() && drawMapCy.isFinite() && morphTick.isFinite()) {
                         if (mapGraphicsLayer.size.width > 0 && mapGraphicsLayer.size.height > 0) {
                             val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
                             val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
@@ -972,12 +978,14 @@ fun HistoryHeatmapMapScreen(
 
         val visibleMapHeightPx = (screenHeightPx - with(density) { sheetHeight.toPx() }).coerceAtLeast(120f)
         val mapCenterX = screenWidthPx / 2f
-        val mapCenterY = screenHeightPx / 2f
+        val mapCenterY = visibleMapHeightPx / 2f
+        visibleMapHeightPxState.floatValue = visibleMapHeightPx
+        mapCenterYState.floatValue = mapCenterY
         val currentMapCenterX by rememberUpdatedState(mapCenterX)
         val currentMapCenterY by rememberUpdatedState(mapCenterY)
 
         // Throttled off-main-thread calculation of visible spots for the bottom sheet
-        // Uses snapshotFlow so camera gestures NEVER recompose BoxWithConstraints!
+        // Uses snapshotFlow so camera gestures and sheet animations NEVER restart LaunchedEffect!
         var visibleSpots by remember(spots) {
             val initLat = centerLatState.doubleValue
             val initLng = centerLngState.doubleValue
@@ -998,11 +1006,21 @@ fun HistoryHeatmapMapScreen(
             )
         }
 
-        LaunchedEffect(spots, screenWidthPx, visibleMapHeightPx) {
+        LaunchedEffect(spots, screenWidthPx) {
             snapshotFlow {
-                Triple(centerLatState.doubleValue, centerLngState.doubleValue, zoomState.floatValue)
-            }.collectLatest { (snapLat, snapLng, snapZoom) ->
-                delay(90)
+                val snapLat = centerLatState.doubleValue
+                val snapLng = centerLngState.doubleValue
+                val snapZoom = zoomState.floatValue
+                val snapVisH = visibleMapHeightPxState.floatValue
+                val snapCenterY = mapCenterYState.floatValue
+                doubleArrayOf(snapLat, snapLng, snapZoom.toDouble(), snapVisH.toDouble(), snapCenterY.toDouble())
+            }.collectLatest { snap ->
+                delay(60)
+                val snapLat = snap[0]
+                val snapLng = snap[1]
+                val snapZoom = snap[2].toFloat()
+                val snapVisH = snap[3].toFloat()
+                val snapCenterY = snap[4].toFloat()
                 val filtered = withContext(Dispatchers.Default) {
                     spots.filter { spot ->
                         val pt = latLngToScreenPx(
@@ -1012,9 +1030,9 @@ fun HistoryHeatmapMapScreen(
                             centerLng = snapLng,
                             zoom = snapZoom,
                             viewportCenterX = mapCenterX,
-                            viewportCenterY = mapCenterY
+                            viewportCenterY = snapCenterY
                         )
-                        pt.x in -24f..(screenWidthPx + 24f) && pt.y in -24f..(visibleMapHeightPx + 24f)
+                        pt.x in -24f..(screenWidthPx + 24f) && pt.y in -24f..(snapVisH + 24f)
                     }.sortedByDescending { it.timestamp }
                 }
                 visibleSpots = filtered
@@ -2833,6 +2851,15 @@ fun HistoryHeatmapMapScreen(
                                     },
                                     onOpenGoogleMaps = {
                                         viewModel.openGoogleMapsNavigation(context, spot)
+                                    },
+                                    onShare = {
+                                        viewModel.shareParkingLocation(context, spot, linkOnly = true)
+                                    },
+                                    onDelete = {
+                                        if (selectedSpot?.id == spot.id) {
+                                            selectedSpot = null
+                                        }
+                                        viewModel.deleteSpot(spot.id)
                                     }
                                 )
                             }
@@ -2855,11 +2882,45 @@ private fun HistoryMapSpotSheetCard(
     isOled: Boolean = false,
     onFocusOnMap: () -> Unit,
     onNavigateWaypoint: () -> Unit,
-    onOpenGoogleMaps: () -> Unit
+    onOpenGoogleMaps: () -> Unit,
+    onShare: () -> Unit = {},
+    onDelete: () -> Unit = {}
 ) {
     val strings = LocalAppStrings.current
+    val coroutineScope = rememberCoroutineScope()
+    val currentOffsetXState = remember(spot.id) { mutableFloatStateOf(0f) }
+    val settleJobHolder = remember(spot.id) { arrayOfNulls<kotlinx.coroutines.Job>(1) }
+    var openSide by remember(spot.id) { mutableIntStateOf(0) }
+    val density = LocalDensity.current
+    val maxRightSwipePx = with(density) { 72.dp.toPx() }
+    val maxLeftSwipePx = with(density) { 64.dp.toPx() }
+    val deleteRed = Color(0xFF92312E)
+
+    fun animateOffsetTo(target: Float, initialVelocity: Float = 0f) {
+        settleJobHolder[0]?.cancel()
+        openSide = when {
+            target > 0f -> 1
+            target < 0f -> -1
+            else -> 0
+        }
+        val startValue = currentOffsetXState.floatValue
+        if (kotlin.math.abs(startValue - target) < 0.5f && kotlin.math.abs(initialVelocity) < 10f) {
+            currentOffsetXState.floatValue = target
+            return
+        }
+        settleJobHolder[0] = coroutineScope.launch {
+            Animatable(startValue).animateTo(
+                targetValue = target,
+                initialVelocity = initialVelocity,
+                animationSpec = spring(dampingRatio = 0.84f, stiffness = 520f)
+            ) {
+                currentOffsetXState.floatValue = value
+            }
+        }
+    }
+
     val timeStr = remember(spot.timestamp) {
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
+        SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
     }
     val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
@@ -2906,185 +2967,383 @@ private fun HistoryMapSpotSheetCard(
     val tonalIconTint = if (!isDark) Color(0xFF2C2219) else Color(0xFFF3DFC1)
 
     val barHeight = 68.dp
-    val leftCapsuleShape = RoundedCornerShape(
-        topStart = 26.dp,
-        bottomStart = 26.dp,
+    val actionButtonSize = 46.dp
+    val leftCapsuleShape = RoundedCornerShape(26.dp)
+    val waypointSegmentShape = RoundedCornerShape(
+        topStart = 16.dp,
+        bottomStart = 16.dp,
         topEnd = 8.dp,
         bottomEnd = 8.dp
     )
-    val waypointSegmentShape = RoundedCornerShape(8.dp)
     val mapsSegmentShape = RoundedCornerShape(
         topStart = 8.dp,
         bottomStart = 8.dp,
-        topEnd = 26.dp,
-        bottomEnd = 26.dp
+        topEnd = 16.dp,
+        bottomEnd = 16.dp
     )
 
-    Row(
+    Box(
         modifier = Modifier
             .fillMaxWidth()
-            .testTag("history_map_spot_card_${spot.id}"),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        // Left Main Spot Capsule (matching Home RecentSpotItem look)
-        Surface(
-            onClick = onFocusOnMap,
-            shape = leftCapsuleShape,
-            color = cardBg,
-            modifier = Modifier
-                .weight(1f)
-                .height(barHeight)
-                .then(
-                    if (isSelected) {
-                        Modifier.border(1.5.dp, borderColor, leftCapsuleShape)
-                    } else {
-                        Modifier
-                    }
-                )
-                .clip(leftCapsuleShape)
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 13.dp, end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Surface(
-                    shape = CircleShape,
-                    color = iconCircleBg,
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isUnderground) {
-                            UndergroundParkingIcon(
-                                source = spot.undergroundEntrySource,
-                                modifier = Modifier.size(24.dp),
-                                tint = iconTint
-                            )
-                        } else if (isFarAway) {
-                            CustomFarAwayIcon(
-                                modifier = Modifier.size(22.dp),
-                                tint = iconTint
-                            )
-                        } else if (isGeo) {
-                            GeofenceIcon(
-                                modifier = Modifier.size(22.dp),
-                                tint = iconTint
-                            )
-                        } else if (isBt) {
-                            Icon(
-                                imageVector = Icons.Default.Bluetooth,
-                                contentDescription = "Bluetooth Saved Spot",
-                                tint = iconTint,
-                                modifier = Modifier.size(22.dp)
-                            )
+            .clip(RoundedCornerShape(26.dp))
+            .pointerInput(spot.id) {
+                val slopPx = viewConfiguration.touchSlop
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false, pass = androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                    val pointerId = down.id
+                    val startX = down.position.x
+                    val startY = down.position.y
+                    val velocityTracker = androidx.compose.ui.input.pointer.util.VelocityTracker()
+                    velocityTracker.addPosition(down.uptimeMillis, down.position)
+
+                    var isRowDragging = false
+                    var yieldedToParent = false
+                    var dragAnchorX = startX
+                    var dragAnchorOffsetX = currentOffsetXState.floatValue
+                    var lastAppliedX = startX
+
+                    while (true) {
+                        val event = awaitPointerEvent(androidx.compose.ui.input.pointer.PointerEventPass.Main)
+                        val change = event.changes.firstOrNull { it.id == pointerId } ?: break
+                        if (!change.pressed) {
+                            if (isRowDragging) {
+                                change.consume()
+                            }
+                            velocityTracker.addPosition(change.uptimeMillis, change.position)
+                            break
+                        }
+
+                        if (yieldedToParent) continue
+
+                        velocityTracker.addPosition(change.uptimeMillis, change.position)
+
+                        if (!isRowDragging) {
+                            if (change.isConsumed) {
+                                yieldedToParent = true
+                                continue
+                            }
+                            val dxFromStart = change.position.x - startX
+                            val dyFromStart = change.position.y - startY
+                            val absDx = kotlin.math.abs(dxFromStart)
+                            val absDy = kotlin.math.abs(dyFromStart)
+
+                            if (absDx < slopPx && absDy < slopPx) continue
+
+                            if (absDy > absDx * 0.85f) {
+                                yieldedToParent = true
+                                continue
+                            }
+
+                            isRowDragging = true
+                            settleJobHolder[0]?.cancel()
+                            dragAnchorX = change.position.x
+                            dragAnchorOffsetX = currentOffsetXState.floatValue
+                            lastAppliedX = change.position.x
+                            change.consume()
                         } else {
-                            Icon(
-                                imageVector = Icons.Default.DirectionsCar,
-                                contentDescription = null,
-                                tint = iconTint,
-                                modifier = Modifier.size(20.dp)
+                            change.consume()
+                            if (kotlin.math.abs(change.position.x - lastAppliedX) < 0.75f) continue
+                            lastAppliedX = change.position.x
+                            val rawNext = dragAnchorOffsetX + (change.position.x - dragAnchorX)
+                            currentOffsetXState.floatValue = when {
+                                rawNext > maxRightSwipePx -> {
+                                    val extra = rawNext - maxRightSwipePx
+                                    maxRightSwipePx + (extra * 0.18f).coerceAtMost(24f)
+                                }
+                                rawNext < -maxLeftSwipePx -> {
+                                    val extra = -maxLeftSwipePx - rawNext
+                                    -maxLeftSwipePx - (extra * 0.18f).coerceAtMost(24f)
+                                }
+                                else -> rawNext
+                            }
+                        }
+                    }
+
+                    if (isRowDragging) {
+                        val offsetNow = currentOffsetXState.floatValue
+                        val velocityX = velocityTracker.calculateVelocity().x
+                        val target = when {
+                            offsetNow > 0f -> {
+                                if (offsetNow > maxRightSwipePx * 0.42f || velocityX > 520f) {
+                                    maxRightSwipePx
+                                } else {
+                                    0f
+                                }
+                            }
+                            offsetNow < 0f -> {
+                                if (offsetNow < -maxLeftSwipePx * 0.38f || velocityX < -520f) {
+                                    -maxLeftSwipePx
+                                } else {
+                                    0f
+                                }
+                            }
+                            else -> 0f
+                        }
+                        animateOffsetTo(target, initialVelocity = velocityX)
+                    }
+                }
+            }
+            .testTag("history_map_spot_card_${spot.id}")
+    ) {
+        // Background Action on Left: Delete (revealed when swiped right)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.CenterStart
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = deleteRed,
+                modifier = Modifier
+                    .size(46.dp)
+                    .graphicsLayer {
+                        val p = (currentOffsetXState.floatValue / maxRightSwipePx).coerceIn(0f, 1f)
+                        alpha = p
+                        val s = 0.6f + 0.4f * p
+                        scaleX = s
+                        scaleY = s
+                        translationX = -(1f - p) * 14f
+                    }
+                    .clickable(enabled = openSide == 1) {
+                        if (currentOffsetXState.floatValue > maxRightSwipePx * 0.4f) {
+                            animateOffsetTo(0f)
+                            onDelete()
+                        }
+                    }
+                    .testTag("map_swipe_delete_btn_${spot.id}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Delete,
+                        contentDescription = "Delete Spot",
+                        tint = Color.White,
+                        modifier = Modifier.size(20.dp)
+                    )
+                }
+            }
+        }
+
+        // Background Action on Right: Share only (no Edit or Pin buttons on Map entries)
+        Box(
+            modifier = Modifier
+                .matchParentSize()
+                .padding(horizontal = 6.dp),
+            contentAlignment = Alignment.CenterEnd
+        ) {
+            Surface(
+                shape = RoundedCornerShape(16.dp),
+                color = tonalBtnBg,
+                modifier = Modifier
+                    .size(44.dp)
+                    .graphicsLayer {
+                        val p = (-currentOffsetXState.floatValue / maxLeftSwipePx).coerceIn(0f, 1f)
+                        alpha = p
+                        val s = 0.72f + 0.28f * p
+                        scaleX = s
+                        scaleY = s
+                        translationX = (1f - p) * 16f
+                    }
+                    .clickable(enabled = openSide == -1) {
+                        if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
+                            animateOffsetTo(0f)
+                            onShare()
+                        }
+                    }
+                    .testTag("map_history_share_btn_${spot.id}")
+            ) {
+                Box(contentAlignment = Alignment.Center) {
+                    Icon(
+                        imageVector = Icons.Default.Share,
+                        contentDescription = "Share",
+                        tint = tonalIconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+        }
+
+        // Foreground Map Entry Row (matching History tab entry look)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .graphicsLayer {
+                    translationX = currentOffsetXState.floatValue
+                },
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            // Left Main Spot Capsule (matching History & Home capsule with fully rounded corners)
+            Surface(
+                onClick = {
+                    if (kotlin.math.abs(currentOffsetXState.floatValue) > 8f) {
+                        animateOffsetTo(0f)
+                    } else {
+                        onFocusOnMap()
+                    }
+                },
+                shape = leftCapsuleShape,
+                color = cardBg,
+                modifier = Modifier
+                    .weight(1f)
+                    .height(barHeight)
+                    .then(
+                        if (isSelected) {
+                            Modifier.border(1.5.dp, borderColor, leftCapsuleShape)
+                        } else {
+                            Modifier
+                        }
+                    )
+                    .clip(leftCapsuleShape)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(start = 13.dp, end = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Surface(
+                        shape = CircleShape,
+                        color = iconCircleBg,
+                        modifier = Modifier.size(44.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            if (isUnderground) {
+                                UndergroundParkingIcon(
+                                    source = spot.undergroundEntrySource,
+                                    modifier = Modifier.size(24.dp),
+                                    tint = iconTint
+                                )
+                            } else if (isFarAway) {
+                                CustomFarAwayIcon(
+                                    modifier = Modifier.size(22.dp),
+                                    tint = iconTint
+                                )
+                            } else if (isGeo) {
+                                GeofenceIcon(
+                                    modifier = Modifier.size(22.dp),
+                                    tint = iconTint
+                                )
+                            } else if (isBt) {
+                                Icon(
+                                    imageVector = Icons.Default.Bluetooth,
+                                    contentDescription = "Bluetooth Saved Spot",
+                                    tint = iconTint,
+                                    modifier = Modifier.size(22.dp)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Default.DirectionsCar,
+                                    contentDescription = null,
+                                    tint = iconTint,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(12.dp))
+
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.Center
+                    ) {
+                        Text(
+                            text = displayTitle,
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.Bold,
+                            color = titleColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = timeStr,
+                            fontSize = 12.5.sp,
+                            fontWeight = FontWeight.Medium,
+                            color = timeColor,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+
+                    if (!spot.photoUri.isNullOrBlank()) {
+                        var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
+                        val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
+                            photoUri = spot.photoUri,
+                            maxDimensionPx = 256
+                        )
+                        if (thumbBitmap != null) {
+                            Spacer(modifier = Modifier.width(8.dp))
+                            androidx.compose.foundation.Image(
+                                bitmap = thumbBitmap,
+                                contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
+                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
+                                modifier = Modifier
+                                    .size(40.dp)
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .clickable { showPhotoViewer = true }
+                                    .testTag("history_map_spot_photo_thumb_${spot.id}")
+                            )
+                        }
+                        if (showPhotoViewer) {
+                            com.example.ui.components.SpotPhotoLightboxDialog(
+                                photoUri = spot.photoUri,
+                                onDismiss = { showPhotoViewer = false }
                             )
                         }
                     }
                 }
+            }
 
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
+            // Paired Compact Segmented Action Buttons (Waypoint + Google Maps, each sized like the 46dp Delete button)
+            Row(
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                // Left Segment: Waypoint Radar Icon Button (rounded far-left corners + inner seam)
+                Surface(
+                    onClick = onNavigateWaypoint,
+                    shape = waypointSegmentShape,
+                    color = tonalBtnBg,
+                    modifier = Modifier
+                        .size(actionButtonSize)
+                        .testTag("history_map_waypoint_btn_${spot.id}")
                 ) {
-                    Text(
-                        text = displayTitle,
-                        fontSize = 15.sp,
-                        fontWeight = FontWeight.Bold,
-                        color = titleColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = timeStr,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = timeColor,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (!spot.photoUri.isNullOrBlank()) {
-                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
-                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
-                        photoUri = spot.photoUri,
-                        maxDimensionPx = 256
-                    )
-                    if (thumbBitmap != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        androidx.compose.foundation.Image(
-                            bitmap = thumbBitmap,
-                            contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showPhotoViewer = true }
-                                .testTag("history_map_spot_photo_thumb_${spot.id}")
-                        )
-                    }
-                    if (showPhotoViewer) {
-                        com.example.ui.components.SpotPhotoLightboxDialog(
-                            photoUri = spot.photoUri,
-                            onDismiss = { showPhotoViewer = false }
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.NearMe,
+                            contentDescription = strings.waypointRadar,
+                            tint = tonalIconTint,
+                            modifier = Modifier.size(18.dp)
                         )
                     }
                 }
-            }
-        }
 
-        // Center Segment: Waypoint Radar Icon Button (Edit Menu segmented button style)
-        Surface(
-            onClick = onNavigateWaypoint,
-            shape = waypointSegmentShape,
-            color = tonalBtnBg,
-            modifier = Modifier
-                .size(width = 50.dp, height = barHeight)
-                .testTag("history_map_waypoint_btn_${spot.id}")
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.NearMe,
-                    contentDescription = strings.waypointRadar,
-                    tint = tonalIconTint,
-                    modifier = Modifier.size(21.dp)
-                )
-            }
-        }
-
-        // Far Right Segment: Google Maps Icon Button (Edit Menu right segmented button style)
-        Surface(
-            onClick = onOpenGoogleMaps,
-            shape = mapsSegmentShape,
-            color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
-            modifier = Modifier
-                .size(width = 50.dp, height = barHeight)
-                .testTag("history_map_gmaps_btn_${spot.id}")
-        ) {
-            Box(
-                modifier = Modifier.fillMaxSize(),
-                contentAlignment = Alignment.Center
-            ) {
-                Icon(
-                    imageVector = Icons.Default.Map,
-                    contentDescription = strings.googleMaps,
-                    tint = if (!isDark) Color.White else Color(0xFF23170B),
-                    modifier = Modifier.size(21.dp)
-                )
+                // Right Segment: Google Maps Icon Button (inner seam + rounded outer right corners)
+                Surface(
+                    onClick = onOpenGoogleMaps,
+                    shape = mapsSegmentShape,
+                    color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
+                    modifier = Modifier
+                        .size(actionButtonSize)
+                        .testTag("history_map_gmaps_btn_${spot.id}")
+                ) {
+                    Box(
+                        modifier = Modifier.fillMaxSize(),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Map,
+                            contentDescription = strings.googleMaps,
+                            tint = if (!isDark) Color.White else Color(0xFF23170B),
+                            modifier = Modifier.size(18.dp)
+                        )
+                    }
+                }
             }
         }
     }
@@ -3135,6 +3394,8 @@ private object GooglePhotosHeatmapRenderer {
     private var lastCenterLat = Double.NaN
     private var lastCenterLng = Double.NaN
     private var lastZoom = Float.NaN
+    private var lastViewportCenterX = Float.NaN
+    private var lastViewportCenterY = Float.NaN
     private var lastSpotsSize = -1
     private var lastFirstSpotId = -1L
     private var lastCanvasW = -1
@@ -3195,7 +3456,9 @@ private object GooglePhotosHeatmapRenderer {
             firstId == lastFirstSpotId &&
             abs(zoom - lastZoom) < 0.002f &&
             abs(centerLat - lastCenterLat) < 1e-7 &&
-            abs(centerLng - lastCenterLng) < 1e-7
+            abs(centerLng - lastCenterLng) < 1e-7 &&
+            abs(viewportCenterX - lastViewportCenterX) < 0.5f &&
+            abs(viewportCenterY - lastViewportCenterY) < 0.5f
         ) {
             drawImage(
                 image = cachedImg,
@@ -3302,6 +3565,8 @@ private object GooglePhotosHeatmapRenderer {
         lastCenterLat = centerLat
         lastCenterLng = centerLng
         lastZoom = zoom
+        lastViewportCenterX = viewportCenterX
+        lastViewportCenterY = viewportCenterY
         lastSpotsSize = spots.size
         lastFirstSpotId = firstId
         lastCanvasW = canvasW
@@ -3436,6 +3701,14 @@ private object GooglePhotosHeatmapRenderer {
         }
 
         if (dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY || maxDensity <= 0.002f) {
+            if (prevDirtyMaxX >= prevDirtyMinX && prevMaxY >= prevMinY) {
+                val bmp = offscreenBitmap
+                if (bmp != null) {
+                    val clearRows = prevMaxY - prevMinY + 1
+                    bmp.setPixels(pixelBuffer, prevMinY * gridW, gridW, 0, prevMinY, gridW, clearRows)
+                    cachedImageBitmap = bmp.asImageBitmap()
+                }
+            }
             prevDirtyMinX = 0
             prevDirtyMaxX = -1
             prevDirtyMinY = 0
@@ -3511,6 +3784,8 @@ private object GooglePhotosHeatmapRenderer {
         lastCenterLat = Double.NaN
         lastCenterLng = Double.NaN
         lastZoom = Float.NaN
+        lastViewportCenterX = Float.NaN
+        lastViewportCenterY = Float.NaN
         lastSpotsSize = -1
         lastFirstSpotId = -1L
         lastCanvasW = -1
