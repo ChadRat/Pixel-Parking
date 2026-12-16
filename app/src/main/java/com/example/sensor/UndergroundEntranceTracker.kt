@@ -146,6 +146,28 @@ object UndergroundEntranceTracker {
     @Volatile
     private var consecutiveCleanOutdoorFixesAfterPending: Int = 0
 
+    @Volatile
+    private var lastGnssHealthyEvalMs: Long = 0L
+
+    @Volatile
+    private var lastBreadcrumbDiskWriteMs: Long = 0L
+
+    @Volatile
+    private var isHighwayLowPowerMode: Boolean = false
+
+    @Volatile
+    private var consecutiveHighwayFixes: Int = 0
+
+    @Volatile
+    private var lastTierSwitchTimeMs: Long = 0L
+
+    private const val HIGHWAY_ENTER_SPEED_MPS = 13.5f // ~49 km/h
+    private const val HIGHWAY_EXIT_SPEED_MPS = 11.0f  // ~40 km/h
+    private const val HIGHWAY_TIER_COOLDOWN_MS = 20_000L
+
+    private var cachedBreadcrumbs: MutableList<OutdoorBreadcrumb>? = null
+    private var breadcrumbsDirty: Boolean = false
+
     private var drivingLocationCallback: LocationCallback? = null
     private var gnssStatusCallback: Any? = null
     private var pressureListener: SensorEventListener? = null
@@ -154,6 +176,8 @@ object UndergroundEntranceTracker {
     /**
      * Starts adaptive, battery-smart underground entrance monitoring ONLY while actively driving
      * (called when a monitored car Bluetooth connects). Unregisters completely on disconnect.
+     * Uses speed-adaptive GPS: high accuracy at urban/parking speeds (< 40 km/h), dropping to
+     * low-power balanced updates during sustained highway cruising (> 49 km/h).
      */
     @SuppressLint("MissingPermission")
     fun startDrivingMonitor(context: Context) {
@@ -173,28 +197,12 @@ object UndergroundEntranceTracker {
             latestPressureHpa = Float.NaN
             baselineOutdoorPressureHpa = Float.NaN
             baselineOutdoorPressureTimeMs = 0L
+            isHighwayLowPowerMode = false
+            consecutiveHighwayFixes = 0
+            lastTierSwitchTimeMs = System.currentTimeMillis()
 
-            // 1. Smart movement-gated location updates (sleeps when stationary at red lights via minDistance = 8m)
-            try {
-                val fusedClient = LocationServices.getFusedLocationProviderClient(appCtx)
-                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 4_000L)
-                    .setMinUpdateIntervalMillis(2_500L)
-                    .setMaxUpdateDelayMillis(6_000L)
-                    .setMinUpdateDistanceMeters(8f)
-                    .setWaitForAccurateLocation(false)
-                    .build()
-
-                val cb = object : LocationCallback() {
-                    override fun onLocationResult(result: LocationResult) {
-                        val loc = result.lastLocation ?: return
-                        onLocationSample(appCtx, loc)
-                    }
-                }
-                drivingLocationCallback = cb
-                fusedClient.requestLocationUpdates(req, cb, Looper.getMainLooper())
-            } catch (e: Throwable) {
-                Log.w(TAG, "Failed to register driving location callback: ${e.message}")
-            }
+            // 1. Start in urban high-accuracy mode (automatically steps down to low-power on highway cruise)
+            applyDrivingLocationTierLocked(appCtx, highwayLowPower = false)
 
             // 2. Zero-extra-power GNSS satellite C/N0 & lock observer (API 24+)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
@@ -238,7 +246,7 @@ object UndergroundEntranceTracker {
                         override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
                     }
                     pressureListener = listener
-                    sm.registerListener(listener, baro, SensorManager.SENSOR_DELAY_NORMAL, 3_000_000)
+                    sm.registerListener(listener, baro, SensorManager.SENSOR_DELAY_NORMAL, 5_000_000)
                 }
             } catch (e: Throwable) {
                 Log.d(TAG, "Barometer sensor unavailable: ${e.message}")
@@ -259,6 +267,8 @@ object UndergroundEntranceTracker {
                 return
             }
             isDrivingMonitorActive = false
+            isHighwayLowPowerMode = false
+            consecutiveHighwayFixes = 0
 
             drivingLocationCallback?.let { cb ->
                 try {
@@ -285,8 +295,106 @@ object UndergroundEntranceTracker {
             }
             pressureListener = null
             monitorAppContext = null
+            if (breadcrumbsDirty) {
+                flushBreadcrumbsToDiskLocked(appCtx)
+            }
 
             Log.d(TAG, "Stopped driving underground entrance monitor cleanly (0% idle draw).")
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun applyDrivingLocationTierLocked(appCtx: Context, highwayLowPower: Boolean) {
+        if (!isDrivingMonitorActive || !hasLocationPermission(appCtx)) return
+        try {
+            val fusedClient = LocationServices.getFusedLocationProviderClient(appCtx)
+            drivingLocationCallback?.let { oldCb ->
+                try {
+                    fusedClient.removeLocationUpdates(oldCb)
+                } catch (_: Throwable) {}
+            }
+
+            val req = if (highwayLowPower) {
+                LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 25_000L)
+                    .setMinUpdateIntervalMillis(12_000L)
+                    .setMinUpdateDistanceMeters(80f)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+            } else {
+                LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 6_000L)
+                    .setMinUpdateIntervalMillis(4_000L)
+                    .setMinUpdateDistanceMeters(10f)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+            }
+
+            val cb = object : LocationCallback() {
+                override fun onLocationResult(result: LocationResult) {
+                    for (loc in result.locations) {
+                        onLocationSample(appCtx, loc)
+                    }
+                }
+            }
+            drivingLocationCallback = cb
+            isHighwayLowPowerMode = highwayLowPower
+            lastTierSwitchTimeMs = System.currentTimeMillis()
+            fusedClient.requestLocationUpdates(req, cb, Looper.getMainLooper())
+            Log.d(
+                TAG,
+                if (highwayLowPower) "Switched driving GPS to highway low-power tier (25s / 80m)."
+                else "Switched driving GPS to urban high-accuracy tier (6s / 10m)."
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to update driving location tier: ${e.message}")
+        }
+    }
+
+    private fun ensureUrbanHighAccuracyIfDriving(context: Context) {
+        if (!isDrivingMonitorActive || !isHighwayLowPowerMode) return
+        val appCtx = context.applicationContext
+        synchronized(lock) {
+            if (isDrivingMonitorActive && isHighwayLowPowerMode) {
+                consecutiveHighwayFixes = 0
+                applyDrivingLocationTierLocked(appCtx, highwayLowPower = false)
+            }
+        }
+    }
+
+    private fun evaluateSpeedAdaptiveDrivingTier(
+        appCtx: Context,
+        speedMps: Float,
+        accuracy: Float,
+        isCleanOutdoor: Boolean,
+        now: Long
+    ) {
+        if (!isDrivingMonitorActive) return
+        if (isHighwayLowPowerMode) {
+            val shouldStepUp = !isCleanOutdoor ||
+                accuracy > 22f ||
+                speedMps < HIGHWAY_EXIT_SPEED_MPS
+            if (shouldStepUp) {
+                ensureUrbanHighAccuracyIfDriving(appCtx)
+            }
+        } else {
+            val isHighwayCruise = isCleanOutdoor &&
+                speedMps >= HIGHWAY_ENTER_SPEED_MPS &&
+                accuracy in 0.001f..18f &&
+                getPendingEntrance(appCtx) == null
+            if (isHighwayCruise) {
+                if ((now - lastTierSwitchTimeMs) >= HIGHWAY_TIER_COOLDOWN_MS) {
+                    consecutiveHighwayFixes++
+                    if (consecutiveHighwayFixes >= 2) {
+                        synchronized(lock) {
+                            if (isDrivingMonitorActive && !isHighwayLowPowerMode) {
+                                consecutiveHighwayFixes = 0
+                                applyDrivingLocationTierLocked(appCtx, highwayLowPower = true)
+                            }
+                        }
+                    }
+                }
+            } else {
+                consecutiveHighwayFixes = 0
+            }
         }
     }
 
@@ -339,6 +447,8 @@ object UndergroundEntranceTracker {
         val isCleanOutdoor = accuracy in 0.001f..OUTDOOR_ACCURACY_MAX_M &&
             (effSats < 0 || effSats >= 4) &&
             (effCn0 < 0f || effCn0 >= 20f)
+
+        evaluateSpeedAdaptiveDrivingTier(appCtx, speedMps, accuracy, isCleanOutdoor, now)
 
         if (isCleanOutdoor) {
             val breadcrumb = OutdoorBreadcrumb(
@@ -463,8 +573,16 @@ object UndergroundEntranceTracker {
 
         val now = System.currentTimeMillis()
         if (usedCount >= 5 && avgCn0 >= 25f) {
-            baselineOutdoorCn0DbHz = if (baselineOutdoorCn0DbHz < 0f) avgCn0 else (baselineOutdoorCn0DbHz * 0.8f + avgCn0 * 0.2f)
+            if (now - lastGnssHealthyEvalMs >= 2_000L) {
+                lastGnssHealthyEvalMs = now
+                baselineOutdoorCn0DbHz = if (baselineOutdoorCn0DbHz < 0f) avgCn0 else (baselineOutdoorCn0DbHz * 0.8f + avgCn0 * 0.2f)
+            }
             return
+        }
+
+        // Weakening sky view while cruising -> step up immediately to high-accuracy GPS
+        if (usedCount <= 4 || avgCn0 < 22f) {
+            ensureUrbanHighAccuracyIfDriving(context)
         }
 
         // Real-time satellite blackout / sharp C/N0 collapse right at the garage portal!
@@ -502,6 +620,9 @@ object UndergroundEntranceTracker {
 
         val pressureRise = pressureHpa - baselineOutdoorPressureHpa
         val withinRampWindow = (now - baselineOutdoorPressureTimeMs) <= 45_000L
+        if (withinRampWindow && pressureRise >= 0.12f) {
+            ensureUrbanHighAccuracyIfDriving(context)
+        }
         val gpsAlreadyWeak = (latestUsedSatellites in 0..3) ||
             (lastOutdoorGoodFixTimeMs > 0L && (now - lastOutdoorGoodFixTimeMs) >= 6_000L)
 
@@ -821,6 +942,11 @@ object UndergroundEntranceTracker {
 
     fun clearAllSessionData(context: Context) {
         clearPendingEntrance(context)
+        synchronized(lock) {
+            cachedBreadcrumbs = mutableListOf()
+            breadcrumbsDirty = false
+            lastBreadcrumbDiskWriteMs = 0L
+        }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .remove(KEY_BREADCRUMBS)
@@ -832,6 +958,11 @@ object UndergroundEntranceTracker {
     }
 
     private fun savePendingEntrance(context: Context, pending: PendingUndergroundEntrance) {
+        synchronized(lock) {
+            if (breadcrumbsDirty) {
+                flushBreadcrumbsToDiskLocked(context)
+            }
+        }
         context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
             .putBoolean(KEY_PENDING_ACTIVE, true)
@@ -852,50 +983,69 @@ object UndergroundEntranceTracker {
             .apply()
     }
 
+    private fun flushBreadcrumbsToDiskLocked(context: Context) {
+        val list = cachedBreadcrumbs ?: return
+        try {
+            val arr = JSONArray()
+            for (item in list) {
+                arr.put(
+                    JSONObject().apply {
+                        put("lat", item.latitude)
+                        put("lng", item.longitude)
+                        put("alt", item.altitude)
+                        put("acc", item.accuracy.toDouble())
+                        put("spd", item.speedMps.toDouble())
+                        put("brg", item.bearingDeg.toDouble())
+                        put("time", item.timestamp)
+                        if (!item.pressureHpa.isNaN()) put("hpa", item.pressureHpa.toDouble())
+                        if (item.avgCn0DbHz >= 0f) put("cn0", item.avgCn0DbHz.toDouble())
+                        if (item.usedSatellites >= 0) put("sats", item.usedSatellites)
+                    }
+                )
+            }
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putString(KEY_BREADCRUMBS, arr.toString())
+                .apply()
+            breadcrumbsDirty = false
+            lastBreadcrumbDiskWriteMs = System.currentTimeMillis()
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to persist outdoor breadcrumb: ${e.message}")
+        }
+    }
+
     private fun appendOutdoorBreadcrumb(context: Context, fix: OutdoorBreadcrumb) {
         synchronized(lock) {
             try {
-                val list = getOutdoorBreadcrumbs(context).toMutableList()
-                // Avoid spamming identical stationary breadcrumbs every second
+                val list = getOutdoorBreadcrumbsLocked(context)
+                // Avoid spamming identical stationary breadcrumbs
                 val last = list.lastOrNull()
                 if (last != null) {
                     val dt = fix.timestamp - last.timestamp
                     val dist = distanceMeters(last.latitude, last.longitude, fix.latitude, fix.longitude)
-                    if (dt in 0L..2_000L && dist < 3.0 && fix.accuracy >= last.accuracy) {
+                    if (dt in 0L..5_000L && dist < 5.0 && fix.accuracy >= last.accuracy) {
                         return
                     }
                 }
                 list.add(fix)
-                val cutoff = System.currentTimeMillis() - BREADCRUMB_MAX_AGE_MS
-                val pruned = list.filter { it.timestamp >= cutoff }.takeLast(MAX_BREADCRUMBS)
-                val arr = JSONArray()
-                for (item in pruned) {
-                    arr.put(
-                        JSONObject().apply {
-                            put("lat", item.latitude)
-                            put("lng", item.longitude)
-                            put("alt", item.altitude)
-                            put("acc", item.accuracy.toDouble())
-                            put("spd", item.speedMps.toDouble())
-                            put("brg", item.bearingDeg.toDouble())
-                            put("time", item.timestamp)
-                            if (!item.pressureHpa.isNaN()) put("hpa", item.pressureHpa.toDouble())
-                            if (item.avgCn0DbHz >= 0f) put("cn0", item.avgCn0DbHz.toDouble())
-                            if (item.usedSatellites >= 0) put("sats", item.usedSatellites)
-                        }
-                    )
+                val now = System.currentTimeMillis()
+                val cutoff = now - BREADCRUMB_MAX_AGE_MS
+                val pruned = list.filter { it.timestamp >= cutoff }.takeLast(MAX_BREADCRUMBS).toMutableList()
+                cachedBreadcrumbs = pruned
+                breadcrumbsDirty = true
+
+                // Throttle SharedPreferences XML serialization to at most once every 15 seconds while driving
+                if (now - lastBreadcrumbDiskWriteMs >= 15_000L || pruned.size == 1) {
+                    flushBreadcrumbsToDiskLocked(context)
                 }
-                context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                    .edit()
-                    .putString(KEY_BREADCRUMBS, arr.toString())
-                    .apply()
             } catch (e: Throwable) {
-                Log.w(TAG, "Failed to persist outdoor breadcrumb: ${e.message}")
+                Log.w(TAG, "Failed to buffer outdoor breadcrumb: ${e.message}")
             }
         }
     }
 
-    private fun getOutdoorBreadcrumbs(context: Context): List<OutdoorBreadcrumb> {
+    private fun getOutdoorBreadcrumbsLocked(context: Context): MutableList<OutdoorBreadcrumb> {
+        cachedBreadcrumbs?.let { return it }
         val raw = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .getString(KEY_BREADCRUMBS, "[]") ?: "[]"
         val list = mutableListOf<OutdoorBreadcrumb>()
@@ -921,7 +1071,14 @@ object UndergroundEntranceTracker {
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to parse outdoor breadcrumbs: ${e.message}")
         }
+        cachedBreadcrumbs = list
         return list
+    }
+
+    private fun getOutdoorBreadcrumbs(context: Context): List<OutdoorBreadcrumb> {
+        synchronized(lock) {
+            return getOutdoorBreadcrumbsLocked(context).toList()
+        }
     }
 
     private fun hasLocationPermission(context: Context): Boolean {

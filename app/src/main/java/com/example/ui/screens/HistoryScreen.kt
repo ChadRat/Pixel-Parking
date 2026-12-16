@@ -441,9 +441,10 @@ fun HistoryScreen(
     }
 
     // Comprehensive Edit Spot Dialog
-    if (editingSpot != null) {
+    val currentEditingSpot = editingSpot
+    if (currentEditingSpot != null) {
         EditSpotDialog(
-            initialSpot = editingSpot,
+            initialSpot = currentEditingSpot,
             carBadgeStyle = carBadgeStyle,
             capyVariant = capyVariant,
             isTimerRunning = isTimerRunning,
@@ -453,22 +454,39 @@ fun HistoryScreen(
             onOpenTimer = { viewModel.openParkingTimer() },
             onDismiss = { editingSpot = null },
             onSave = { name, floor, note, customLat, customLng, customAddress, photoUri ->
-                editingSpot?.let { spot ->
-                    viewModel.updateHistorySpot(
-                        id = spot.id,
-                        name = name,
-                        floor = floor,
-                        note = note,
-                        customLat = customLat,
-                        customLng = customLng,
-                        customAddress = customAddress,
-                        photoUri = photoUri,
-                        updatePhoto = true
-                    )
-                }
+                viewModel.updateHistorySpot(
+                    id = currentEditingSpot.id,
+                    name = name,
+                    floor = floor,
+                    note = note,
+                    customLat = customLat,
+                    customLng = customLng,
+                    customAddress = customAddress,
+                    photoUri = photoUri,
+                    updatePhoto = true
+                )
                 editingSpot = null
             },
-            onRefreshGps = { viewModel.refreshCurrentLocation() }
+            onRefreshGps = { viewModel.refreshCurrentLocation() },
+            showHistoryNavigationActions = true,
+            onAutoSave = { name, floor, note, photoUri ->
+                viewModel.updateHistorySpot(
+                    id = currentEditingSpot.id,
+                    name = name,
+                    floor = floor,
+                    note = note,
+                    photoUri = photoUri,
+                    updatePhoto = true
+                )
+            },
+            onNavigateWaypoint = {
+                viewModel.setActiveNavigationTarget(currentEditingSpot)
+                editingSpot = null
+            },
+            onNavigateMaps = {
+                viewModel.openGoogleMapsNavigation(context, currentEditingSpot)
+                editingSpot = null
+            }
         )
     }
 
@@ -674,7 +692,7 @@ fun SwipeableHistorySpotRow(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(16.dp))
             .pointerInput(spot.id) {
                 // Match HorizontalPager / LazyColumn slop exactly so deliberate row slides are never stolen first
                 val slopPx = viewConfiguration.touchSlop
@@ -981,7 +999,7 @@ fun HistorySpotCardContent(
     val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
             spot.address
-        } else if (spot.spotName.isNotBlank() && spot.spotName != "My Parked Car") {
+        } else if (!com.example.ui.i18n.isDefaultSpotName(spot.spotName)) {
             spot.spotName
         } else {
             String.format(Locale.US, "GPS: %.4f, %.4f", spot.latitude, spot.longitude)
@@ -989,205 +1007,120 @@ fun HistorySpotCardContent(
     }
 
     val barHeight = 68.dp
-    val actionButtonSize = 46.dp
-    val leftCapsuleShape = RoundedCornerShape(26.dp)
-    val waypointSegmentShape = RoundedCornerShape(
-        topStart = 16.dp,
-        bottomStart = 16.dp,
-        topEnd = 8.dp,
-        bottomEnd = 8.dp
-    )
-    val mapsSegmentShape = RoundedCornerShape(
-        topStart = 8.dp,
-        bottomStart = 8.dp,
-        topEnd = 16.dp,
-        bottomEnd = 16.dp
-    )
+    val spotCapsuleShape = RoundedCornerShape(26.dp)
 
-    Row(
+    // Full-width Spot Capsule (Waypoint & Google Maps actions moved into the Edit menu)
+    Surface(
+        onClick = onClick,
         modifier = modifier
             .fillMaxWidth()
+            .height(barHeight)
+            .clip(spotCapsuleShape)
             .testTag("history_spot_${spot.id}"),
-        horizontalArrangement = Arrangement.spacedBy(10.dp),
-        verticalAlignment = Alignment.CenterVertically
+        shape = spotCapsuleShape,
+        color = if (spot.isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
     ) {
-        // Left Main Spot Capsule (matching Home RecentSpotItem look with fully rounded corners)
-        Surface(
-            onClick = onClick,
-            modifier = Modifier
-                .weight(1f)
-                .height(barHeight)
-                .clip(leftCapsuleShape),
-            shape = leftCapsuleShape,
-            color = if (spot.isActive) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.surfaceContainer
-        ) {
-            Row(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(start = 13.dp, end = 10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                val isUnderground = spot.isUndergroundFallback
-                val isGeo = spot.isGeofenceEntry
-                val isBt = spot.isBluetoothEntry
-                val isFarAway = spot.isCustomFarAwayEntry
-                Surface(
-                    shape = CircleShape,
-                    color = if (isUnderground || isGeo || isBt || isFarAway || spot.isActive) {
-                        MaterialTheme.colorScheme.primaryContainer
-                    } else {
-                        MaterialTheme.colorScheme.surfaceContainerHighest
-                    },
-                    modifier = Modifier.size(44.dp)
-                ) {
-                    Box(contentAlignment = Alignment.Center) {
-                        if (isUnderground) {
-                            UndergroundParkingIcon(
-                                source = spot.undergroundEntrySource,
-                                modifier = Modifier.size(24.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        } else if (isFarAway) {
-                            CustomFarAwayIcon(
-                                modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        } else if (isGeo) {
-                            GeofenceIcon(
-                                modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.primary
-                            )
-                        } else if (isBt) {
-                            Icon(
-                                imageVector = Icons.Default.Bluetooth,
-                                contentDescription = "Bluetooth Saved Spot",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(22.dp)
-                            )
-                        } else {
-                            Icon(
-                                imageVector = Icons.Default.DirectionsCar,
-                                contentDescription = null,
-                                tint = if (spot.isActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
-                                modifier = Modifier.size(20.dp)
-                            )
-                        }
-                    }
-                }
-
-                Spacer(modifier = Modifier.width(12.dp))
-
-                Column(
-                    modifier = Modifier.weight(1f),
-                    verticalArrangement = Arrangement.Center
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text(
-                            text = displayTitle,
-                            fontSize = 15.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onSurface,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f, fill = false)
-                        )
-                        if (isPinned) {
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Icon(
-                                imageVector = Icons.Filled.PushPin,
-                                contentDescription = "Pinned",
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(13.dp)
-                            )
-                        }
-                    }
-                    Spacer(modifier = Modifier.height(2.dp))
-                    Text(
-                        text = dateStr,
-                        fontSize = 12.5.sp,
-                        fontWeight = FontWeight.Medium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
-                }
-
-                if (!spot.photoUri.isNullOrBlank()) {
-                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
-                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
-                        photoUri = spot.photoUri,
-                        maxDimensionPx = 240
-                    )
-                    if (thumbBitmap != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        androidx.compose.foundation.Image(
-                            bitmap = thumbBitmap,
-                            contentDescription = "Parking spot photo",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier
-                                .size(40.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .clickable { showPhotoViewer = true }
-                                .testTag("history_spot_photo_thumb_${spot.id}")
-                        )
-                    }
-                    if (showPhotoViewer) {
-                        com.example.ui.components.SpotPhotoLightboxDialog(
-                            photoUri = spot.photoUri,
-                            onDismiss = { showPhotoViewer = false }
-                        )
-                    }
-                }
-            }
-        }
-
-        // Paired Compact Segmented Action Buttons (Waypoint + Google Maps, each sized like the 46dp Delete button)
         Row(
-            horizontalArrangement = Arrangement.spacedBy(4.dp),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(start = 14.dp, end = 14.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Segment: Waypoint Radar Icon Button (rounded far-left corners + inner seam)
+            val isUnderground = spot.isUndergroundFallback
+            val isGeo = spot.isGeofenceEntry
+            val isBt = spot.isBluetoothEntry
+            val isFarAway = spot.isCustomFarAwayEntry
             Surface(
-                onClick = onNavigateCompass,
-                shape = waypointSegmentShape,
-                color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                modifier = Modifier
-                    .size(actionButtonSize)
-                    .testTag("history_compass_btn_${spot.id}")
+                shape = CircleShape,
+                color = if (isUnderground || isGeo || isBt || isFarAway || spot.isActive) {
+                    MaterialTheme.colorScheme.primaryContainer
+                } else {
+                    MaterialTheme.colorScheme.surfaceContainerHighest
+                },
+                modifier = Modifier.size(44.dp)
             ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.NearMe,
-                        contentDescription = strings.waypointRadar,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.9f),
-                        modifier = Modifier.size(18.dp)
-                    )
+                Box(contentAlignment = Alignment.Center) {
+                    if (isUnderground) {
+                        UndergroundParkingIcon(
+                            source = spot.undergroundEntrySource,
+                            modifier = Modifier.size(24.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else if (isFarAway) {
+                        CustomFarAwayIcon(
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else if (isGeo) {
+                        GeofenceIcon(
+                            modifier = Modifier.size(22.dp),
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                    } else if (isBt) {
+                        Icon(
+                            imageVector = Icons.Default.Bluetooth,
+                            contentDescription = "Bluetooth Saved Spot",
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.size(22.dp)
+                        )
+                    } else {
+                        Icon(
+                            imageVector = Icons.Default.DirectionsCar,
+                            contentDescription = null,
+                            tint = if (spot.isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                 }
             }
 
-            // Right Segment: Google Maps Icon Button (inner seam + rounded outer right corners)
-            Surface(
-                onClick = onNavigateMaps,
-                shape = mapsSegmentShape,
-                color = MaterialTheme.colorScheme.primary,
-                modifier = Modifier
-                    .size(actionButtonSize)
-                    .testTag("history_nav_btn_${spot.id}")
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.Center
             ) {
-                Box(
-                    modifier = Modifier.fillMaxSize(),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Icon(
-                        imageVector = Icons.Default.Map,
-                        contentDescription = strings.googleMaps,
-                        tint = MaterialTheme.colorScheme.onPrimary,
-                        modifier = Modifier.size(18.dp)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        text = displayTitle,
+                        fontSize = 15.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false)
                     )
+                    if (isPinned) {
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(
+                            imageVector = Icons.Filled.PushPin,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                    }
                 }
+                Spacer(modifier = Modifier.height(2.dp))
+                Text(
+                    text = dateStr,
+                    fontSize = 12.5.sp,
+                    fontWeight = FontWeight.Medium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+
+            if (!spot.photoUri.isNullOrBlank()) {
+                Spacer(modifier = Modifier.width(10.dp))
+                com.example.ui.components.SpotPhotoThumbnailBadge(
+                    encodedPhotoUri = spot.photoUri,
+                    spotId = spot.id,
+                    testTagPrefix = "history_spot_photo_thumb",
+                    thumbnailSize = 42.dp,
+                    cornerRadius = 12.dp,
+                    contentDescription = "Parking spot photo"
+                )
             }
         }
     }

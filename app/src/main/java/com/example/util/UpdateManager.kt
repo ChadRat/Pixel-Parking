@@ -27,11 +27,22 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONObject
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import com.example.ui.i18n.getSavedAppLanguage
+import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
-import java.util.Calendar
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
 sealed class UpdateCheckResult {
     data class UpdateAvailable(
@@ -481,35 +492,73 @@ object UpdateManager {
         }
     }
 
+    private const val UNIQUE_DAILY_UPDATE_WORK_NAME = "PixelParkingDailyUpdateCheck"
+
     fun scheduleDailyUpdateCheck(context: Context) {
-        val alarmManager = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
-        val intent = Intent(context, AlarmReceiver::class.java).apply {
-            action = "com.example.ACTION_DAILY_UPDATE_CHECK"
-        }
-        val pendingIntent = PendingIntent.getBroadcast(
-            context,
-            0,
-            intent,
-            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
+        val appCtx = context.applicationContext
+        // 1. Cancel any legacy AlarmManager.RTC_WAKEUP repeating alarm from older versions
+        try {
+            val alarmManager = appCtx.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            val legacyIntent = Intent(appCtx, AlarmReceiver::class.java).apply {
+                action = "com.example.ACTION_DAILY_UPDATE_CHECK"
+            }
+            val legacyPi = PendingIntent.getBroadcast(
+                appCtx,
+                0,
+                legacyIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (legacyPi != null) {
+                alarmManager?.cancel(legacyPi)
+                legacyPi.cancel()
+            }
+        } catch (_: Throwable) {}
 
-        val calendar = Calendar.getInstance().apply {
-            timeInMillis = System.currentTimeMillis()
-            set(Calendar.HOUR_OF_DAY, 8)
-            set(Calendar.MINUTE, 0)
-            set(Calendar.SECOND, 0)
-        }
+        // 2. Schedule Doze-friendly WorkManager periodic check (only when connected & battery not low)
+        try {
+            val constraints = Constraints.Builder()
+                .setRequiredNetworkType(NetworkType.CONNECTED)
+                .setRequiresBatteryNotLow(true)
+                .build()
 
-        if (calendar.timeInMillis <= System.currentTimeMillis()) {
-            calendar.add(Calendar.DAY_OF_YEAR, 1)
-        }
+            val workRequest = PeriodicWorkRequestBuilder<DailyUpdateCheckWorker>(
+                24, TimeUnit.HOURS,
+                3, TimeUnit.HOURS
+            )
+                .setConstraints(constraints)
+                .build()
 
-        alarmManager.setRepeating(
-            AlarmManager.RTC_WAKEUP,
-            calendar.timeInMillis,
-            AlarmManager.INTERVAL_DAY,
-            pendingIntent
-        )
+            WorkManager.getInstance(appCtx).enqueueUniquePeriodicWork(
+                UNIQUE_DAILY_UPDATE_WORK_NAME,
+                ExistingPeriodicWorkPolicy.KEEP,
+                workRequest
+            )
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to schedule WorkManager daily update check: ${e.message}")
+        }
+    }
+}
+
+class DailyUpdateCheckWorker(
+    appContext: Context,
+    params: WorkerParameters
+) : CoroutineWorker(appContext, params) {
+
+    override suspend fun doWork(): Result {
+        val ctx = applicationContext
+        val language = ctx.getSavedAppLanguage()
+        withTimeoutOrNull(25_000L) {
+            suspendCancellableCoroutine<Unit> { cont ->
+                UpdateManager.checkForUpdates(
+                    context = ctx,
+                    isAutomatic = true,
+                    language = language
+                ) {
+                    if (cont.isActive) cont.resume(Unit)
+                }
+            }
+        }
+        return Result.success()
     }
 }
 

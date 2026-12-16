@@ -12,11 +12,11 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,6 +25,7 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.wrapContentHeight
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -100,7 +101,7 @@ fun BluetoothSettingsSheet(
     devices: List<BluetoothCarDevice>,
     onDismiss: () -> Unit
 ) {
-    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = false)
+    val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
     val sheetBlurRadius by androidx.compose.animation.core.animateDpAsState(
         targetValue = if (showWhatsNew) 24.dp else 0.dp,
@@ -136,20 +137,28 @@ fun BluetoothSettingsSheet(
         },
         modifier = Modifier.testTag("bluetooth_settings_bottom_sheet")
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .fillMaxHeight(0.94f)
-                .then(if (sheetBlurRadius > 0.dp) Modifier.blur(sheetBlurRadius) else Modifier)
-                .navigationBarsPadding()
-                .padding(horizontal = 16.dp)
-                .padding(bottom = 16.dp)
-        ) {
-            BluetoothSettingsContent(
-                viewModel = viewModel,
-                devices = devices,
-                onDismiss = onDismiss
-            )
+        BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+            val maxSheetContentHeight = if (constraints.hasBoundedHeight) {
+                (maxHeight * 0.90f).coerceAtLeast(340.dp)
+            } else {
+                680.dp
+            }
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .wrapContentHeight()
+                    .heightIn(max = maxSheetContentHeight)
+                    .then(if (sheetBlurRadius > 0.dp) Modifier.blur(sheetBlurRadius) else Modifier)
+                    .navigationBarsPadding()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 16.dp)
+            ) {
+                BluetoothSettingsContent(
+                    viewModel = viewModel,
+                    devices = devices,
+                    onDismiss = onDismiss
+                )
+            }
         }
     }
 }
@@ -226,7 +235,9 @@ fun BluetoothSettingsContent(
     val isBtDisconnectTestEnabled by viewModel.isBtDisconnectTestEnabled.collectAsStateWithLifecycle()
 
     Column(
-        modifier = modifier.fillMaxSize()
+        modifier = modifier
+            .fillMaxWidth()
+            .wrapContentHeight()
     ) {
         // 1. Stationary Hero Header Card (Inspired by What's New hero card + Extra Dim artwork)
         Surface(
@@ -243,12 +254,14 @@ fun BluetoothSettingsContent(
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val pillText = strings.btSelectedVehiclesPill(monitoredDevices.size)
+                val vehicleType by viewModel.vehicleType.collectAsStateWithLifecycle()
 
                 // Vector landscape artwork banner with extended bottom ground area housing the Selected Vehicles pill
                 CarBluetoothArtworkBanner(
                     modifier = Modifier
                         .fillMaxWidth()
                         .height(184.dp),
+                    vehicleType = vehicleType,
                     bottomOverlay = {
                         Surface(
                             shape = RoundedCornerShape(percent = 50),
@@ -342,6 +355,10 @@ fun BluetoothSettingsContent(
                 FilledTonalButton(
                     onClick = { viewModel.openSystemBluetoothSettings(context) },
                     shape = RoundedCornerShape(16.dp),
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
                     contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     modifier = Modifier
                         .height(34.dp)
@@ -349,7 +366,7 @@ fun BluetoothSettingsContent(
                 ) {
                     Icon(Icons.Default.Settings, contentDescription = null, modifier = Modifier.size(13.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text(strings.pairNew, fontSize = 11.5.sp)
+                    Text(strings.pairNew, fontSize = 11.5.sp, fontWeight = FontWeight.SemiBold)
                 }
             }
 
@@ -489,7 +506,7 @@ fun BluetoothSettingsContent(
                                 Icon(
                                     imageVector = Icons.Default.Bluetooth,
                                     contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
+                                    tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                     modifier = Modifier.size(20.dp)
                                 )
                             }
@@ -792,7 +809,8 @@ fun GoogleCarBluetoothChoiceItem(
                                 fontWeight = FontWeight.SemiBold,
                                 color = MaterialTheme.colorScheme.onSurface,
                                 maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
                             )
                             IconButton(
                                 onClick = onRename,
@@ -822,6 +840,8 @@ fun GoogleCarBluetoothChoiceItem(
                         )
                     }
                 }
+
+                Spacer(modifier = Modifier.width(8.dp))
 
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -864,13 +884,13 @@ fun GoogleCarBluetoothChoiceItem(
                             modifier = Modifier
                                 .size(36.dp)
                                 .clip(CircleShape)
-                                .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
                                 .testTag("bt_find_device_btn_${device.address}")
                         ) {
                             Icon(
                                 imageVector = Icons.Default.BluetoothSearching,
                                 contentDescription = "Find my device",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(18.dp)
                             )
                         }

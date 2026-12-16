@@ -40,17 +40,32 @@ class AutoParkLocationService : Service() {
 
     override fun onBind(intent: Intent?): IBinder? = null
 
-    @SuppressLint("WakelockTimeout")
     override fun onCreate() {
         super.onCreate()
+        // WakeLock is acquired strictly during ACTION_HANDLE_DISCONNECT and released immediately after saving,
+        // preventing unnecessary CPU wake locks during idle monitoring or passive driving watch.
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireDisconnectWakeLock() {
         try {
-            val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
-            wakeLock = powerManager?.newWakeLock(
-                PowerManager.PARTIAL_WAKE_LOCK,
-                "PixelParking:AutoParkLocationServiceWakeLock"
-            )?.apply {
-                setReferenceCounted(false)
-                acquire(25_000L)
+            if (wakeLock == null) {
+                val powerManager = getSystemService(Context.POWER_SERVICE) as? PowerManager
+                wakeLock = powerManager?.newWakeLock(
+                    PowerManager.PARTIAL_WAKE_LOCK,
+                    "PixelParking:AutoParkLocationServiceWakeLock"
+                )?.apply {
+                    setReferenceCounted(false)
+                }
+            }
+            wakeLock?.acquire(18_000L)
+        } catch (_: Throwable) {}
+    }
+
+    private fun releaseDisconnectWakeLock() {
+        try {
+            if (wakeLock?.isHeld == true) {
+                wakeLock?.release()
             }
         } catch (_: Throwable) {}
     }
@@ -108,12 +123,6 @@ class AutoParkLocationService : Service() {
 
                 UndergroundEntranceTracker.clearPendingEntrance(this)
                 UndergroundEntranceTracker.startDrivingMonitor(this)
-
-                serviceScope.launch {
-                    try {
-                        LocationHelper.warmUpLocation(this@AutoParkLocationService)
-                    } catch (_: Throwable) {}
-                }
                 return START_STICKY
             }
 
@@ -131,16 +140,20 @@ class AutoParkLocationService : Service() {
             }
 
             ACTION_HANDLE_DISCONNECT -> {
+                acquireDisconnectWakeLock()
                 ParkingNotificationHelper.createNotificationChannels(this)
                 val initialNotification = buildInitialSavingNotification()
                 startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_AUTOPARK_SAVING, initialNotification)
 
                 serviceScope.launch {
+                    com.example.geofence.GeofenceManager.markBluetoothSaveInProgress(this@AutoParkLocationService)
                     try {
                         handleDisconnectSave(intent)
                     } catch (e: Throwable) {
                         Log.e(TAG, "Error in AutoParkLocationService execution", e)
                     } finally {
+                        com.example.geofence.GeofenceManager.clearBluetoothSaveInProgress(this@AutoParkLocationService)
+                        releaseDisconnectWakeLock()
                         isWatching = false
                         if (isMonitoringEnabled(this@AutoParkLocationService)) {
                             val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this@AutoParkLocationService, null)
@@ -174,16 +187,25 @@ class AutoParkLocationService : Service() {
                 action = ACTION_START_MONITORING
             }
             try {
-                val restartPendingIntent = PendingIntent.getService(
-                    applicationContext,
-                    1,
-                    restartIntent,
-                    PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
-                )
+                val restartPendingIntent = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    PendingIntent.getForegroundService(
+                        applicationContext,
+                        1,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                } else {
+                    PendingIntent.getService(
+                        applicationContext,
+                        1,
+                        restartIntent,
+                        PendingIntent.FLAG_ONE_SHOT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                }
                 val alarmManager = getSystemService(Context.ALARM_SERVICE) as? android.app.AlarmManager
                 alarmManager?.set(
-                    android.app.AlarmManager.ELAPSED_REALTIME_WAKEUP,
-                    android.os.SystemClock.elapsedRealtime() + 1000L,
+                    android.app.AlarmManager.ELAPSED_REALTIME,
+                    android.os.SystemClock.elapsedRealtime() + 2000L,
                     restartPendingIntent
                 )
             } catch (_: Throwable) {}
@@ -384,14 +406,14 @@ class AutoParkLocationService : Service() {
                 isActive = true
             )
 
-            savedSpotId = repository.saveNewParkingSpot(spot)
+            savedSpotId = repository.saveNewParkingSpot(
+                spot = spot,
+                enableBtWalkAwayDedup = com.example.geofence.GeofenceManager.isBluetoothWalkAwayDedupEnabled(this)
+            )
             savedSpot = spot.copy(id = savedSpotId)
 
             UndergroundEntranceTracker.clearPendingEntrance(this)
-            if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(this)) {
-                com.example.geofence.GeofenceManager.clearGpsBuffer(this)
-                com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(this, lat, lng)
-            }
+            com.example.geofence.GeofenceManager.recordBluetoothSpotSaved(this, spot.timestamp, lat, lng)
 
             try {
                 com.example.wear.WearDataLayerBridge.getInstance(this).syncParkingSpot(savedSpot)
@@ -447,13 +469,14 @@ class AutoParkLocationService : Service() {
                 meterExpiryTimestamp = null,
                 isActive = true
             )
-            savedSpotId = repository.saveNewParkingSpot(spot)
+            savedSpotId = repository.saveNewParkingSpot(
+                spot = spot,
+                enableBtWalkAwayDedup = com.example.geofence.GeofenceManager.isBluetoothWalkAwayDedupEnabled(this)
+            )
             savedSpot = spot.copy(id = savedSpotId)
             ParkingNotificationHelper.showCarParkedNotification(this, savedSpot)
             try { com.example.wear.WearDataLayerBridge.getInstance(this).syncParkingSpot(savedSpot) } catch (_: Throwable) {}
-            if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(this)) {
-                try { com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(this, bestRefinedLat, bestRefinedLng) } catch (_: Throwable) {}
-            }
+            try { com.example.geofence.GeofenceManager.recordBluetoothSpotSaved(this, spot.timestamp, bestRefinedLat, bestRefinedLng) } catch (_: Throwable) {}
         } else if (savedSpot != null) {
             val address = LocationHelper.getStreetNameOrCoordinates(this, bestRefinedLat, bestRefinedLng)
             val updatedSpot = savedSpot.copy(
@@ -466,9 +489,7 @@ class AutoParkLocationService : Service() {
             repository.updateParkingSpot(updatedSpot)
             ParkingNotificationHelper.showCarParkedNotification(this, updatedSpot)
             try { com.example.wear.WearDataLayerBridge.getInstance(this).syncParkingSpot(updatedSpot) } catch (_: Throwable) {}
-            if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(this)) {
-                try { com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(this, bestRefinedLat, bestRefinedLng) } catch (_: Throwable) {}
-            }
+            try { com.example.geofence.GeofenceManager.recordBluetoothSpotSaved(this, updatedSpot.timestamp, bestRefinedLat, bestRefinedLng) } catch (_: Throwable) {}
             Log.d(TAG, "Stage 2 refinement committed for spot $savedSpotId: $address (±${bestRefinedAcc}m)")
         }
     }

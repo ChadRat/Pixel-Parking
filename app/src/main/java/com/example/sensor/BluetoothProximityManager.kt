@@ -171,8 +171,11 @@ class BluetoothProximityManager(
     private var bluetoothGatt: BluetoothGatt? = null
     private var gattRetryCount = 0
     private var isBleScannerRunning = false
+    private var currentBleScanMode = -1
     private var isClassicReceiverRegistered = false
     private var isClassicDiscoveryModeActive = false
+    private var classicDiscoveryRestartCount = 0
+    private var classicRestartJob: Job? = null
 
     private var targetAddress: String? = null
     private var targetName: String? = null
@@ -381,6 +384,10 @@ class BluetoothProximityManager(
                 if (isClassicDiscoveryModeActive) {
                     stopClassicDiscoveryOnly()
                 }
+                // GATT live RSSI is now active — stop continuous 100%-duty BLE scanning unless Nearby Scan needs it
+                if (!_isNearbyScanning.value) {
+                    stopBleScannerOnly()
+                }
                 _proximityState.value = _proximityState.value.copy(isConnected = true)
                 startGattRssiPolling()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
@@ -391,6 +398,12 @@ class BluetoothProximityManager(
                 } catch (_: Exception) {}
                 if (bluetoothGatt === gatt) {
                     bluetoothGatt = null
+                }
+                // Resume BLE scanning if we're still searching after GATT disconnect
+                if (_proximityState.value.isSearching) {
+                    getBluetoothAdapter()?.let { adapter ->
+                        if (adapter.isEnabled) ensureBleScannerStarted(adapter, lowLatency = true)
+                    }
                 }
                 // Retry GATT cleanly with backoff (max 2 retries) without blocking BLE scan
                 if (_proximityState.value.isSearching && gattRetryCount < 2) {
@@ -797,7 +810,7 @@ class BluetoothProximityManager(
                 }
 
                 updateDirectionFusionAndHaptics(phoneLat, phoneLng, now)
-                delay(100L)
+                delay(150L)
             }
         }
 
@@ -1043,14 +1056,20 @@ class BluetoothProximityManager(
             }
         } catch (_: Exception) {}
 
-        ensureBleScannerStarted(adapter)
+        ensureBleScannerStarted(adapter, lowLatency = _proximityState.value.isSearching)
         publishNearbyDevices()
 
         nearbyRefreshJob?.cancel()
         nearbyRefreshJob = scope.launch {
+            val scanStartMs = System.currentTimeMillis()
+            val maxNearbyScanMs = 45_000L
             while (isActive && _isNearbyScanning.value) {
                 publishNearbyDevices()
-                delay(450L)
+                if (System.currentTimeMillis() - scanStartMs >= maxNearbyScanMs) {
+                    stopNearbyScan()
+                    break
+                }
+                delay(750L)
             }
         }
     }
@@ -1135,13 +1154,14 @@ class BluetoothProximityManager(
         }
 
         // Priority 1: Low-Latency BLE Scanner (sees BLE 5.0 Extended + Legacy ads)
-        ensureBleScannerStarted(adapter)
+        ensureBleScannerStarted(adapter, lowLatency = true)
 
-        // Priority 2: Direct GATT Connection (LE transport) for 3.5 Hz live readRemoteRssi()
+        // Priority 2: Direct GATT Connection (LE transport) for live readRemoteRssi()
         attemptGattConnect(device.address)
 
         // Priority 3: Staggered Classic BT Discovery Fallback ONLY if no BLE/GATT arrives after 2.8s
         classicFallbackJob?.cancel()
+        classicDiscoveryRestartCount = 0
         classicFallbackJob = scope.launch {
             delay(CLASSIC_FALLBACK_DELAY_MS)
             if (isActive && _proximityState.value.isSearching && lastBleOrGattPacketMs == 0L) {
@@ -1151,17 +1171,21 @@ class BluetoothProximityManager(
     }
 
     @SuppressLint("MissingPermission")
-    private fun ensureBleScannerStarted(adapter: BluetoothAdapter) {
-        if (isBleScannerRunning) return
+    private fun ensureBleScannerStarted(adapter: BluetoothAdapter, lowLatency: Boolean = true) {
+        val desiredMode = if (lowLatency) ScanSettings.SCAN_MODE_LOW_LATENCY else ScanSettings.SCAN_MODE_BALANCED
+        if (isBleScannerRunning && currentBleScanMode == desiredMode) return
+        if (isBleScannerRunning) {
+            stopBleScannerOnly()
+        }
         try {
             val scanner: BluetoothLeScanner = adapter.bluetoothLeScanner ?: return
             val builder = ScanSettings.Builder()
-                .setScanMode(ScanSettings.SCAN_MODE_LOW_LATENCY)
+                .setScanMode(desiredMode)
                 .setReportDelay(0)
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 builder
                     .setCallbackType(ScanSettings.CALLBACK_TYPE_ALL_MATCHES)
-                    .setMatchMode(ScanSettings.MATCH_MODE_AGGRESSIVE)
+                    .setMatchMode(if (lowLatency) ScanSettings.MATCH_MODE_AGGRESSIVE else ScanSettings.MATCH_MODE_STICKY)
                     .setNumOfMatches(ScanSettings.MATCH_NUM_MAX_ADVERTISEMENT)
             }
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -1169,9 +1193,11 @@ class BluetoothProximityManager(
             }
             scanner.startScan(null, builder.build(), bleScanCallback)
             isBleScannerRunning = true
+            currentBleScanMode = desiredMode
         } catch (e: Exception) {
             Log.e(TAG, "Failed to start BLE Scan", e)
             isBleScannerRunning = false
+            currentBleScanMode = -1
         }
     }
 
@@ -1219,6 +1245,8 @@ class BluetoothProximityManager(
     @SuppressLint("MissingPermission")
     private fun stopClassicDiscoveryOnly() {
         isClassicDiscoveryModeActive = false
+        classicRestartJob?.cancel()
+        classicRestartJob = null
         try {
             val adapter = getBluetoothAdapter()
             if (adapter?.isDiscovering == true) {
@@ -1234,6 +1262,7 @@ class BluetoothProximityManager(
             getBluetoothAdapter()?.bluetoothLeScanner?.stopScan(bleScanCallback)
         } catch (_: Exception) {}
         isBleScannerRunning = false
+        currentBleScanMode = -1
     }
 
     private fun startGattRssiPolling() {
@@ -1252,13 +1281,24 @@ class BluetoothProximityManager(
     @SuppressLint("MissingPermission")
     private fun restartClassicDiscoveryIfNeeded() {
         if (!_proximityState.value.isSearching || !isClassicDiscoveryModeActive) return
-        try {
-            val adapter = getBluetoothAdapter()
-            if (adapter != null && adapter.isEnabled && !adapter.isDiscovering) {
-                adapter.startDiscovery()
+        // Cap Classic BT Inquiry cycles (high radio power ~200mW) with a 3s cooldown between inquiries
+        if (classicDiscoveryRestartCount >= 10) {
+            isClassicDiscoveryModeActive = false
+            return
+        }
+        classicDiscoveryRestartCount++
+        classicRestartJob?.cancel()
+        classicRestartJob = scope.launch {
+            delay(3_000L)
+            if (!isActive || !_proximityState.value.isSearching || !isClassicDiscoveryModeActive) return@launch
+            try {
+                val adapter = getBluetoothAdapter()
+                if (adapter != null && adapter.isEnabled && !adapter.isDiscovering) {
+                    adapter.startDiscovery()
+                }
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not restart classic discovery", e)
             }
-        } catch (e: Exception) {
-            Log.w(TAG, "Could not restart classic discovery", e)
         }
     }
 
@@ -1270,7 +1310,8 @@ class BluetoothProximityManager(
             val sensor = mgr.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
                 ?: mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             if (sensor != null) {
-                mgr.registerListener(accelListener, sensor, SensorManager.SENSOR_DELAY_UI)
+                // 250ms hardware FIFO batching cuts accelerometer CPU wakeups by 4x without affecting walking detection
+                mgr.registerListener(accelListener, sensor, SensorManager.SENSOR_DELAY_UI, 250_000)
                 isAccelRegistered = true
             }
         } catch (_: Exception) {}

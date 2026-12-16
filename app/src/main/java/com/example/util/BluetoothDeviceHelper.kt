@@ -108,12 +108,36 @@ object BluetoothDeviceHelper {
      * Checks if any monitored car Bluetooth device is currently connected to the phone.
      * Prevents false triggers while stopped at red lights or idling in traffic.
      */
+    @SuppressLint("MissingPermission")
     fun isAnyCarBluetoothConnected(context: Context): Boolean {
         return try {
             if (com.example.service.AutoParkLocationService.isWatching) {
                 val watchedAddr = com.example.service.AutoParkLocationService.watchedCarAddress
-                if (!watchedAddr.isNullOrBlank() && !watchedAddr.startsWith("AA:BB:CC") && isDeviceConnected(context, watchedAddr)) {
-                    return true
+                if (!watchedAddr.isNullOrBlank() && !watchedAddr.startsWith("AA:BB:CC")) {
+                    if (isDeviceConnected(context, watchedAddr)) {
+                        return true
+                    }
+                    // Fallback using public Android API (avoids hidden reflection restrictions on Android 12+/OEMs):
+                    // AutoParkLocationService.isWatching is only true after a monitored car connected and before it disconnects.
+                    if (com.example.geofence.GeofenceManager.isBluetoothWalkAwayDedupEnabled(context)) {
+                        val hasBtPerm = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                            ContextCompat.checkSelfPermission(context, Manifest.permission.BLUETOOTH_CONNECT) == PackageManager.PERMISSION_GRANTED
+                        if (hasBtPerm) {
+                            val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                            val adapter = bluetoothManager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
+                            if (adapter != null && adapter.isEnabled) {
+                                val headsetConnected = try {
+                                    adapter.getProfileConnectionState(BluetoothProfile.HEADSET) == BluetoothProfile.STATE_CONNECTED
+                                } catch (_: Throwable) { false }
+                                val a2dpConnected = try {
+                                    adapter.getProfileConnectionState(BluetoothProfile.A2DP) == BluetoothProfile.STATE_CONNECTED
+                                } catch (_: Throwable) { false }
+                                if (headsetConnected || a2dpConnected) {
+                                    return true
+                                }
+                            }
+                        }
+                    }
                 }
             }
             val db = com.example.data.database.AppDatabase.getDatabase(context)

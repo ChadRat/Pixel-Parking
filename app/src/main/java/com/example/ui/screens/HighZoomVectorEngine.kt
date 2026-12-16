@@ -164,7 +164,8 @@ private data class VectorCellRequest(
  */
 internal object HighZoomVectorEngine {
     private const val CELL_STEP_DEG = 0.008 // ~880m x 880m neighborhood cell
-    private const val VECTOR_BIN_CACHE_FOLDER = "osm_vector_hd_bin_v10"
+    private const val VECTOR_BIN_CACHE_FOLDER = "osm_vector_hd_bin_v11"
+    private const val LEGACY_VECTOR_BIN_CACHE_FOLDER = "osm_vector_hd_bin_v10"
     private const val BIN_MAGIC = 0x564D433A // "VMC:"
     private const val MAX_CACHED_CELLS = 36
     private const val MAX_BUILDINGS_PER_CELL = 1100
@@ -173,6 +174,7 @@ internal object HighZoomVectorEngine {
     private const val MAX_POIS_PER_CELL = 960
     private const val MAX_MICRO_OR_UNNAMED_POIS_PER_CELL = 240
     private const val MAX_VERTICES_PER_GEOMETRY = 384
+    private val WHITESPACE_REGEX = Regex("\\s+")
 
     internal data class PriorityGreekPoi(
         val lat: Double,
@@ -2300,6 +2302,7 @@ internal object HighZoomVectorEngine {
     )
 
     private val isMapOpen = AtomicBoolean(false)
+    private val cleanedLegacyCache = AtomicBoolean(false)
     val cellCache = ConcurrentHashMap<String, VectorMapCell>(16)
     private val inFlightOrQueued = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(16))
     private val diskCheckedMissing = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(64))
@@ -2485,7 +2488,7 @@ internal object HighZoomVectorEngine {
         zoom: Float,
         onCellLoaded: () -> Unit
     ) {
-        if (!isMapOpen.get() || zoom < 13.2f) return
+        if (!isMapOpen.get() || zoom < 14.8f) return
         val cLatIdx = cellIndex(centerLat)
         val cLngIdx = cellIndex(centerLng)
         lastCenterLatIdx = cLatIdx
@@ -2566,6 +2569,14 @@ internal object HighZoomVectorEngine {
         val key = req.key
         if (cellCache.containsKey(key)) return
 
+        if (cleanedLegacyCache.compareAndSet(false, true)) {
+            try {
+                val legacyDir = File(req.cacheDir, LEGACY_VECTOR_BIN_CACHE_FOLDER)
+                if (legacyDir.exists()) legacyDir.deleteRecursively()
+            } catch (_: Exception) {
+            }
+        }
+
         val binFile = File(req.cacheDir, "$VECTOR_BIN_CACHE_FOLDER/$key.bin")
 
         // 1. Check compact binary disk cache first (instant <0.5ms load with zero JSON allocations)
@@ -2619,8 +2630,8 @@ internal object HighZoomVectorEngine {
             "way($bbox)[building];" +
             "way($bbox)[highway];" +
             "way($bbox)[leisure];" +
-            "way($bbox)[landuse];" +
-            "way($bbox)[natural];" +
+            "way($bbox)[landuse~\"forest|grass|meadow|recreation_ground|village_green|orchard|vineyard|allotments|reservoir|basin|park\"];" +
+            "way($bbox)[natural~\"wood|water|beach|scrub|grassland|heath|wetland\"];" +
             "way($bbox)[amenity];" +
             "way($bbox)[cuisine];" +
             "way($bbox)[tourism];" +
@@ -2759,8 +2770,13 @@ internal object HighZoomVectorEngine {
                         var boundsLat = Double.NaN
                         var boundsLng = Double.NaN
                         var geomCount = 0
+                        var truncatedGeometry = false
                         var sumLat = 0.0
                         var sumLng = 0.0
+                        var geomMinLat = Double.MAX_VALUE
+                        var geomMaxLat = -Double.MAX_VALUE
+                        var geomMinLng = Double.MAX_VALUE
+                        var geomMaxLng = -Double.MAX_VALUE
 
                         var buildingTag = ""
                         var highwayTag = ""
@@ -2972,17 +2988,25 @@ internal object HighZoomVectorEngine {
                                                     }
                                                 }
                                                 reader.endObject()
-                                                if (!ptLat.isNaN() && !ptLon.isNaN() && geomCount < MAX_VERTICES_PER_GEOMETRY) {
-                                                    if (geomCount >= scratchLats.size) {
-                                                        val newCap = (scratchLats.size * 2).coerceAtMost(MAX_VERTICES_PER_GEOMETRY)
-                                                        scratchLats = scratchLats.copyOf(newCap)
-                                                        scratchLngs = scratchLngs.copyOf(newCap)
+                                                if (!ptLat.isNaN() && !ptLon.isNaN()) {
+                                                    if (geomCount < MAX_VERTICES_PER_GEOMETRY) {
+                                                        if (geomCount >= scratchLats.size) {
+                                                            val newCap = (scratchLats.size * 2).coerceAtMost(MAX_VERTICES_PER_GEOMETRY)
+                                                            scratchLats = scratchLats.copyOf(newCap)
+                                                            scratchLngs = scratchLngs.copyOf(newCap)
+                                                        }
+                                                        scratchLats[geomCount] = ptLat
+                                                        scratchLngs[geomCount] = ptLon
+                                                        sumLat += ptLat
+                                                        sumLng += ptLon
+                                                        if (ptLat < geomMinLat) geomMinLat = ptLat
+                                                        if (ptLat > geomMaxLat) geomMaxLat = ptLat
+                                                        if (ptLon < geomMinLng) geomMinLng = ptLon
+                                                        if (ptLon > geomMaxLng) geomMaxLng = ptLon
+                                                        geomCount++
+                                                    } else {
+                                                        truncatedGeometry = true
                                                     }
-                                                    scratchLats[geomCount] = ptLat
-                                                    scratchLngs[geomCount] = ptLon
-                                                    sumLat += ptLat
-                                                    sumLng += ptLon
-                                                    geomCount++
                                                 }
                                             } else {
                                                 reader.skipValue()
@@ -3228,45 +3252,58 @@ internal object HighZoomVectorEngine {
                                         )
                                     )
                                 }
-                            } else if (geomCount >= 3 && areas.size < MAX_AREAS_PER_CELL &&
-                                (leisureTag.isNotEmpty() || landuseTag.isNotEmpty() || naturalTag.isNotEmpty() ||
-                                 amenityTag.isNotEmpty() || cuisineTag.isNotEmpty() || shopTag.isNotEmpty() ||
-                                 officeTag.isNotEmpty() || craftTag.isNotEmpty() || tourismTag.isNotEmpty() ||
-                                 historicTag.isNotEmpty() || placeTag == "square" || highwayTag == "pedestrian" ||
-                                 accommodationTag.isNotEmpty() || commercialTag.isNotEmpty() ||
-                                 industrialTag.isNotEmpty() || companyTag.isNotEmpty() || healthcareTag.isNotEmpty() ||
-                                 resolvedName != null)
-                            ) {
+                            } else {
                                 val isForest = landuseTag == "forest" || naturalTag == "wood"
-                                val isWater = naturalTag == "water" || leisureTag == "swimming_pool"
+                                val isWater = naturalTag == "water" || leisureTag == "swimming_pool" ||
+                                    landuseTag == "reservoir" || landuseTag == "basin"
                                 val isBeach = naturalTag == "beach" || leisureTag == "beach_resort"
-                                val isHistoricOrPlaza = historicTag.isNotEmpty() || placeTag == "square" ||
-                                    highwayTag == "pedestrian" || tourismTag == "attraction"
-                                areas.add(
-                                    VectorAreaPoly(
-                                        lats = scratchLats.copyOf(geomCount),
-                                        lngs = scratchLngs.copyOf(geomCount),
-                                        centerLat = cLat,
-                                        centerLng = cLng,
-                                        isForestOrWood = isForest,
-                                        isWaterOrPool = isWater,
-                                        isBeach = isBeach,
-                                        isHistoricOrPlaza = isHistoricOrPlaza,
-                                        name = resolvedName,
-                                        poiCategory = if (resolvedName != null) (cat ?: VectorPoiCategory.GENERIC) else cat
+                                val isHistoricOrPlaza = placeTag == "square" || highwayTag == "pedestrian" ||
+                                    historicTag == "ruins" || historicTag == "archaeological_site" ||
+                                    historicTag == "castle" || historicTag == "fort"
+                                val isParkOrGreen = isForest ||
+                                    leisureTag == "park" || leisureTag == "garden" || leisureTag == "nature_reserve" ||
+                                    leisureTag == "playground" || leisureTag == "pitch" || leisureTag == "golf_course" ||
+                                    leisureTag == "recreation_ground" || leisureTag == "dog_park" ||
+                                    landuseTag == "grass" || landuseTag == "meadow" || landuseTag == "recreation_ground" ||
+                                    landuseTag == "village_green" || landuseTag == "orchard" || landuseTag == "vineyard" ||
+                                    landuseTag == "allotments" || landuseTag == "park" ||
+                                    naturalTag == "scrub" || naturalTag == "grassland" || naturalTag == "heath"
+                                val isClosedRing = geomCount >= 4 && !truncatedGeometry &&
+                                    abs(scratchLats[0] - scratchLats[geomCount - 1]) < 0.00008 &&
+                                    abs(scratchLngs[0] - scratchLngs[geomCount - 1]) < 0.00008
+                                val spanLat = geomMaxLat - geomMinLat
+                                val spanLng = geomMaxLng - geomMinLng
+                                val isReasonableAreaSize = spanLat in 0.00002..0.025 && spanLng in 0.00002..0.025
+
+                                if (isClosedRing && isReasonableAreaSize && areas.size < MAX_AREAS_PER_CELL &&
+                                    (isWater || isBeach || isHistoricOrPlaza || isParkOrGreen)
+                                ) {
+                                    areas.add(
+                                        VectorAreaPoly(
+                                            lats = scratchLats.copyOf(geomCount),
+                                            lngs = scratchLngs.copyOf(geomCount),
+                                            centerLat = cLat,
+                                            centerLng = cLng,
+                                            isForestOrWood = isForest,
+                                            isWaterOrPool = isWater,
+                                            isBeach = isBeach,
+                                            isHistoricOrPlaza = isHistoricOrPlaza,
+                                            name = resolvedName,
+                                            poiCategory = if (resolvedName != null) (cat ?: VectorPoiCategory.GENERIC) else cat
+                                        )
                                     )
-                                )
-                            } else if (resolvedName != null && pois.size < MAX_POIS_PER_CELL) {
-                                pois.add(
-                                    VectorPoiNode(
-                                        lat = cLat,
-                                        lng = cLng,
-                                        name = resolvedName,
-                                        houseNumber = houseNumTag,
-                                        category = cat ?: VectorPoiCategory.GENERIC,
-                                        infoHint = infoHint
+                                } else if (resolvedName != null && pois.size < MAX_POIS_PER_CELL) {
+                                    pois.add(
+                                        VectorPoiNode(
+                                            lat = cLat,
+                                            lng = cLng,
+                                            name = resolvedName,
+                                            houseNumber = houseNumTag,
+                                            category = cat ?: VectorPoiCategory.GENERIC,
+                                            infoHint = infoHint
+                                        )
                                     )
-                                )
+                                }
                             }
                         } else if (type == "node" && hasTags && !nodeLat.isNaN() && !nodeLng.isNaN()) {
                             val isMicroOrUnnamed = resolvedName == null ||
@@ -4215,7 +4252,10 @@ internal object HighZoomVectorEngine {
     ): Boolean {
         if (!zoom.isFinite() || !centerLat.isFinite() || !centerLng.isFinite() || zoom < 11.8f) return false
 
-        val metersPerPx = (156543.03392 * cos(centerLat * PI / 180.0) / 2.0.pow(zoom.toDouble()))
+        val safeCenterLat = centerLat.coerceIn(-85.0511, 85.0511)
+        val cosCenterLat = cos(safeCenterLat * PI / 180.0).coerceAtLeast(0.01)
+        val worldSize = 256.0 * 2.0.pow(zoom.toDouble())
+        val metersPerPx = (156543.03392 * cosCenterLat / (worldSize / 256.0))
             .coerceAtLeast(0.004)
         val maxBarPx = 110.dp.toPx().coerceAtLeast(100f)
         val maxMeters = metersPerPx * maxBarPx
@@ -4224,12 +4264,24 @@ internal object HighZoomVectorEngine {
         // (i.e., when the bottom-left scale bar steps past "500 m" to "1 km" at maxMeters >= 1000.0).
         if (maxMeters >= 1000.0) return false
 
-        val visibleCells = ArrayList<VectorMapCell>(24)
+        // Precompute fast local Mercator scale once per frame (<0.03px error across high-zoom viewports,
+        // eliminating tens of thousands of per-vertex pow/tan/cos/ln calls on the main UI thread).
+        val pxPerDegLng = worldSize / 360.0
+        val pxPerDegLat = pxPerDegLng / cosCenterLat
+
+        val viewHalfDegLng = ((size.width * 0.65) / pxPerDegLng).coerceAtLeast(0.001)
+        val viewHalfDegLat = ((size.height * 0.65) / pxPerDegLat).coerceAtLeast(0.001)
+        val viewSouth = safeCenterLat - viewHalfDegLat
+        val viewNorth = safeCenterLat + viewHalfDegLat
+        val viewWest = centerLng - viewHalfDegLng
+        val viewEast = centerLng + viewHalfDegLng
+
+        val visibleCells = ArrayList<VectorMapCell>(8)
 
         if (cellCache.isNotEmpty()) {
             for (cell in cellCache.values) {
-                if (centerLat in (cell.south - 0.055)..(cell.north + 0.055) &&
-                    centerLng in (cell.west - 0.055)..(cell.east + 0.055)
+                if (cell.north >= viewSouth && cell.south <= viewNorth &&
+                    cell.east >= viewWest && cell.west <= viewEast
                 ) {
                     visibleCells.add(cell)
                 }
@@ -4245,14 +4297,9 @@ internal object HighZoomVectorEngine {
         val rawScaleTo20m = (metersPerPxAt20m / metersPerPx).toFloat()
         val poiScale = 1.0f
 
-        fun project(lat: Double, lng: Double): Offset = latLngToScreenPx(
-            lat = lat,
-            lng = lng,
-            centerLat = centerLat,
-            centerLng = centerLng,
-            zoom = zoom,
-            viewportCenterX = viewportCenterX,
-            viewportCenterY = viewportCenterY
+        fun project(lat: Double, lng: Double): Offset = Offset(
+            x = viewportCenterX + ((lng - centerLng) * pxPerDegLng).toFloat(),
+            y = viewportCenterY - ((lat - safeCenterLat) * pxPerDegLat).toFloat()
         )
 
         val reusablePath = reusableMainPath
@@ -4267,7 +4314,10 @@ internal object HighZoomVectorEngine {
             return true
         }
 
-        if (zoom >= 16.2f && visibleCells.isNotEmpty()) {
+        // Engage full vector area/road/building geometry only at ultra-high zoom (>= 18.2f) where
+        // native z=19 raster tiles begin upscaling and only a compact street block fits on screen.
+        val drawFullVectorGeometry = zoom >= 18.2f && visibleCells.isNotEmpty()
+        if (drawFullVectorGeometry) {
         // 0. Mask out underlying raster POI icons/labels with the tile land color BEFORE drawing
         //    vector parks, roads, and buildings so baked-in raster icons never scale or show through.
         run {
@@ -4388,8 +4438,13 @@ internal object HighZoomVectorEngine {
             PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
         } else null
 
+        val seenAreas = HashSet<Long>(64)
         for (cell in visibleCells) {
             for (area in cell.areas) {
+                val aHash = (area.centerLat * 1000000).toLong() xor
+                    ((area.centerLng * 1000000).toLong() shl 20) xor
+                    (area.lats.size.toLong() shl 42)
+                if (!seenAreas.add(aHash)) continue
                 reusablePath.reset()
                 var minX = Float.MAX_VALUE
                 var maxX = -Float.MAX_VALUE
@@ -4529,12 +4584,35 @@ internal object HighZoomVectorEngine {
         val footpathDash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
         val stepsDash = PathEffect.dashPathEffect(floatArrayOf(2.2.dp.toPx(), 2.2.dp.toPx()), 0f)
 
+        val seenRoads = HashSet<Long>(160)
+        val visibleRoads = ArrayList<VectorRoadWay>(128)
         for (cell in visibleCells) {
             for (road in cell.roads) {
-                if (road.roadClass == VectorRoadClass.FOOTPATH ||
-                    road.roadClass == VectorRoadClass.CYCLEWAY ||
-                    road.roadClass == VectorRoadClass.STEPS
-                ) continue
+                if (road.lats.size < 2) continue
+                val rHash = (road.lats[0] * 1000000).toLong() xor
+                    ((road.lngs[0] * 1000000).toLong() shl 18) xor
+                    ((road.lats[road.lats.lastIndex] * 1000000).toLong() shl 34) xor
+                    road.lats.size.toLong()
+                if (!seenRoads.add(rHash)) continue
+                var anyInView = false
+                for (i in road.lats.indices) {
+                    val pt = project(road.lats[i], road.lngs[i])
+                    if (pt.x in -160f..(size.width + 160f) && pt.y in -160f..(size.height + 160f)) {
+                        anyInView = true
+                        break
+                    }
+                }
+                if (anyInView) {
+                    visibleRoads.add(road)
+                }
+            }
+        }
+
+        for (road in visibleRoads) {
+            if (road.roadClass == VectorRoadClass.FOOTPATH ||
+                road.roadClass == VectorRoadClass.CYCLEWAY ||
+                road.roadClass == VectorRoadClass.STEPS
+            ) continue
                 val widthMeters = when (road.roadClass) {
                     VectorRoadClass.MOTORWAY_PRIMARY -> 11.5f
                     VectorRoadClass.SECONDARY -> 9.2f
@@ -4579,11 +4657,9 @@ internal object HighZoomVectorEngine {
                         style = Stroke(width = casingPx, cap = StrokeCap.Round, join = StrokeJoin.Round)
                     )
                 }
-            }
         }
 
-        for (cell in visibleCells) {
-            for (road in cell.roads) {
+        for (road in visibleRoads) {
                 val widthMeters = when (road.roadClass) {
                     VectorRoadClass.MOTORWAY_PRIMARY -> 11.5f
                     VectorRoadClass.SECONDARY -> 9.2f
@@ -4700,12 +4776,11 @@ internal object HighZoomVectorEngine {
                         )
                     )
                 }
-            }
         }
 
         // 2B. EXTRA DETAILS FOR MODERN & M3 EXPRESSIVE STYLES:
         //     Center Lane Markings, Median Dividers, and Pedestrian Crosswalk Zebra Stripes!
-        if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.5f) {
+        if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 18.5f) {
             val laneDashEffect = PathEffect.dashPathEffect(
                 floatArrayOf(7.dp.toPx(), 6.dp.toPx()),
                 0f
@@ -4715,13 +4790,12 @@ internal object HighZoomVectorEngine {
                 0f
             )
             var crosswalkCount = 0
-            for (cell in visibleCells) {
-                for (road in cell.roads) {
-                    val isMajor = road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY ||
-                        road.roadClass == VectorRoadClass.SECONDARY ||
-                        road.roadClass == VectorRoadClass.TERTIARY
-                    val isRes = road.roadClass == VectorRoadClass.RESIDENTIAL && zoom >= 17.3f
-                    if (!isMajor && !isRes) continue
+            for (road in visibleRoads) {
+                val isMajor = road.roadClass == VectorRoadClass.MOTORWAY_PRIMARY ||
+                    road.roadClass == VectorRoadClass.SECONDARY ||
+                    road.roadClass == VectorRoadClass.TERTIARY
+                val isRes = road.roadClass == VectorRoadClass.RESIDENTIAL && zoom >= 19.0f
+                if (!isMajor && !isRes) continue
 
                     reusablePath.reset()
                     var anyVisible = false
@@ -4811,7 +4885,6 @@ internal object HighZoomVectorEngine {
                             }
                         }
                     }
-                }
             }
         }
 
@@ -4901,7 +4974,7 @@ internal object HighZoomVectorEngine {
                 drawPath(path = shadowPath, color = buildingShadowColor, style = Fill)
 
                 // In Modern or M3 Expressive mode, draw 3D extruded corner wall struts between roof and base shadow
-                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.8f && b.lats.size <= 24) {
+                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 18.8f && b.lats.size <= 24) {
                     for (i in b.lats.indices) {
                         val pt = project(b.lats[i], b.lngs[i])
                         drawLine(
@@ -4930,7 +5003,7 @@ internal object HighZoomVectorEngine {
                 // Extra Modern & M3 Expressive Architectural Details:
                 // 1) Top-left sunlit roof edge bevel
                 // 2) Inner rooftop parapet / skylight contour on medium & large buildings
-                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 16.7f) {
+                if ((isModernStyle || isM3ExpressiveStyle) && zoom >= 18.8f) {
                     val bw = maxBX - minBX
                     val bh = maxBY - minBY
                     if (bw >= 16.dp.toPx() && bh >= 16.dp.toPx() && b.lats.size in 4..32) {
@@ -4953,7 +5026,7 @@ internal object HighZoomVectorEngine {
         }
 
         // 4. Vector One-Way Street Arrows (capped at 20m-height size)
-        if (zoom >= 17.0f) {
+        if (zoom >= 18.4f) {
             val arrowFill = (if (!isDark) {
                 if (isM3ExpressiveStyle) blendColor(Color(0xFF364864), m3PrimaryColor, 0.28f) else Color(0xFF3E4E68)
             } else if (isM3ExpressiveStyle) {
@@ -4971,45 +5044,43 @@ internal object HighZoomVectorEngine {
             val arrowLen = 6.0.dp.toPx() * poiScale
             val arrowWing = arrowLen * 0.6f
 
-            for (cell in visibleCells) {
-                for (road in cell.roads) {
-                    if (road.onewayDir == 0) continue
-                    for (i in 0 until road.lats.size - 1) {
-                        val p1 = project(road.lats[i], road.lngs[i])
-                        val p2 = project(road.lats[i + 1], road.lngs[i + 1])
-                        val segLen = hypot(p2.x - p1.x, p2.y - p1.y)
-                        if (segLen < 68.dp.toPx()) continue
+            for (road in visibleRoads) {
+                if (road.onewayDir == 0) continue
+                for (i in 0 until road.lats.size - 1) {
+                    val p1 = project(road.lats[i], road.lngs[i])
+                    val p2 = project(road.lats[i + 1], road.lngs[i + 1])
+                    val segLen = hypot(p2.x - p1.x, p2.y - p1.y)
+                    if (segLen < 68.dp.toPx()) continue
 
-                        val midX = (p1.x + p2.x) * 0.5f
-                        val midY = (p1.y + p2.y) * 0.5f
-                        if (midX !in 16f..(size.width - 16f) || midY !in 16f..(size.height - 16f)) continue
+                    val midX = (p1.x + p2.x) * 0.5f
+                    val midY = (p1.y + p2.y) * 0.5f
+                    if (midX !in 16f..(size.width - 16f) || midY !in 16f..(size.height - 16f)) continue
 
-                        val dirX = if (road.onewayDir > 0) (p2.x - p1.x) / segLen else (p1.x - p2.x) / segLen
-                        val dirY = if (road.onewayDir > 0) (p2.y - p1.y) / segLen else (p1.y - p2.y) / segLen
-                        val perpX = -dirY
-                        val perpY = dirX
+                    val dirX = if (road.onewayDir > 0) (p2.x - p1.x) / segLen else (p1.x - p2.x) / segLen
+                    val dirY = if (road.onewayDir > 0) (p2.y - p1.y) / segLen else (p1.y - p2.y) / segLen
+                    val perpX = -dirY
+                    val perpY = dirX
 
-                        val tail = Offset(midX - dirX * arrowLen, midY - dirY * arrowLen)
-                        val tip = Offset(midX + dirX * arrowLen, midY + dirY * arrowLen)
-                        val leftWing = Offset(
-                            tip.x - dirX * arrowWing + perpX * (arrowWing * 0.72f),
-                            tip.y - dirY * arrowWing + perpY * (arrowWing * 0.72f)
-                        )
-                        val rightWing = Offset(
-                            tip.x - dirX * arrowWing - perpX * (arrowWing * 0.72f),
-                            tip.y - dirY * arrowWing - perpY * (arrowWing * 0.72f)
-                        )
+                    val tail = Offset(midX - dirX * arrowLen, midY - dirY * arrowLen)
+                    val tip = Offset(midX + dirX * arrowLen, midY + dirY * arrowLen)
+                    val leftWing = Offset(
+                        tip.x - dirX * arrowWing + perpX * (arrowWing * 0.72f),
+                        tip.y - dirY * arrowWing + perpY * (arrowWing * 0.72f)
+                    )
+                    val rightWing = Offset(
+                        tip.x - dirX * arrowWing - perpX * (arrowWing * 0.72f),
+                        tip.y - dirY * arrowWing - perpY * (arrowWing * 0.72f)
+                    )
 
-                        drawLine(arrowHalo, tail, tip, strokeWidth = 3.2.dp.toPx() * poiScale, cap = StrokeCap.Round)
-                        drawLine(arrowFill, tail, tip, strokeWidth = 1.7.dp.toPx() * poiScale, cap = StrokeCap.Round)
+                    drawLine(arrowHalo, tail, tip, strokeWidth = 3.2.dp.toPx() * poiScale, cap = StrokeCap.Round)
+                    drawLine(arrowFill, tail, tip, strokeWidth = 1.7.dp.toPx() * poiScale, cap = StrokeCap.Round)
 
-                        reusablePath.reset()
-                        reusablePath.moveTo(leftWing.x, leftWing.y)
-                        reusablePath.lineTo(tip.x, tip.y)
-                        reusablePath.lineTo(rightWing.x, rightWing.y)
-                        drawPath(reusablePath, arrowHalo, style = Stroke(width = 3.2.dp.toPx() * poiScale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                        drawPath(reusablePath, arrowFill, style = Stroke(width = 1.7.dp.toPx() * poiScale, cap = StrokeCap.Round, join = StrokeJoin.Round))
-                    }
+                    reusablePath.reset()
+                    reusablePath.moveTo(leftWing.x, leftWing.y)
+                    reusablePath.lineTo(tip.x, tip.y)
+                    reusablePath.lineTo(rightWing.x, rightWing.y)
+                    drawPath(reusablePath, arrowHalo, style = Stroke(width = 3.2.dp.toPx() * poiScale, cap = StrokeCap.Round, join = StrokeJoin.Round))
+                    drawPath(reusablePath, arrowFill, style = Stroke(width = 1.7.dp.toPx() * poiScale, cap = StrokeCap.Round, join = StrokeJoin.Round))
                 }
             }
         }
@@ -5043,48 +5114,46 @@ internal object HighZoomVectorEngine {
             )
         }
 
-        for (cell in visibleCells) {
-            for (road in cell.roads) {
-                val label = if (isGreek) {
-                    road.nameEl ?: road.name ?: road.nameEn
-                } else {
-                    road.name ?: road.nameEn ?: road.nameEl
-                } ?: continue
+        for (road in visibleRoads) {
+            val label = if (isGreek) {
+                road.nameEl ?: road.name ?: road.nameEn
+            } else {
+                road.name ?: road.nameEn ?: road.nameEl
+            } ?: continue
 
-                val textW = streetFillPaint.measureText(label)
-                for (i in 0 until road.lats.size - 1) {
-                    val p1 = project(road.lats[i], road.lngs[i])
-                    val p2 = project(road.lats[i + 1], road.lngs[i + 1])
-                    val segLen = hypot(p2.x - p1.x, p2.y - p1.y)
-                    if (segLen < textW * 0.85f) continue
+            val textW = streetFillPaint.measureText(label)
+            for (i in 0 until road.lats.size - 1) {
+                val p1 = project(road.lats[i], road.lngs[i])
+                val p2 = project(road.lats[i + 1], road.lngs[i + 1])
+                val segLen = hypot(p2.x - p1.x, p2.y - p1.y)
+                if (segLen < textW * 0.85f) continue
 
-                    val midX = (p1.x + p2.x) * 0.5f
-                    val midY = (p1.y + p2.y) * 0.5f
-                    if (midX !in 32f..(size.width - 32f) || midY !in 32f..(size.height - 32f)) continue
+                val midX = (p1.x + p2.x) * 0.5f
+                val midY = (p1.y + p2.y) * 0.5f
+                if (midX !in 32f..(size.width - 32f) || midY !in 32f..(size.height - 32f)) continue
 
-                    val pad = 10.dp.toPx()
-                    val candidateRect = Rect(
-                        midX - textW * 0.42f - pad,
-                        midY - streetTextSize - pad,
-                        midX + textW * 0.42f + pad,
-                        midY + streetTextSize + pad
-                    )
-                    if (!tryClaimRect(candidateRect)) continue
+                val pad = 10.dp.toPx()
+                val candidateRect = Rect(
+                    midX - textW * 0.42f - pad,
+                    midY - streetTextSize - pad,
+                    midX + textW * 0.42f + pad,
+                    midY + streetTextSize + pad
+                )
+                if (!tryClaimRect(candidateRect)) continue
 
-                    var angleDeg = (atan2(p2.y - p1.y, p2.x - p1.x) * 180.0 / PI).toFloat()
-                    if (angleDeg > 90f) angleDeg -= 180f
-                    if (angleDeg < -90f) angleDeg += 180f
+                var angleDeg = (atan2(p2.y - p1.y, p2.x - p1.x) * 180.0 / PI).toFloat()
+                if (angleDeg > 90f) angleDeg -= 180f
+                if (angleDeg < -90f) angleDeg += 180f
 
-                    nativeCanvas.save()
-                    nativeCanvas.rotate(angleDeg, midX, midY)
-                    val baselineY = midY + streetTextSize * 0.35f
-                    nativeCanvas.drawText(label, midX, baselineY, streetHaloPaint)
-                    nativeCanvas.drawText(label, midX, baselineY, streetFillPaint)
-                    nativeCanvas.restore()
-                }
+                nativeCanvas.save()
+                nativeCanvas.rotate(angleDeg, midX, midY)
+                val baselineY = midY + streetTextSize * 0.35f
+                nativeCanvas.drawText(label, midX, baselineY, streetHaloPaint)
+                nativeCanvas.drawText(label, midX, baselineY, streetFillPaint)
+                nativeCanvas.restore()
             }
         }
-        } // end if (zoom >= 16.2f && visibleCells.isNotEmpty())
+        } // end if (drawFullVectorGeometry)
 
         // 6. Flat Standalone POI Icons & Centered Multi-Line Labels + Concise Tourist Info Hints
         val poiTextSize = 8.5.sp.toPx()
@@ -5129,18 +5198,24 @@ internal object HighZoomVectorEngine {
             val infoHint: String? = null
         )
 
-        val allNamedPois = ArrayList<RenderablePoi>(260)
-        val seenPoiNames = HashSet<String>(260)
+        val allNamedPois = ArrayList<RenderablePoi>(128)
+        val seenPoiNames = HashSet<String>(128)
 
-        // First inject curated priority POIs (Ioannina, Melivoia, Larissa, Thessaloniki, Athens, etc.)
+        val poiMinX = 18f
+        val poiMaxX = size.width - 18f
+        val poiMinY = 18f
+        val poiMaxY = size.height - 18f
+
+        // First inject curated priority POIs (only those actually inside the visible viewport)
         for (p in PRIORITY_GREEK_POIS) {
-            if (abs(p.lat - centerLat) <= 0.14 && abs(p.lng - centerLng) <= 0.14) {
-                val displayName = if (isGreek) p.nameEl else p.nameEn
-                val displayHint = if (isGreek) p.infoHintEl else p.infoHintEn
-                val dedupKey = "${p.nameEl.lowercase(java.util.Locale.ROOT)}_${(p.lat * 1800).toInt()}_${(p.lng * 1800).toInt()}"
-                if (seenPoiNames.add(dedupKey)) {
-                    allNamedPois.add(RenderablePoi(p.lat, p.lng, displayName, p.category, p.priorityRank, displayHint))
-                }
+            if (p.lat < viewSouth || p.lat > viewNorth || p.lng < viewWest || p.lng > viewEast) continue
+            val pt = project(p.lat, p.lng)
+            if (pt.x !in poiMinX..poiMaxX || pt.y !in poiMinY..poiMaxY) continue
+            val displayName = if (isGreek) p.nameEl else p.nameEn
+            val displayHint = if (isGreek) p.infoHintEl else p.infoHintEn
+            val dedupKey = "${p.nameEl.lowercase(java.util.Locale.ROOT)}_${(p.lat * 1800).toInt()}_${(p.lng * 1800).toInt()}"
+            if (seenPoiNames.add(dedupKey)) {
+                allNamedPois.add(RenderablePoi(p.lat, p.lng, displayName, p.category, p.priorityRank, displayHint))
             }
         }
 
@@ -5151,6 +5226,8 @@ internal object HighZoomVectorEngine {
                     p.category == VectorPoiCategory.WASTE_BASKET ||
                     p.category == VectorPoiCategory.TREE
                 ) continue
+                val pt = project(p.lat, p.lng)
+                if (pt.x !in poiMinX..poiMaxX || pt.y !in poiMinY..poiMaxY) continue
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(p.lat * 1800).toInt()}_${(p.lng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
                     val rank = computeCustomPoiPriorityRank(n, p.lat, p.lng, p.category)
@@ -5159,6 +5236,8 @@ internal object HighZoomVectorEngine {
             }
             for (b in cell.buildings) {
                 val n = b.name ?: continue
+                val pt = project(b.centerLat, b.centerLng)
+                if (pt.x !in poiMinX..poiMaxX || pt.y !in poiMinY..poiMaxY) continue
                 val cat = b.poiCategory ?: VectorPoiCategory.GENERIC
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(b.centerLat * 1800).toInt()}_${(b.centerLng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
@@ -5168,6 +5247,8 @@ internal object HighZoomVectorEngine {
             }
             for (a in cell.areas) {
                 val n = a.name ?: continue
+                val pt = project(a.centerLat, a.centerLng)
+                if (pt.x !in poiMinX..poiMaxX || pt.y !in poiMinY..poiMaxY) continue
                 val cat = a.poiCategory ?: VectorPoiCategory.SPORTS_SWIMMING
                 val dedupKey = "${n.lowercase(java.util.Locale.ROOT)}_${(a.centerLat * 1800).toInt()}_${(a.centerLng * 1800).toInt()}"
                 if (seenPoiNames.add(dedupKey)) {
@@ -5181,7 +5262,7 @@ internal object HighZoomVectorEngine {
 
         allNamedPois.sortBy { it.priorityRank }
 
-        val maxPoisToRender = 148
+        val maxPoisToRender = 96
         val placedPoiRects = ArrayList<Rect>(maxPoisToRender * 2)
 
         fun hasOverlap(rect: Rect): Boolean {
@@ -5204,7 +5285,7 @@ internal object HighZoomVectorEngine {
         for (poi in allNamedPois) {
             if (drawnPoisCount >= maxPoisToRender && poi.priorityRank >= 0) break
             val pt = project(poi.lat, poi.lng)
-            if (pt.x !in 18f..(size.width - 18f) || pt.y !in 18f..(size.height - 18f)) continue
+            if (pt.x !in poiMinX..poiMaxX || pt.y !in poiMinY..poiMaxY) continue
 
             val lines = splitPoiLabelLines(poi.name)
             val maxLineW = lines.maxOfOrNull { poiFillPaint.measureText(it) } ?: 28f
@@ -5228,8 +5309,8 @@ internal object HighZoomVectorEngine {
                 pt.y + bottomGap + combinedTextH + padY
             )
 
-            // Priority POIs (-3 and -2) always render; standard POIs avoid colliding with already-placed icons/labels
-            if (poi.priorityRank >= -1 && (hasOverlap(iconRect) || hasOverlap(bottomLabelRect))) {
+            // Priority -3 POIs always render; all other POIs (including -2, sorted first) avoid colliding
+            if (poi.priorityRank >= -2 && (hasOverlap(iconRect) || hasOverlap(bottomLabelRect))) {
                 continue
             }
 
@@ -5345,9 +5426,9 @@ internal object HighZoomVectorEngine {
             }
         }
 
-        if (zoom >= 16.2f) {
+        if (drawFullVectorGeometry) {
             // 7. Vector House Numbers (e.g., "35") inside buildings and on address nodes (capped at 20m-height size)
-            if (zoom >= 17.2f) {
+            if (zoom >= 18.2f) {
                 val hnSize = 9.6.sp.toPx() * poiScale
                 val hnHaloPaint = sharedHnHaloPaint.apply {
                     textSize = hnSize
@@ -5469,7 +5550,7 @@ internal object HighZoomVectorEngine {
             }
         }
 
-        return zoom >= 16.2f
+        return drawFullVectorGeometry
     }
 
     private fun pointInPolygon(lat: Double, lng: Double, lats: DoubleArray, lngs: DoubleArray): Boolean {
@@ -5491,7 +5572,7 @@ internal object HighZoomVectorEngine {
     private fun splitPoiLabelLines(rawName: String): List<String> {
         val trimmed = rawName.trim()
         if (trimmed.length <= 13 || !trimmed.contains(' ')) return listOf(trimmed)
-        val words = trimmed.split(Regex("\\s+"))
+        val words = trimmed.split(WHITESPACE_REGEX)
         val lines = ArrayList<String>(3)
         var currentLine = words[0]
         for (i in 1 until words.size) {

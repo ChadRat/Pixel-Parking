@@ -159,6 +159,25 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                 null
             }
 
+        // 3. Classify event type BEFORE acquiring WakeLock so unrelated broadcasts cost 0 power
+        val profileState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
+        val adapterConnState = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1)
+        val adapterState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
+
+        val isConnectedEvent = isProfileConnectionEvent(action, profileState, adapterConnState)
+        val isSimulatedDisconnect = action == "com.example.autopark.ACTION_SIMULATE_DISCONNECT"
+        val isBtTurningOff = action == BluetoothAdapter.ACTION_STATE_CHANGED &&
+                (adapterState == BluetoothAdapter.STATE_TURNING_OFF || adapterState == BluetoothAdapter.STATE_OFF)
+        val isDisconnectEvent = isProfileDisconnectionEvent(
+            action = action,
+            profileState = profileState,
+            adapterState = if (action == BluetoothAdapter.ACTION_STATE_CHANGED) adapterState else adapterConnState
+        )
+
+        if (!isConnectedEvent && !isDisconnectEvent) {
+            return
+        }
+
         // Acquire a temporary partial WakeLock so Android Doze doesn't suspend the CPU
         val powerManager = context.getSystemService(Context.POWER_SERVICE) as? PowerManager
         val wakeLock = try {
@@ -172,13 +191,6 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
         } catch (_: Throwable) {
             null
         }
-
-        // 3. Classify event type
-        val profileState = intent.getIntExtra(BluetoothProfile.EXTRA_STATE, -1)
-        val adapterConnState = intent.getIntExtra(BluetoothAdapter.EXTRA_CONNECTION_STATE, -1)
-        val adapterState = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1)
-
-        val isConnectedEvent = isProfileConnectionEvent(action, profileState, adapterConnState)
 
         // 4. Handle connection events: refresh last-connected timestamp and register vehicle if new
         if (isConnectedEvent) {
@@ -222,11 +234,6 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    // Warm up GPS & fused location providers while driving so location is primed when parking
-                    try {
-                        LocationHelper.warmUpLocation(context)
-                    } catch (_: Throwable) {}
-
                     // If a navigation was running or an active spot exists for this car, mark it as found automatically upon connecting
                     val activeSpot = repository.getActiveSpotDirect()
                     if (activeSpot != null && activeSpot.isActive) {
@@ -255,11 +262,14 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
 
                     if (isCarOrMonitored) {
                         val activeCarName = matched?.name ?: connName ?: "Car Bluetooth"
+                        // Warm up GPS & fused location ONLY for monitored vehicles (never earbuds/smartwatches)
+                        try {
+                            LocationHelper.warmUpLocation(context)
+                        } catch (_: Throwable) {}
                         UndergroundEntranceTracker.clearPendingEntrance(context)
+                        com.example.geofence.GeofenceManager.onBluetoothCarConnected(context)
                         com.example.service.AutoParkLocationService.startWatching(context, activeCarName, connAddress)
-                    }
-
-                    if (matched?.isMonitoredCar == true && com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
+                    } else if (matched?.isMonitoredCar == true && com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
                         com.example.geofence.GeofenceManager.clearGpsBuffer(context)
                     }
                 } catch (e: Throwable) {
@@ -274,17 +284,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
             return
         }
 
-        // 5. Classify disconnect triggers
-        val isSimulatedDisconnect = action == "com.example.autopark.ACTION_SIMULATE_DISCONNECT"
-        val isBtTurningOff = action == BluetoothAdapter.ACTION_STATE_CHANGED &&
-                (adapterState == BluetoothAdapter.STATE_TURNING_OFF || adapterState == BluetoothAdapter.STATE_OFF)
-
-        val isDisconnectEvent = isProfileDisconnectionEvent(
-            action = action,
-            profileState = profileState,
-            adapterState = if (action == BluetoothAdapter.ACTION_STATE_CHANGED) adapterState else adapterConnState
-        )
-
+        // 5. Handle disconnect triggers (already classified above)
         if (!isDisconnectEvent) {
             safeReleaseWakeLock(wakeLock)
             return
@@ -423,6 +423,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     return@launch
                 }
                 acquiredProcessingLock = true
+                com.example.geofence.GeofenceManager.markBluetoothSaveInProgress(context)
 
                 // 7. Handle Disconnection Event directly inside goAsync() with WakeLock:
                 // Reliable execution that works even when the app is completely closed or killed.
@@ -561,15 +562,15 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     } catch (_: Throwable) {}
 
                     // Commit to Room database immediately so spot is 100% secured in just a few seconds
-                    val newId = repository.saveNewParkingSpot(spot)
+                    val newId = repository.saveNewParkingSpot(
+                        spot = spot,
+                        enableBtWalkAwayDedup = com.example.geofence.GeofenceManager.isBluetoothWalkAwayDedupEnabled(context)
+                    )
                     val savedSpot = spot.copy(id = newId)
 
-                    // Clear temporary underground entrance & rolling buffer now that spot is safely saved
+                    // Clear temporary underground entrance & suppress Walk Away for this parked session
                     UndergroundEntranceTracker.clearPendingEntrance(context)
-                    if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
-                        com.example.geofence.GeofenceManager.clearGpsBuffer(context)
-                        com.example.geofence.GeofenceManager.armGeofenceAfterBluetoothSave(context, lat, lng)
-                    }
+                    com.example.geofence.GeofenceManager.recordBluetoothSpotSaved(context, spot.timestamp, lat, lng)
 
                     // Immediately sync active parking spot to Wear OS companion
                     try {
@@ -608,6 +609,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                 Log.e(TAG, "Error during auto-park bluetooth disconnect handling", e)
             } finally {
                 if (acquiredProcessingLock) {
+                    com.example.geofence.GeofenceManager.clearBluetoothSaveInProgress(context)
                     resetProcessingState()
                 }
                 safeReleaseWakeLock(wakeLock)

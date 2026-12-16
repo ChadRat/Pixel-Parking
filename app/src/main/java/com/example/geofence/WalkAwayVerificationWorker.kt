@@ -89,9 +89,14 @@ class WalkAwayVerificationWorker(
         val prefs = context.getSharedPreferences(GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
 
-        // 1. Suppress immediately if connected to car Bluetooth
+        // 1. Suppress immediately if connected to car Bluetooth or while this parked session belongs to Bluetooth
         if (BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) {
             Log.d(TAG, "VerifyWalking: Car Bluetooth connected. Suppressing.")
+            return Result.success()
+        }
+        if (GeofenceManager.isWalkAwaySaveSuppressedByBluetooth(context, now)) {
+            Log.d(TAG, "VerifyWalking: Suppressed after Bluetooth disconnect save. Aborting.")
+            GeofenceManager.clearCandidateParkingState(context)
             return Result.success()
         }
 

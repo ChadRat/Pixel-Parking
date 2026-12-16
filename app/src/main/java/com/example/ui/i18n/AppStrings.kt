@@ -2,6 +2,8 @@ package com.example.ui.i18n
 
 import android.content.Context
 import androidx.compose.runtime.compositionLocalOf
+import com.example.ui.model.VehicleType
+import com.example.ui.model.VehicleTypePrefs
 
 data class AppStrings(
     // App & Tabs
@@ -199,7 +201,8 @@ data class AppStrings(
     val floorStrings: FloorStrings = FloorStrings(),
     val notificationStrings: NotificationStrings = NotificationStrings(),
     val devGeofenceStrings: DevGeofenceStrings = DevGeofenceStrings(),
-    val exportStrings: ExportStrings = ExportStrings()
+    val exportStrings: ExportStrings = ExportStrings(),
+    val vehicleType: VehicleType = VehicleType.CAR
 ) {
     // Delegated properties for backwards compatibility throughout codebase
     val parkingTimerTitle: String get() = timerStrings.parkingTimerTitle
@@ -333,9 +336,17 @@ data class AppStrings(
     }
 
     val btHeroConfiguredDesc: String get() = if (languageSection == "Γλώσσα") {
-        "Όταν αποσυνδεθεί το Bluetooth του αυτοκινήτου σας, η τοποθεσία στάθμευσης αποθηκεύεται αυτόματα."
+        when (vehicleType) {
+            VehicleType.MOTORCYCLE -> "Όταν αποσυνδεθεί το Bluetooth της μηχανής σας, η τοποθεσία στάθμευσης αποθηκεύεται αυτόματα."
+            VehicleType.BOTH -> "Όταν αποσυνδεθεί το Bluetooth του οχήματός σας, η τοποθεσία στάθμευσης αποθηκεύεται αυτόματα."
+            VehicleType.CAR -> "Όταν αποσυνδεθεί το Bluetooth του αυτοκινήτου σας, η τοποθεσία στάθμευσης αποθηκεύεται αυτόματα."
+        }
     } else {
-        "When your car's Bluetooth disconnects, your parking location is automatically saved."
+        when (vehicleType) {
+            VehicleType.MOTORCYCLE -> "When your motorcycle's Bluetooth disconnects, your parking location is automatically saved."
+            VehicleType.BOTH -> "When your vehicle's Bluetooth disconnects, your parking location is automatically saved."
+            VehicleType.CAR -> "When your car's Bluetooth disconnects, your parking location is automatically saved."
+        }
     }
 
     val btHeroUnconfiguredDesc: String get() = if (languageSection == "Γλώσσα") {
@@ -364,10 +375,30 @@ data class AppStrings(
     val backgroundSetupStepLocationTitle: String get() = if (languageSection == "Γλώσσα") "Τοποθεσία στο Παρασκήνιο" else "Background Location"
     val backgroundSetupStepLocationDesc: String get() = if (languageSection == "Γλώσσα") "Επιτρέπει την καταγραφή του σημείου με κλειστή οθόνη" else "Captures your spot even when the screen is locked"
     val backgroundSetupStepBluetoothTitle: String get() = if (languageSection == "Γλώσσα") "Κοντινές Συσκευές" else "Nearby Devices"
-    val backgroundSetupStepBluetoothDesc: String get() = if (languageSection == "Γλώσσα") "Ανιχνεύει άμεσα την αποσύνδεση του αυτοκινήτου" else "Detects car Bluetooth disconnection instantly"
+    val backgroundSetupStepBluetoothDesc: String get() = if (languageSection == "Γλώσσα") {
+        when (vehicleType) {
+            VehicleType.MOTORCYCLE -> "Ανιχνεύει άμεσα την αποσύνδεση της μηχανής"
+            VehicleType.BOTH -> "Ανιχνεύει άμεσα την αποσύνδεση του οχήματος"
+            VehicleType.CAR -> "Ανιχνεύει άμεσα την αποσύνδεση του αυτοκινήτου"
+        }
+    } else {
+        when (vehicleType) {
+            VehicleType.MOTORCYCLE -> "Detects motorcycle Bluetooth disconnection instantly"
+            VehicleType.BOTH -> "Detects vehicle Bluetooth disconnection instantly"
+            VehicleType.CAR -> "Detects car Bluetooth disconnection instantly"
+        }
+    }
     val backgroundSetupStatusReady: String get() = if (languageSection == "Γλώσσα") "Έτοιμο" else "Ready"
     val backgroundSetupStatusAction: String get() = if (languageSection == "Γλώσσα") "Ρύθμιση" else "Enable"
-    val backgroundSetupActiveDesc: String get() = if (languageSection == "Γλώσσα") "Όλες οι ρυθμίσεις έχουν ολοκληρωθεί. Το σημείο στάθμευσης θα αποθηκεύεται αυτόματα." else "All permissions are configured. Your parking spot will save automatically on car disconnect."
+    val backgroundSetupActiveDesc: String get() = if (languageSection == "Γλώσσα") {
+        "Όλες οι ρυθμίσεις έχουν ολοκληρωθεί. Το σημείο στάθμευσης θα αποθηκεύεται αυτόματα."
+    } else {
+        when (vehicleType) {
+            VehicleType.MOTORCYCLE -> "All permissions are configured. Your parking spot will save automatically on motorcycle disconnect."
+            VehicleType.BOTH -> "All permissions are configured. Your parking spot will save automatically on vehicle disconnect."
+            VehicleType.CAR -> "All permissions are configured. Your parking spot will save automatically on car disconnect."
+        }
+    }
 
     // GPS Signal Alerts (Weak Signal & No Signal)
     val gpsNoSignalTitle: String get() = if (languageSection == "Γλώσσα") "Δεν βρέθηκε σήμα GPS" else "No GPS Signal"
@@ -398,6 +429,54 @@ data class AppStrings(
     val aodDots4Option: String get() = if (languageSection == "Γλώσσα") "4 Τελείες" else "4 Dots"
     val aodOpenScreenButton: String get() = if (languageSection == "Γλώσσα") "Άνοιγμα Οθόνης AOD" else "Open AOD Screen"
     val aodTapToWakeHint: String get() = if (languageSection == "Γλώσσα") "Πατήστε για έξοδο από το AOD" else "Tap anywhere to exit AOD"
+
+    // Images Compression & Multi-Photo Strings
+    val imagesCompressionTitle: String get() = if (languageSection == "Γλώσσα") "Συμπίεση εικόνων" else "Images compression"
+    val imagesCompressionSubtitle: String get() = if (languageSection == "Γλώσσα") "Συμπίεση εικόνων στο 70% ποιότητας για εξοικονόμηση χώρου" else "Compress added photos to 70% quality to save storage"
+    val maxPhotosReachedToast: String get() = if (languageSection == "Γλώσσα") "Μέγιστο 3 εικόνες ανά καταχώριση" else "Up to 3 images per entry"
+
+    // Vehicle Type Selection Sheet & Settings Strings
+    val vehicleSelectionPill: String get() = if (languageSection == "Γλώσσα") "Επιλογή Οχήματος" else "Vehicle Selection"
+    val vehicleSelectionTitle: String get() = if (languageSection == "Γλώσσα") "Τι οδηγείτε σήμερα;" else "What do you drive today?"
+    val vehicleSelectionSubtitle: String get() = if (languageSection == "Γλώσσα") {
+        "Επιλέξτε αν οδηγείτε αυτοκίνητο ή μοτοσυκλέτα για την καταγραφή της στάθμευσής σας."
+    } else {
+        "Choose whether you drive a car or a motorcycle for recording your parking."
+    }
+    val vehicleSelectionMultiSelectHint: String get() = if (languageSection == "Γλώσσα") {
+        "Μπορείτε να επιλέξετε ένα ή και τα δύο"
+    } else {
+        "You can select one or both"
+    }
+    val vehicleSelectionBothSelectedHint: String get() = if (languageSection == "Γλώσσα") {
+        "Επιλέχθηκαν και τα δύο (Αυτοκίνητο & Μηχανή)"
+    } else {
+        "Both selected (Car & Motorcycle)"
+    }
+    val vehicleTypeSettingsTitle: String get() = if (languageSection == "Γλώσσα") "Τύπος Οχήματος" else "Vehicle Type"
+    val vehicleTypeSettingsSubtitle: String get() = if (languageSection == "Γλώσσα") {
+        "Επιλέξτε ξανά αυτοκίνητο, μηχανή ή και τα δύο"
+    } else {
+        "Reselect car, motorcycle, or both"
+    }
+    fun vehicleTypeDisplayName(type: VehicleType): String = if (languageSection == "Γλώσσα") {
+        when (type) {
+            VehicleType.CAR -> "Αυτοκίνητο"
+            VehicleType.MOTORCYCLE -> "Μηχανή"
+            VehicleType.BOTH -> "Αυτοκίνητο & Μηχανή"
+        }
+    } else {
+        when (type) {
+            VehicleType.CAR -> "Car"
+            VehicleType.MOTORCYCLE -> "Motorcycle"
+            VehicleType.BOTH -> "Car & Motorcycle"
+        }
+    }
+    val homeBtPillLabel: String get() = when (vehicleType) {
+        VehicleType.MOTORCYCLE -> if (languageSection == "Γλώσσα") "Μηχανή BT" else "Moto BT"
+        VehicleType.BOTH -> if (languageSection == "Γλώσσα") "Όχημα BT" else "Vehicle BT"
+        VehicleType.CAR -> "Car BT"
+    }
 }
 
 data class TimerStrings(
@@ -811,7 +890,7 @@ val GreekStrings = AppStrings(
     smoothThemeTransition = "Ομαλή Μετάβαση",
     smoothThemeTransitionSubtitle = "Επιταχυνόμενη μετάβαση βελτιστοποιημένη για οθόνες 60 έως 144 Hz",
     dynamicColor = "Δυναμικό Χρώμα",
-    dynamicColorSubtitle = "Προσαρμογή στην ταπετσαρία συστήματος",
+    dynamicColorSubtitle = "Προσαρμόζει δυναμικά το χρώμα της εφαρμογής σε αυτό της ταπετσαρίας σας",
     ignoreBatteryOptimizations = "Παράβλεψη Βελτιστοποίησης Μπαταρίας",
     ignoreBatteryOptimizationsDesc = "Αποτρέπει τον τερματισμό των λειτουργιών παρασκηνίου από το λειτουργικό σύστημα",
     persistentMonitorTitle = "Διαρκής Ανίχνευση Bluetooth",
@@ -984,12 +1063,120 @@ val GreekStrings = AppStrings(
     )
 )
 
-fun getAppStrings(language: AppLanguage): AppStrings = when (language) {
-    AppLanguage.ENGLISH -> EnglishStrings
-    AppLanguage.GREEK -> GreekStrings
+fun getAppStrings(
+    language: AppLanguage,
+    vehicleType: VehicleType = VehicleType.CAR
+): AppStrings {
+    val base = when (language) {
+        AppLanguage.ENGLISH -> EnglishStrings
+        AppLanguage.GREEK -> GreekStrings
+    }
+    return when (vehicleType) {
+        VehicleType.CAR -> base.copy(vehicleType = VehicleType.CAR)
+        VehicleType.MOTORCYCLE -> when (language) {
+            AppLanguage.ENGLISH -> base.copy(
+                vehicleType = VehicleType.MOTORCYCLE,
+                tabBluetooth = "Moto BT",
+                myParkedCar = "My Parked Motorcycle",
+                foundCar = "Found Motorcycle",
+                noActiveSpotSubtitle = "Your parking spot will save automatically when your motorcycle's Bluetooth disconnects, or tap below to record your parking spot manually.",
+                carFoundSuccess = "Motorcycle marked as found!",
+                carIsHere = "Motorcycle is right here",
+                carVeryClose = "Motorcycle is very close",
+                bluetoothTitle = "Motorcycle Bluetooth",
+                selectVehiclesSubtitle = "Toggle on any vehicles from the paired list below. Whenever you park and turn off your motorcycle, your spot will be recorded instantly.",
+                noPairedSubtitle = "Pair your phone to your motorcycle's Bluetooth in Android Settings, or add a vehicle preset below. Otherwise your Bluetooth may be off.",
+                carBadgeStyleTitle = "Motorcycle Artwork Style",
+                notificationStrings = base.notificationStrings.copy(
+                    notificationChannelAlertsName = "Motorcycle Parking Alerts",
+                    notificationChannelAlertsDesc = "Notifies when your motorcycle's Bluetooth disconnects and automatically saves parking location",
+                    notificationChannelRadarDesc = "Foreground waypoint tracking to navigate back to your parked motorcycle",
+                    notificationCarBluetoothDefault = "Motorcycle Bluetooth",
+                    notificationTimerExpiredBody = "Time is up! Your parking session has ended. Move your motorcycle now."
+                ),
+                devGeofenceStrings = base.devGeofenceStrings.copy(
+                    notificationGeofenceSaved = "Motorcycle location saved as you walked away: %s",
+                    geofenceSavedSpotDefaultName = "Motorcycle Parking Location"
+                )
+            )
+            AppLanguage.GREEK -> base.copy(
+                vehicleType = VehicleType.MOTORCYCLE,
+                myParkedCar = "Η Μηχανή μου",
+                foundCar = "Βρέθηκε η Μηχανή",
+                noActiveSpotSubtitle = "Η τοποθεσία στάθμευσης θα αποθηκευτεί αυτόματα μόλις αποσυνδεθεί το Bluetooth της μηχανής σας, ή πατήστε παρακάτω για να την καταγράψετε χειροκίνητα.",
+                carFoundSuccess = "Η μηχανή σημειώθηκε ως ευρεθείσα!",
+                carIsHere = "Η μηχανή είναι ακριβώς εδώ",
+                carVeryClose = "Η μηχανή είναι πολύ κοντά",
+                bluetoothTitle = "Bluetooth Μηχανής",
+                selectVehiclesSubtitle = "Ενεργοποιήστε τα οχήματα από τη λίστα παρακάτω. Κάθε φορά που παρκάρετε και σβήνετε τη μηχανή, η θέση καταγράφεται άμεσα.",
+                noPairedSubtitle = "Συνδέστε το τηλέφωνό σας με το Bluetooth της μηχανής στις Ρυθμίσεις Android ή προσθέστε ένα όχημα παρακάτω. Διαφορετικά, το Bluetooth σας μπορεί να είναι απενεργοποιημένο.",
+                carBadgeStyleTitle = "Στιλ Γραφικών Μηχανής",
+                notificationStrings = base.notificationStrings.copy(
+                    notificationChannelAlertsName = "Ειδοποιήσεις Στάθμευσης Μηχανής",
+                    notificationChannelAlertsDesc = "Ειδοποιεί όταν αποσυνδέεται το Bluetooth της μηχανής και αποθηκεύει αυτόματα την τοποθεσία στάθμευσης",
+                    notificationChannelRadarDesc = "Παρακολούθηση σημείου στο παρασκήνιο για πλοήγηση πίσω στη σταθμευμένη μηχανή σας",
+                    notificationCarBluetoothDefault = "Bluetooth Μηχανής",
+                    notificationTimerExpiredBody = "Ο χρόνος έληξε! Η συνεδρία στάθμευσης ολοκληρώθηκε. Μετακινήστε τη μηχανή σας τώρα."
+                ),
+                devGeofenceStrings = base.devGeofenceStrings.copy(
+                    notificationGeofenceSaved = "Η τοποθεσία της μηχανής αποθηκεύτηκε καθώς απομακρυνθήκατε: %s",
+                    geofenceSavedSpotDefaultName = "Τοποθεσία Μηχανής"
+                )
+            )
+        }
+        VehicleType.BOTH -> when (language) {
+            AppLanguage.ENGLISH -> base.copy(
+                vehicleType = VehicleType.BOTH,
+                tabBluetooth = "Vehicle BT",
+                myParkedCar = "My Parked Vehicle",
+                foundCar = "Found Vehicle",
+                noActiveSpotSubtitle = "Your parking spot will save automatically when your vehicle's Bluetooth disconnects, or tap below to record your parking spot manually.",
+                carIsHere = "Vehicle is right here",
+                carVeryClose = "Vehicle is very close",
+                bluetoothTitle = "Vehicle Bluetooth",
+                selectVehiclesSubtitle = "Toggle on any vehicles from the paired list below. Whenever you park and turn off your vehicle, your spot will be recorded instantly.",
+                noPairedSubtitle = "Pair your phone to your vehicle's Bluetooth in Android Settings, or add a vehicle preset below. Otherwise your Bluetooth may be off.",
+                carBadgeStyleTitle = "Vehicle Artwork Style",
+                notificationStrings = base.notificationStrings.copy(
+                    notificationChannelAlertsName = "Vehicle Parking Alerts",
+                    notificationChannelAlertsDesc = "Notifies when your vehicle's Bluetooth disconnects and automatically saves parking location",
+                    notificationChannelRadarDesc = "Foreground waypoint tracking to navigate back to your parked vehicle",
+                    notificationCarBluetoothDefault = "Vehicle Bluetooth",
+                    notificationTimerExpiredBody = "Time is up! Your parking session has ended. Move your vehicle now."
+                ),
+                devGeofenceStrings = base.devGeofenceStrings.copy(
+                    notificationGeofenceSaved = "Vehicle location saved as you walked away: %s",
+                    geofenceSavedSpotDefaultName = "Vehicle Parking Location"
+                )
+            )
+            AppLanguage.GREEK -> base.copy(
+                vehicleType = VehicleType.BOTH,
+                myParkedCar = "Το Όχημά μου",
+                foundCar = "Βρέθηκε το Όχημα",
+                noActiveSpotSubtitle = "Η τοποθεσία στάθμευσης θα αποθηκευτεί αυτόματα μόλις αποσυνδεθεί το Bluetooth του οχήματός σας, ή πατήστε παρακάτω για να την καταγράψετε χειροκίνητα.",
+                bluetoothTitle = "Bluetooth Οχήματος",
+                selectVehiclesSubtitle = "Ενεργοποιήστε τα οχήματα από τη λίστα παρακάτω. Κάθε φορά που παρκάρετε και σβήνετε το όχημα, η θέση καταγράφεται άμεσα.",
+                noPairedSubtitle = "Συνδέστε το τηλέφωνό σας με το Bluetooth του οχήματος στις Ρυθμίσεις Android ή προσθέστε ένα όχημα παρακάτω. Διαφορετικά, το Bluetooth σας μπορεί να είναι απενεργοποιημένο.",
+                carBadgeStyleTitle = "Στιλ Γραφικών Οχήματος",
+                notificationStrings = base.notificationStrings.copy(
+                    notificationChannelAlertsName = "Ειδοποιήσεις Στάθμευσης Οχήματος",
+                    notificationChannelAlertsDesc = "Ειδοποιεί όταν αποσυνδέεται το Bluetooth του οχήματος και αποθηκεύει αυτόματα την τοποθεσία στάθμευσης",
+                    notificationChannelRadarDesc = "Παρακολούθηση σημείου στο παρασκήνιο για πλοήγηση πίσω στο σταθμευμένο όχημά σας",
+                    notificationCarBluetoothDefault = "Bluetooth Οχήματος"
+                ),
+                devGeofenceStrings = base.devGeofenceStrings.copy(
+                    notificationGeofenceSaved = "Η τοποθεσία του οχήματος αποθηκεύτηκε καθώς απομακρυνθήκατε: %s",
+                    geofenceSavedSpotDefaultName = "Τοποθεσία Οχήματος"
+                )
+            )
+        }
+    }
 }
 
-fun Context.getAppStrings(): AppStrings = getAppStrings(getSavedAppLanguage())
+fun Context.getAppStrings(): AppStrings = getAppStrings(
+    language = getSavedAppLanguage(),
+    vehicleType = VehicleTypePrefs.getVehicleType(this)
+)
 
 fun localizeFloor(floor: String, strings: AppStrings): String {
     return when (floor) {
@@ -1016,11 +1203,19 @@ fun isFloorConfigured(floor: String?): Boolean {
         !f.equals("Χωρίς όροφο", ignoreCase = true)
 }
 
+fun isDefaultSpotName(name: String?): Boolean {
+    val trimmed = name?.trim().orEmpty()
+    return trimmed.isBlank() ||
+        trimmed == "My Parked Car" ||
+        trimmed == "My Parked Motorcycle" ||
+        trimmed == "My Parked Vehicle" ||
+        trimmed == "Το Αυτοκίνητό μου" ||
+        trimmed == "Η Μηχανή μου" ||
+        trimmed == "Το Όχημά μου"
+}
+
 fun localizeSpotName(name: String, strings: AppStrings): String {
-    return when (name) {
-        "My Parked Car", "Το Αυτοκίνητό μου", "" -> strings.myParkedCar
-        else -> name
-    }
+    return if (isDefaultSpotName(name)) strings.myParkedCar else name
 }
 
 val LocalAppStrings = compositionLocalOf { EnglishStrings }

@@ -722,12 +722,26 @@ fun ExactStopwatchClockIcon(
     animateHands: Boolean = false,
     isRedStopped: Boolean = false
 ) {
-    val shouldAnimate = animateHands && !isRedStopped
+    val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+    var isLifecycleResumed by remember { mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(androidx.lifecycle.Lifecycle.State.RESUMED)) }
+    androidx.compose.runtime.DisposableEffect(lifecycleOwner) {
+        val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+            if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME) {
+                isLifecycleResumed = true
+            } else if (event == androidx.lifecycle.Lifecycle.Event.ON_PAUSE || event == androidx.lifecycle.Lifecycle.Event.ON_STOP) {
+                isLifecycleResumed = false
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val shouldAnimate = animateHands && !isRedStopped && isLifecycleResumed
     val hourAngleState = remember { mutableFloatStateOf(0f) }
     val minuteAngleState = remember { mutableFloatStateOf(0f) }
     val spinRampState = remember { mutableFloatStateOf(0f) } // normalized [0f..1f] speed ramp
 
-    LaunchedEffect(shouldAnimate, isRedStopped) {
+    LaunchedEffect(shouldAnimate, isRedStopped, isLifecycleResumed) {
         val hourTargetDps = 6f      // 360 deg / 60s
         val minuteTargetDps = 24f   // 360 deg / 15s
         val rampUpDurationSec = 0.70f
@@ -736,37 +750,37 @@ fun ExactStopwatchClockIcon(
 
         if (shouldAnimate) {
             while (true) {
-                withFrameNanos { nowNanos ->
-                    val dt = if (lastNanos == 0L) 0f
-                    else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    lastNanos = nowNanos
+                val nowNanos = System.nanoTime()
+                val dt = if (lastNanos == 0L) 0f
+                else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                lastNanos = nowNanos
 
-                    if (dt > 0f) {
-                        val nextRamp = (spinRampState.floatValue + dt / rampUpDurationSec).coerceAtMost(1f)
-                        spinRampState.floatValue = nextRamp
-                        // Smoothstep S-curve acceleration from standstill to cruise speed
-                        val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
-                        hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
-                        minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
-                    }
+                if (dt > 0f) {
+                    val nextRamp = (spinRampState.floatValue + dt / rampUpDurationSec).coerceAtMost(1f)
+                    spinRampState.floatValue = nextRamp
+                    // Smoothstep S-curve acceleration from standstill to cruise speed
+                    val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
+                    hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
+                    minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
                 }
+                kotlinx.coroutines.delay(34L) // ~29fps: visually smooth for 36dp clock while letting LTPO/GPU rest
             }
-        } else {
+        } else if (isLifecycleResumed) {
             // Smoothly decelerate spinning hands to a gentle stop (zero sudden freeze/snap)
             while (spinRampState.floatValue > 0f) {
-                withFrameNanos { nowNanos ->
-                    val dt = if (lastNanos == 0L) 0f
-                    else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.05f)
-                    lastNanos = nowNanos
+                val nowNanos = System.nanoTime()
+                val dt = if (lastNanos == 0L) 0f
+                else ((nowNanos - lastNanos) / 1_000_000_000f).coerceIn(0f, 0.1f)
+                lastNanos = nowNanos
 
-                    if (dt > 0f) {
-                        val nextRamp = (spinRampState.floatValue - dt / rampDownDurationSec).coerceAtLeast(0f)
-                        spinRampState.floatValue = nextRamp
-                        val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
-                        hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
-                        minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
-                    }
+                if (dt > 0f) {
+                    val nextRamp = (spinRampState.floatValue - dt / rampDownDurationSec).coerceAtLeast(0f)
+                    spinRampState.floatValue = nextRamp
+                    val easedSpeed = nextRamp * nextRamp * (3f - 2f * nextRamp)
+                    hourAngleState.floatValue = (hourAngleState.floatValue + hourTargetDps * easedSpeed * dt) % 360f
+                    minuteAngleState.floatValue = (minuteAngleState.floatValue + minuteTargetDps * easedSpeed * dt) % 360f
                 }
+                kotlinx.coroutines.delay(34L)
             }
 
             // When reset/idle (not paused red), smoothly ease hands back to default 10:10 (0°)

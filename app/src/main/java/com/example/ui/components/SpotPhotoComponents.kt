@@ -3,11 +3,15 @@ package com.example.ui.components
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -16,6 +20,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -31,7 +36,10 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import com.example.util.SpotPhotoStorage
@@ -59,7 +67,73 @@ fun rememberSpotImageBitmap(
 }
 
 /**
- * Full-screen dark lightbox viewer for inspecting an attached parking spot photo.
+ * Compact rounded thumbnail for a spot's attached photos (1 to 3), displaying a crisp count badge
+ * when multiple images are attached and opening the swipeable lightbox on tap.
+ */
+@Composable
+fun SpotPhotoThumbnailBadge(
+    encodedPhotoUri: String?,
+    spotId: Long,
+    testTagPrefix: String,
+    thumbnailSize: Dp = 40.dp,
+    cornerRadius: Dp = 12.dp,
+    contentDescription: String = "Parking spot photo",
+    modifier: Modifier = Modifier
+) {
+    val photoUris = remember(encodedPhotoUri) { SpotPhotoStorage.parsePhotoUris(encodedPhotoUri) }
+    if (photoUris.isEmpty()) return
+
+    var showPhotoViewer by remember(encodedPhotoUri) { mutableStateOf(false) }
+    val thumbBitmap = rememberSpotImageBitmap(
+        photoUri = photoUris.first(),
+        maxDimensionPx = 256
+    )
+
+    if (thumbBitmap != null) {
+        Box(
+            modifier = modifier
+                .size(thumbnailSize)
+                .clip(RoundedCornerShape(cornerRadius))
+                .clickable { showPhotoViewer = true }
+                .testTag("${testTagPrefix}_${spotId}")
+        ) {
+            Image(
+                bitmap = thumbBitmap,
+                contentDescription = contentDescription,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+
+            if (photoUris.size > 1) {
+                Surface(
+                    shape = RoundedCornerShape(topStart = 8.dp),
+                    color = Color.Black.copy(alpha = 0.72f),
+                    modifier = Modifier.align(Alignment.BottomEnd)
+                ) {
+                    Text(
+                        text = "+${photoUris.size - 1}",
+                        color = Color.White,
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                    )
+                }
+            }
+        }
+    }
+
+    if (showPhotoViewer) {
+        SpotPhotoLightboxDialog(
+            photoUris = photoUris,
+            initialIndex = 0,
+            contentDescription = contentDescription,
+            onDismiss = { showPhotoViewer = false }
+        )
+    }
+}
+
+/**
+ * Backward-compatible single/encoded URI overload for [SpotPhotoLightboxDialog].
  */
 @Composable
 fun SpotPhotoLightboxDialog(
@@ -67,7 +141,33 @@ fun SpotPhotoLightboxDialog(
     contentDescription: String = "Parking spot photo",
     onDismiss: () -> Unit
 ) {
-    val fullBitmap = rememberSpotImageBitmap(photoUri = photoUri, maxDimensionPx = 1800)
+    val parsed = remember(photoUri) { SpotPhotoStorage.parsePhotoUris(photoUri) }
+    if (parsed.isNotEmpty()) {
+        SpotPhotoLightboxDialog(
+            photoUris = parsed,
+            initialIndex = 0,
+            contentDescription = contentDescription,
+            onDismiss = onDismiss
+        )
+    }
+}
+
+/**
+ * Full-screen dark lightbox viewer supporting 1 to 3 swipeable parking spot photos.
+ */
+@Composable
+fun SpotPhotoLightboxDialog(
+    photoUris: List<String>,
+    initialIndex: Int = 0,
+    contentDescription: String = "Parking spot photo",
+    onDismiss: () -> Unit
+) {
+    if (photoUris.isEmpty()) return
+    val clampedInitial = initialIndex.coerceIn(0, photoUris.lastIndex)
+    val pagerState = rememberPagerState(
+        initialPage = clampedInitial,
+        pageCount = { photoUris.size }
+    )
 
     Dialog(
         onDismissRequest = onDismiss,
@@ -82,15 +182,67 @@ fun SpotPhotoLightboxDialog(
                 .testTag("spot_photo_lightbox"),
             contentAlignment = Alignment.Center
         ) {
-            if (fullBitmap != null) {
-                Image(
-                    bitmap = fullBitmap,
-                    contentDescription = contentDescription,
-                    contentScale = ContentScale.Fit,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(24.dp))
+            HorizontalPager(
+                state = pagerState,
+                modifier = Modifier.fillMaxSize()
+            ) { page ->
+                val fullBitmap = rememberSpotImageBitmap(
+                    photoUri = photoUris[page],
+                    maxDimensionPx = 1800
                 )
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (fullBitmap != null) {
+                        Image(
+                            bitmap = fullBitmap,
+                            contentDescription = contentDescription,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(24.dp))
+                        )
+                    }
+                }
+            }
+
+            if (photoUris.size > 1) {
+                Surface(
+                    shape = RoundedCornerShape(999.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.88f),
+                    modifier = Modifier
+                        .align(Alignment.TopStart)
+                        .padding(top = 28.dp, start = 4.dp)
+                ) {
+                    Text(
+                        text = "${pagerState.currentPage + 1} / ${photoUris.size}",
+                        color = MaterialTheme.colorScheme.onSurface,
+                        fontSize = 13.sp,
+                        fontWeight = FontWeight.SemiBold,
+                        modifier = Modifier.padding(horizontal = 14.dp, vertical = 6.dp)
+                    )
+                }
+
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .padding(bottom = 24.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    repeat(photoUris.size) { index ->
+                        val isSelected = pagerState.currentPage == index
+                        Box(
+                            modifier = Modifier
+                                .size(if (isSelected) 10.dp else 7.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (isSelected) Color.White else Color.White.copy(alpha = 0.38f)
+                                )
+                        )
+                    }
+                }
             }
 
             Surface(

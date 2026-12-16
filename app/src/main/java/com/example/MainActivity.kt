@@ -157,13 +157,14 @@ class MainActivity : ComponentActivity() {
             val autoSunTheme by viewModel.autoSunTheme.collectAsStateWithLifecycle()
             val isDaytime by viewModel.isDaytime.collectAsStateWithLifecycle()
             val appLanguage by viewModel.appLanguage.collectAsStateWithLifecycle()
+            val vehicleType by viewModel.vehicleType.collectAsStateWithLifecycle()
             val textWeight by viewModel.devTextWeight.collectAsStateWithLifecycle()
             val isSimpleScrollEnabled by viewModel.isDevSimpleScrollEnabled.collectAsStateWithLifecycle()
             val isSmoothThemeTransitionEnabled by viewModel.isDevSmoothThemeTransitionEnabled.collectAsStateWithLifecycle()
             val isFadeThemeTransitionEnabled by viewModel.isDevFadeThemeTransitionEnabled.collectAsStateWithLifecycle()
             val isDynamicArtworkEnabled by viewModel.isDevDynamicArtworkEnabled.collectAsStateWithLifecycle()
             val isArtwork3dHueShiftEnabled by viewModel.isDevArtwork3dHueShiftEnabled.collectAsStateWithLifecycle()
-            val strings = remember(appLanguage) { getAppStrings(appLanguage) }
+            val strings = remember(appLanguage, vehicleType) { getAppStrings(appLanguage, vehicleType) }
 
             CompositionLocalProvider(
                 LocalAppStrings provides strings,
@@ -189,7 +190,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onStart() {
         super.onStart()
-        viewModel.startLocationTracking()
+        viewModel.onAppForegrounded()
     }
 
     override fun onResume() {
@@ -208,22 +209,17 @@ class MainActivity : ComponentActivity() {
         if (!isChangingConfigurations) {
             com.example.ui.components.CarBluetoothBannerSession.resetSession()
         }
-        viewModel.stopLocationTracking()
-        viewModel.stopCompass()
+        viewModel.onAppBackgrounded()
         com.example.ui.screens.MapTileEngine.clearMemoryCache()
         com.example.ui.screens.HighZoomVectorEngine.trimMemory(keepAll = false)
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
-        if (hasFocus) {
-            configureHighRefreshRate()
-        }
     }
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        configureHighRefreshRate()
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -234,27 +230,14 @@ class MainActivity : ComponentActivity() {
 
     private fun configureHighRefreshRate() {
         try {
+            // On Android 11+ (API 30+), avoid pinning preferredDisplayModeId to a fixed 120Hz mode so LTPO OLED
+            // panels can use native Variable Refresh Rate (ramping to 120Hz on touch/animations and dropping
+            // to 10-60Hz when static for ~15-25% lower display power draw).
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                val display = display
-                val modes = display?.supportedModes ?: emptyArray()
-                val highestRefreshMode = modes.maxByOrNull { it.refreshRate }
-                val maxRate = highestRefreshMode?.refreshRate ?: 120f
-
                 val params = window.attributes
-                if (highestRefreshMode != null && maxRate > 60f) {
-                    params.preferredDisplayModeId = highestRefreshMode.modeId
-                }
-                params.preferredRefreshRate = maxRate.coerceAtLeast(120f)
-                window.attributes = params
-            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                @Suppress("DEPRECATION")
-                val display = windowManager.defaultDisplay
-                val modes = display?.supportedModes ?: emptyArray()
-                val highestRefreshMode = modes.maxByOrNull { it.refreshRate }
-                if (highestRefreshMode != null && highestRefreshMode.refreshRate > 60f) {
-                    val params = window.attributes
-                    params.preferredDisplayModeId = highestRefreshMode.modeId
-                    params.preferredRefreshRate = highestRefreshMode.refreshRate
+                if (params.preferredDisplayModeId != 0 || params.preferredRefreshRate != 0f) {
+                    params.preferredDisplayModeId = 0
+                    params.preferredRefreshRate = 0f
                     window.attributes = params
                 }
             }
@@ -326,11 +309,14 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     val isAlarmActive by viewModel.isAlarmActive.collectAsStateWithLifecycle()
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
     val whatsNewMessage by viewModel.whatsNewMessage.collectAsStateWithLifecycle()
+    val showVehicleSelection by viewModel.showVehicleSelection.collectAsStateWithLifecycle()
+    val isVehicleSelectionFirstTime by viewModel.isVehicleSelectionFirstTime.collectAsStateWithLifecycle()
+    val currentVehicleType by viewModel.vehicleType.collectAsStateWithLifecycle()
     val gpsSignalError by viewModel.gpsSignalErrorInfo.collectAsStateWithLifecycle()
     val isEditSpotSheetOpen by viewModel.isEditSpotSheetOpen.collectAsStateWithLifecycle()
 
     val blurRadius by animateDpAsState(
-        targetValue = if (gpsSignalError != null || showWhatsNew || selectedTab == AppTab.BLUETOOTH_AUTO || selectedTab == AppTab.ABOUT || isEditSpotSheetOpen) 20.dp else 0.dp,
+        targetValue = if (gpsSignalError != null || showWhatsNew || showVehicleSelection || selectedTab == AppTab.BLUETOOTH_AUTO || selectedTab == AppTab.ABOUT || isEditSpotSheetOpen) 20.dp else 0.dp,
         animationSpec = tween(durationMillis = 300),
         label = "screen_blur"
     )
@@ -373,10 +359,12 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         }
     }
 
-    // Handle system device back button for GPS dialog, What's New window, or screen navigation
-    BackHandler(enabled = gpsSignalError != null || showWhatsNew || viewModel.canNavigateBack || selectedTab != AppTab.DASHBOARD) {
+    // Handle system device back button for GPS dialog, Vehicle Selection, What's New window, or screen navigation
+    BackHandler(enabled = gpsSignalError != null || showVehicleSelection || showWhatsNew || viewModel.canNavigateBack || selectedTab != AppTab.DASHBOARD) {
         if (gpsSignalError != null) {
             viewModel.dismissGpsSignalErrorDialog()
+        } else if (showVehicleSelection) {
+            viewModel.dismissVehicleSelectionSheet()
         } else if (showWhatsNew) {
             viewModel.dismissWhatsNewWindow()
         } else {
@@ -488,10 +476,14 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) {
+        viewModel.startLocationTracking()
         viewModel.refreshCurrentLocation()
         viewModel.syncSystemPairedDevices()
         if (com.example.service.AutoParkLocationService.isMonitoringEnabled(context)) {
             com.example.service.AutoParkLocationService.startMonitoring(context)
+        }
+        if (com.example.geofence.GeofenceManager.isWalkAwayEnabled(context)) {
+            com.example.geofence.GeofenceManager.restoreOnStartup(context)
         }
     }
 
@@ -569,6 +561,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                             onMapOpenChanged = { isOpen ->
                                 isHistoryMapOpen = isOpen
                                 isNavBarVisible = !isOpen
+                                viewModel.setHistoryMapOpen(isOpen)
                             }
                         )
                     }
@@ -581,6 +574,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                                 onMapOpenChanged = { isOpen ->
                                     isHistoryMapOpen = isOpen
                                     isNavBarVisible = !isOpen
+                                    viewModel.setHistoryMapOpen(isOpen)
                                 }
                             )
                         }
@@ -675,7 +669,16 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     }
 
     val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsStateWithLifecycle()
-    if (showWhatsNew) {
+    if (showVehicleSelection) {
+        com.example.ui.components.VehicleSelectionSheet(
+            initialVehicleType = currentVehicleType,
+            isFirstTimePrompt = isVehicleSelectionFirstTime,
+            onConfirm = { chosenType -> viewModel.confirmVehicleType(chosenType) },
+            onDismiss = { viewModel.dismissVehicleSelectionSheet() }
+        )
+    }
+
+    if (showWhatsNew && !showVehicleSelection) {
         val strings = LocalAppStrings.current
         val activeWhatsNewMsg = remember(whatsNewMessage, strings) {
             com.example.util.WhatsNewManager.getActiveMessage(context, strings)

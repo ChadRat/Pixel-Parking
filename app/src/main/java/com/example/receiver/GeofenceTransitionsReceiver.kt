@@ -59,7 +59,7 @@ class GeofenceTransitionsReceiver : BroadcastReceiver() {
 
         val prefs = context.getSharedPreferences(GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
 
-        // 1. Handle 0mW Passive Driving Location Piggyback (only active during IN_VEHICLE; zero GPS draw)
+        // 1. Handle Driving Location Breadcrumbs (only active during IN_VEHICLE; zero GPS draw when idle)
         if (isLocationUpdate && LocationResult.hasResult(intent)) {
             val result = LocationResult.extractResult(intent)
             val loc = result?.lastLocation
@@ -71,16 +71,22 @@ class GeofenceTransitionsReceiver : BroadcastReceiver() {
                     longitude = loc.longitude,
                     altitude = loc.altitude,
                     accuracy = loc.accuracy,
-                    speedMps = if (loc.hasSpeed()) loc.speed else 0f
+                    speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis()
                 )
             }
             return
         }
 
-        // 2. Car Bluetooth Connection Safeguard:
-        // If phone is currently connected to car Bluetooth, user is inside the vehicle
+        // 2. Car Bluetooth Connection & Post-BT Save Cooldown Safeguard:
+        // If phone is currently connected to car Bluetooth, or a Bluetooth disconnect entry was
+        // saved within the last 60 seconds, Walk Away must not activate.
         if (!isSimulated && com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) {
             Log.d(TAG, "Walk Away event suppressed: phone is connected to car Bluetooth.")
+            return
+        }
+        if (!isSimulated && GeofenceManager.isWithinBluetoothSaveCooldown(context)) {
+            Log.d(TAG, "Walk Away event suppressed: within 60s cooldown after Bluetooth disconnect save.")
             return
         }
 
@@ -94,12 +100,22 @@ class GeofenceTransitionsReceiver : BroadcastReceiver() {
             return
         }
 
-        // 4. Handle Hardware-DSP Activity Transitions inside goAsync() so Android never freezes
-        // the background process mid-single-shot GPS capture or immediate Walk Away save!
+        // 4. Handle Hardware-DSP Activity Transitions inside goAsync() with a brief bounded WakeLock
+        // so Android Doze never suspends the background process mid-single-shot GPS capture or Walk Away save!
         if (isActivityTransition && ActivityTransitionResult.hasResult(intent)) {
             val result = ActivityTransitionResult.extractResult(intent)
             if (result != null) {
                 val appContext = context.applicationContext
+                val wakeLock = try {
+                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+                    pm?.newWakeLock(
+                        android.os.PowerManager.PARTIAL_WAKE_LOCK,
+                        "PixelParking:WalkAwayTransitionWakeLock"
+                    )?.apply {
+                        setReferenceCounted(false)
+                        acquire(8_000L)
+                    }
+                } catch (_: Throwable) { null }
                 val pendingResult = goAsync()
                 CoroutineScope(Dispatchers.IO).launch {
                     try {
@@ -109,6 +125,7 @@ class GeofenceTransitionsReceiver : BroadcastReceiver() {
                     } catch (e: Throwable) {
                         Log.e(TAG, "Error processing hardware ActivityTransitionResult: ${e.message}", e)
                     } finally {
+                        try { if (wakeLock?.isHeld == true) wakeLock.release() } catch (_: Throwable) {}
                         try { pendingResult.finish() } catch (_: Throwable) {}
                     }
                 }

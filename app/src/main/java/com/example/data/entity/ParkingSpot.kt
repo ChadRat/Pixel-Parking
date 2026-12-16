@@ -133,4 +133,11 @@ val ParkingSpot.undergroundEntrySource: com.example.ui.components.UndergroundEnt
         else -> com.example.ui.components.UndergroundEntrySource.MANUAL
     }
 
+/**
+ * Returns the list of attached photo URIs (up to 3) parsed from [photoUri].
+ */
+val ParkingSpot.photoUris: List<String>
+    get() = com.example.util.SpotPhotoStorage.parsePhotoUris(photoUri)
+
+
 

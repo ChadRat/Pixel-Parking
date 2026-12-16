@@ -61,10 +61,19 @@ class GeofenceAutoParkWorker(
 
     override suspend fun doWork(): Result {
         val prefs = context.getSharedPreferences(GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
-        val isGeofenceEnabled = prefs.getBoolean(GeofenceManager.KEY_GEOFENCE_ENABLED, false)
+        val isGeofenceEnabled = prefs.getBoolean(
+            GeofenceManager.KEY_GEOFENCE_ENABLED,
+            GeofenceManager.DEFAULT_GEOFENCE_ENABLED
+        )
         val isSimulated = inputData.getBoolean(KEY_IS_SIMULATED, false)
         if (!isGeofenceEnabled && !isSimulated) {
             Log.d(TAG, "Geofence auto-park is disabled in settings. Skipping auto-save.")
+            return Result.success()
+        }
+        if (!isSimulated && GeofenceManager.isWalkAwaySaveSuppressedByBluetooth(context)) {
+            Log.d(TAG, "Walk Away auto-save suppressed: parked session already saved by Bluetooth disconnect.")
+            GeofenceManager.clearGpsBuffer(context)
+            GeofenceManager.clearCandidateParkingState(context)
             return Result.success()
         }
 
@@ -156,11 +165,29 @@ class GeofenceAutoParkWorker(
         )
 
         val allowGeofenceAfterBt = prefs.getBoolean(GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
+        val btWalkAwayDedupEnabled = GeofenceManager.isBluetoothWalkAwayDedupEnabled(context)
         val priorSpot = repository.getMostRecentSpotDirect()
+        if (!isSimulated && btWalkAwayDedupEnabled && priorSpot != null && priorSpot.isBluetoothEntry) {
+            val btAgeMs = System.currentTimeMillis() - priorSpot.timestamp
+            val distToBtSpot = LocationHelper.calculateDistanceMeters(priorSpot.latitude, priorSpot.longitude, carLat, carLng)
+            val withinHardDebounce = btAgeMs in -5_000L until GeofenceManager.BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS
+            val sameParkedSession = btAgeMs in 0L until GeofenceManager.BLUETOOTH_SESSION_SUPPRESSION_MAX_MS &&
+                (distToBtSpot <= GeofenceManager.SAME_PARKED_CAR_RADIUS_METERS || GeofenceManager.isAwaitingNewDriveAfterBluetoothSave(context))
+            if (withinHardDebounce || sameParkedSession) {
+                Log.d(
+                    TAG,
+                    "Skipping duplicate Walk Away save: Bluetooth spot saved ${btAgeMs / 1000}s ago (${distToBtSpot.toInt()}m away)."
+                )
+                GeofenceManager.clearGpsBuffer(context)
+                GeofenceManager.clearCandidateParkingState(context)
+                GeofenceManager.removeGeofences(context)
+                return Result.success()
+            }
+        }
         if (!isSimulated && priorSpot != null && priorSpot.isActive && priorSpot.isAutoSaved) {
             val ageMs = System.currentTimeMillis() - priorSpot.timestamp
             val dist = LocationHelper.calculateDistanceMeters(priorSpot.latitude, priorSpot.longitude, carLat, carLng)
-            if (ageMs in 0L..120_000L && dist <= 35f && (!priorSpot.isBluetoothEntry || !allowGeofenceAfterBt)) {
+            if (ageMs in 0L..120_000L && dist <= 35f && (!priorSpot.isBluetoothEntry || (!allowGeofenceAfterBt && btWalkAwayDedupEnabled))) {
                 Log.d(TAG, "Skipping duplicate Walk Away save (${dist.toInt()}m from spot saved ${ageMs / 1000}s ago).")
                 GeofenceManager.clearGpsBuffer(context)
                 GeofenceManager.clearCandidateParkingState(context)
@@ -168,8 +195,8 @@ class GeofenceAutoParkWorker(
                 return Result.success()
             }
         }
-        val newId = repository.saveNewParkingSpot(spot, allowGeofenceAfterBt)
-        val isMergedIntoBtSpot = !allowGeofenceAfterBt && (priorSpot != null && priorSpot.id == newId && priorSpot.isBluetoothEntry)
+        val newId = repository.saveNewParkingSpot(spot, allowGeofenceAfterBt, enableBtWalkAwayDedup = btWalkAwayDedupEnabled)
+        val isMergedIntoBtSpot = !allowGeofenceAfterBt && btWalkAwayDedupEnabled && (priorSpot != null && priorSpot.id == newId && priorSpot.isBluetoothEntry)
         var savedSpot = spot.copy(id = newId)
         GeofenceManager.clearGpsBuffer(context)
         com.example.sensor.UndergroundEntranceTracker.clearPendingEntrance(context)

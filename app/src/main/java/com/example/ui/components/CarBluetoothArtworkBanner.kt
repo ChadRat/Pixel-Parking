@@ -45,6 +45,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.material3.MaterialTheme
 import androidx.lifecycle.compose.LifecycleResumeEffect
+import com.example.ui.model.VehicleType
 import com.example.ui.theme.LocalArtwork3dHueShiftEnabled
 import com.example.ui.theme.LocalDynamicArtworkEnabled
 import com.example.ui.theme.LocalFadeThemeTransition
@@ -53,6 +54,8 @@ import com.example.ui.theme.LocalSmoothThemeTransition
 import com.example.ui.theme.colorToHsl
 import com.example.ui.theme.hslToColor
 import com.example.ui.theme.lerpHueDegrees
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
@@ -113,6 +116,7 @@ object CarBluetoothBannerSession {
 @Composable
 fun CarBluetoothArtworkBanner(
     modifier: Modifier = Modifier,
+    vehicleType: VehicleType = VehicleType.CAR,
     bottomOverlay: (@Composable BoxScope.() -> Unit)? = null
 ) {
     val isDark = LocalIsDarkTheme.current
@@ -135,23 +139,52 @@ fun CarBluetoothArtworkBanner(
         label = "CarBtLandscapeDayNightProgress"
     )
 
-    // Only animate the car on the first time the user opens the Bluetooth menu after opening the app.
-    // Subsequent opens within the same app session keep the car at its parked rest position (1f).
-    val shouldAnimateCarOnThisOpen = remember { CarBluetoothBannerSession.consumeFirstOpenTrigger() }
-    val carDriveProgress = remember { Animatable(if (shouldAnimateCarOnThisOpen) 0f else 1f) }
+    // Only animate the vehicle(s) on the first time the user opens the Bluetooth menu after opening the app.
+    // Subsequent opens within the same app session keep the vehicle(s) at their parked rest position (1f).
+    val shouldAnimateOnThisOpen = remember(vehicleType) { CarBluetoothBannerSession.consumeFirstOpenTrigger() }
+    val carDriveProgress = remember(vehicleType) { Animatable(if (shouldAnimateOnThisOpen) 0f else 1f) }
+    val motoDriveProgress = remember(vehicleType) { Animatable(if (shouldAnimateOnThisOpen) 0f else 1f) }
 
-    LaunchedEffect(shouldAnimateCarOnThisOpen) {
-        if (shouldAnimateCarOnThisOpen) {
-            carDriveProgress.snapTo(0f)
-            carDriveProgress.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = 3500,
-                    easing = CubicBezierEasing(0.14f, 0.82f, 0.22f, 1.0f)
-                )
-            )
+    LaunchedEffect(shouldAnimateOnThisOpen, vehicleType) {
+        val driveEasing = CubicBezierEasing(0.14f, 0.82f, 0.22f, 1.0f)
+        val driveDurationMs = 3500
+        if (shouldAnimateOnThisOpen) {
+            when (vehicleType) {
+                VehicleType.CAR -> {
+                    carDriveProgress.snapTo(0f)
+                    carDriveProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = driveDurationMs, easing = driveEasing)
+                    )
+                }
+                VehicleType.MOTORCYCLE -> {
+                    motoDriveProgress.snapTo(0f)
+                    motoDriveProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = driveDurationMs, easing = driveEasing)
+                    )
+                }
+                VehicleType.BOTH -> {
+                    carDriveProgress.snapTo(0f)
+                    motoDriveProgress.snapTo(0f)
+                    // Launch car immediately, and begin motorcycle entrance ~200ms before the car comes to a stop
+                    val carJob = launch {
+                        carDriveProgress.animateTo(
+                            targetValue = 1f,
+                            animationSpec = tween(durationMillis = driveDurationMs, easing = driveEasing)
+                        )
+                    }
+                    delay((driveDurationMs - 200).toLong())
+                    motoDriveProgress.animateTo(
+                        targetValue = 1f,
+                        animationSpec = tween(durationMillis = driveDurationMs, easing = driveEasing)
+                    )
+                    carJob.join()
+                }
+            }
         } else {
             carDriveProgress.snapTo(1f)
+            motoDriveProgress.snapTo(1f)
         }
     }
 
@@ -464,26 +497,52 @@ fun CarBluetoothArtworkBanner(
                 drawPath(groundPath, color = groundColor)
             }
 
-            // 7. Small 3D Car smoothly driving in from the right edge and calming to a parked stop
-            // Starts off-screen right at w * 1.15f and parks at w * 0.63f (just right & below the shifted central bigger tree)
-            val currentCarX = w * (1.15f - 0.52f * driveP)
-            val currentCarY = h * (0.675f - 0.015f * driveP)
-            // Subtle, natural suspension pitch as the car gently brakes and settles at rest
-            val brakeSettlePitch = -0.75f * sin(driveP * PI.toFloat()) * (1f - driveP * 0.35f)
-            val wheelRotationDegrees = -(1f - driveP) * 640f
+            // 7. Vehicle(s) smoothly driving in from the right edge and calming to a parked stop
+            val motoP = motoDriveProgress.value.coerceIn(0f, 1f)
 
-            drawSmall3dCarSmooth(
-                carX = currentCarX,
-                carY = currentCarY,
-                dayProgress = t,
-                pitchDegrees = brakeSettlePitch,
-                wheelRotationDegrees = wheelRotationDegrees,
-                dynamicArtworkEnabled = dynamicArtworkEnabled,
-                nightHue = nightTargetHue,
-                dayHue = carAccentHue,
-                targetSat = dynPrimarySat,
-                is3dShaded = is3dHueShift
-            )
+            if (vehicleType.includesCar) {
+                val carParkXFraction = if (vehicleType == VehicleType.BOTH) 0.56f else 0.63f
+                val currentCarX = w * (1.15f - (1.15f - carParkXFraction) * driveP)
+                val currentCarY = h * (0.675f - 0.015f * driveP)
+                // Subtle, natural suspension pitch as the car gently brakes and settles at rest
+                val brakeSettlePitch = -0.75f * sin(driveP * PI.toFloat()) * (1f - driveP * 0.35f)
+                val wheelRotationDegrees = -(1f - driveP) * 640f
+
+                drawSmall3dCarSmooth(
+                    carX = currentCarX,
+                    carY = currentCarY,
+                    dayProgress = t,
+                    pitchDegrees = brakeSettlePitch,
+                    wheelRotationDegrees = wheelRotationDegrees,
+                    dynamicArtworkEnabled = dynamicArtworkEnabled,
+                    nightHue = nightTargetHue,
+                    dayHue = carAccentHue,
+                    targetSat = dynPrimarySat,
+                    is3dShaded = is3dHueShift
+                )
+            }
+
+            if (vehicleType.includesMotorcycle && (vehicleType == VehicleType.MOTORCYCLE || motoP > 0.001f)) {
+                val motoParkXFraction = if (vehicleType == VehicleType.BOTH) 0.725f else 0.63f
+                val currentMotoX = w * (1.15f - (1.15f - motoParkXFraction) * motoP)
+                val currentMotoY = h * ((if (vehicleType == VehicleType.BOTH) 0.682f else 0.675f) - 0.015f * motoP)
+                // Same smooth braking physics with realistic motorcycle front-fork dive & settle
+                val motoBrakePitch = -1.65f * sin(motoP * PI.toFloat()) * (1f - motoP * 0.35f)
+                val motoWheelRotationDegrees = -(1f - motoP) * 720f
+
+                drawSmall3dMotorcycleWithRider(
+                    motoX = currentMotoX,
+                    motoY = currentMotoY,
+                    dayProgress = t,
+                    pitchDegrees = motoBrakePitch,
+                    wheelRotationDegrees = motoWheelRotationDegrees,
+                    dynamicArtworkEnabled = dynamicArtworkEnabled,
+                    nightHue = nightTargetHue,
+                    dayHue = carAccentHue,
+                    targetSat = dynPrimarySat,
+                    is3dShaded = is3dHueShift
+                )
+            }
 
             // 8. Smaller Floating Scalloped Badge positioned further to the left side
             val badgeCx = w * 0.145f
@@ -896,6 +955,396 @@ private fun DrawScope.drawSmall3dCarSmooth(
                 strokeWidth = 1.2f
             )
         }
+    }
+}
+
+/**
+ * Draws a small 3D-styled motorcycle with a realistic seated rider matching the exact artwork style,
+ * proportions, day/night dynamic color harmonization, headlight glow, and braking kinematics of the car.
+ */
+private fun DrawScope.drawSmall3dMotorcycleWithRider(
+    motoX: Float,
+    motoY: Float,
+    dayProgress: Float,
+    pitchDegrees: Float = 0f,
+    wheelRotationDegrees: Float = 0f,
+    dynamicArtworkEnabled: Boolean = false,
+    nightHue: Float = 207f,
+    dayHue: Float = 16f,
+    targetSat: Float = 0.55f,
+    is3dShaded: Boolean = false
+) {
+    // Same visual footprint as the car (car is 0.095w x 0.0418w)
+    val w = size.width * 0.092f
+    val h = w * 0.50f
+    val t = dayProgress.coerceIn(0f, 1f)
+    val headlightIntensity = (1f - t).coerceIn(0f, 1f)
+
+    fun motoNight(c: Color, minS: Float = 0.25f, maxS: Float = if (is3dShaded) 0.78f else 0.62f, lDelta: Float = 0f): Color =
+        harmonizeSceneColor(
+            c,
+            referenceHue = 207f,
+            targetHue = nightHue,
+            targetSaturation = targetSat,
+            minSat = minS,
+            maxSat = maxS,
+            lightnessDelta = lDelta,
+            dynamicEnabled = dynamicArtworkEnabled
+        )
+
+    fun motoDay(c: Color, minS: Float = 0.28f, maxS: Float = if (is3dShaded) 0.84f else 0.72f, lDelta: Float = 0f): Color =
+        harmonizeSceneColor(
+            c,
+            referenceHue = 16f,
+            targetHue = dayHue,
+            targetSaturation = targetSat,
+            minSat = minS,
+            maxSat = maxS,
+            lightnessDelta = lDelta,
+            dynamicEnabled = dynamicArtworkEnabled
+        )
+
+    // Exact same paint palette as the car in CarBluetoothArtworkBanner
+    val bodySideColor = lerp(motoNight(Color(0xFF284E6E)), motoDay(Color(0xFFD96B43)), t)
+    val bodyFrontColor = lerp(motoNight(Color(0xFF35648A)), motoDay(Color(0xFFE8825A)), t)
+    val highlightColor = lerp(motoNight(Color(0xFF467CA6)), motoDay(Color(0xFFF29B76)), t)
+    val darkFrameColor = lerp(motoNight(Color(0xFF15293B), minS = 0.20f, maxS = 0.48f), motoDay(Color(0xFF3E2723), minS = 0.20f, maxS = 0.45f), t)
+    val wheelColor = lerp(motoNight(Color(0xFF0B1520), minS = 0.15f, maxS = 0.35f), motoDay(Color(0xFF261710), minS = 0.15f, maxS = 0.35f), t)
+    val rimColor = lerp(motoNight(Color(0xFF567E9E), minS = 0.20f, maxS = 0.50f), motoDay(Color(0xFFC29B82), minS = 0.20f, maxS = 0.50f), t)
+    val riderJacketColor = lerp(darkFrameColor, bodySideColor, 0.34f)
+    val riderJacketHighlight = lerp(bodyFrontColor, Color.White, 0.14f)
+    val riderPantsColor = lerp(wheelColor, darkFrameColor, 0.55f)
+    val visorColor = lerp(Color(0xFF0B131E), Color(0xFF231712), t)
+
+    val wheelRadius = h * 0.25f
+    val frontWheelCenter = Offset(motoX - w * 0.33f, motoY - wheelRadius * 0.85f)
+    val rearWheelCenter = Offset(motoX + w * 0.32f, motoY - wheelRadius * 0.85f)
+
+    // 1. Soft ground shadow beneath the motorcycle
+    drawRoundRect(
+        color = Color.Black.copy(alpha = 0.28f),
+        topLeft = Offset(motoX - w * 0.52f, motoY - h * 0.08f),
+        size = Size(w * 1.04f, h * 0.20f),
+        cornerRadius = CornerRadius(h * 0.10f, h * 0.10f)
+    )
+
+    // 2. Spinning Front & Rear Tires with Metallic Rims, Rotors & Spokes
+    listOf(frontWheelCenter, rearWheelCenter).forEach { wheelCenter ->
+        drawCircle(color = wheelColor, radius = wheelRadius, center = wheelCenter)
+        drawCircle(color = rimColor, radius = wheelRadius * 0.56f, center = wheelCenter)
+        drawCircle(color = darkFrameColor, radius = wheelRadius * 0.32f, center = wheelCenter)
+        rotate(degrees = wheelRotationDegrees, pivot = wheelCenter) {
+            for (angle in listOf(0f, 60f, 120f)) {
+                val rad = Math.toRadians(angle.toDouble()).toFloat()
+                val dx = cos(rad) * wheelRadius * 0.52f
+                val dy = sin(rad) * wheelRadius * 0.52f
+                drawLine(
+                    color = wheelColor.copy(alpha = 0.65f),
+                    start = Offset(wheelCenter.x - dx, wheelCenter.y - dy),
+                    end = Offset(wheelCenter.x + dx, wheelCenter.y + dy),
+                    strokeWidth = 1.25f
+                )
+            }
+        }
+        drawCircle(color = rimColor, radius = wheelRadius * 0.14f, center = wheelCenter)
+    }
+
+    // 3. Motorcycle Chassis, Fairings, Engine & Realistic Seated Rider (pitched gently on braking)
+    rotate(degrees = pitchDegrees, pivot = Offset(motoX - w * 0.04f, motoY - wheelRadius * 0.85f)) {
+        // Rear swingarm connecting engine pivot to rear axle
+        drawLine(
+            color = rimColor,
+            start = Offset(motoX + w * 0.06f, motoY - h * 0.27f),
+            end = rearWheelCenter,
+            strokeWidth = h * 0.085f,
+            cap = StrokeCap.Round
+        )
+
+        // Engine casing & cylinder block between wheels
+        val enginePath = Path().apply {
+            moveTo(motoX - w * 0.13f, motoY - h * 0.52f)
+            lineTo(motoX + w * 0.12f, motoY - h * 0.52f)
+            lineTo(motoX + w * 0.14f, motoY - h * 0.21f)
+            lineTo(motoX - w * 0.10f, motoY - h * 0.21f)
+            close()
+        }
+        drawPath(enginePath, color = darkFrameColor)
+        drawCircle(
+            color = rimColor.copy(alpha = 0.72f),
+            radius = h * 0.095f,
+            center = Offset(motoX + w * 0.02f, motoY - h * 0.30f)
+        )
+
+        // Swept-up sport exhaust muffler on the right side
+        val exhaustPath = Path().apply {
+            moveTo(motoX - w * 0.02f, motoY - h * 0.24f)
+            lineTo(motoX + w * 0.14f, motoY - h * 0.24f)
+            lineTo(motoX + w * 0.39f, motoY - h * 0.42f)
+            lineTo(motoX + w * 0.41f, motoY - h * 0.34f)
+            lineTo(motoX + w * 0.16f, motoY - h * 0.18f)
+            lineTo(motoX - w * 0.02f, motoY - h * 0.19f)
+            close()
+        }
+        drawPath(exhaustPath, color = rimColor)
+
+        // Telescopic front fork tubes (angled from headstock to front axle)
+        val headstockPos = Offset(motoX - w * 0.17f, motoY - h * 0.70f)
+        drawLine(
+            color = rimColor,
+            start = headstockPos,
+            end = frontWheelCenter,
+            strokeWidth = h * 0.09f,
+            cap = StrokeCap.Round
+        )
+
+        // Front mudguard fender arching over front wheel
+        val frontFenderPath = Path().apply {
+            moveTo(frontWheelCenter.x - wheelRadius * 0.85f, frontWheelCenter.y - wheelRadius * 0.55f)
+            quadraticTo(
+                frontWheelCenter.x - wheelRadius * 0.05f, frontWheelCenter.y - wheelRadius * 1.38f,
+                frontWheelCenter.x + wheelRadius * 0.78f, frontWheelCenter.y - wheelRadius * 0.72f
+            )
+            lineTo(frontWheelCenter.x + wheelRadius * 0.58f, frontWheelCenter.y - wheelRadius * 0.50f)
+            quadraticTo(
+                frontWheelCenter.x - wheelRadius * 0.04f, frontWheelCenter.y - wheelRadius * 1.04f,
+                frontWheelCenter.x - wheelRadius * 0.65f, frontWheelCenter.y - wheelRadius * 0.40f
+            )
+            close()
+        }
+        drawPath(frontFenderPath, color = bodyFrontColor)
+
+        // Sculpted tail fairing & rear cowl
+        val tailCowlPath = Path().apply {
+            moveTo(motoX + w * 0.12f, motoY - h * 0.55f)
+            lineTo(motoX + w * 0.44f, motoY - h * 0.69f)
+            lineTo(motoX + w * 0.48f, motoY - h * 0.60f)
+            lineTo(motoX + w * 0.22f, motoY - h * 0.46f)
+            close()
+        }
+        drawPath(tailCowlPath, color = bodySideColor)
+
+        // Sporty sculpted fuel tank & front side fairing (matching car paint & 3D shading)
+        val tankFairingPath = Path().apply {
+            moveTo(motoX - w * 0.34f, motoY - h * 0.58f)
+            quadraticTo(
+                motoX - w * 0.25f, motoY - h * 0.78f,
+                motoX - w * 0.06f, motoY - h * 0.74f
+            )
+            quadraticTo(
+                motoX + w * 0.08f, motoY - h * 0.72f,
+                motoX + w * 0.14f, motoY - h * 0.54f
+            )
+            lineTo(motoX - w * 0.12f, motoY - h * 0.44f)
+            lineTo(motoX - w * 0.27f, motoY - h * 0.45f)
+            close()
+        }
+        if (is3dShaded) {
+            val tankTop = lerp(motoNight(Color(0xFF467CA6), lDelta = 0.06f), motoDay(Color(0xFFF29B76), lDelta = 0.06f), t)
+            val tankBot = lerp(motoNight(Color(0xFF284E6E), lDelta = -0.05f), motoDay(Color(0xFFD96B43), lDelta = -0.05f), t)
+            drawPath(
+                path = tankFairingPath,
+                brush = Brush.verticalGradient(
+                    colors = listOf(tankTop, bodyFrontColor, tankBot),
+                    startY = motoY - h * 0.78f,
+                    endY = motoY - h * 0.44f
+                )
+            )
+        } else {
+            drawPath(tankFairingPath, color = bodyFrontColor)
+        }
+
+        // Top fuel tank highlight ridge (exact roofColor accent)
+        val tankCrestPath = Path().apply {
+            moveTo(motoX - w * 0.23f, motoY - h * 0.69f)
+            quadraticTo(
+                motoX - w * 0.09f, motoY - h * 0.77f,
+                motoX + w * 0.07f, motoY - h * 0.65f
+            )
+            lineTo(motoX + w * 0.02f, motoY - h * 0.60f)
+            quadraticTo(
+                motoX - w * 0.10f, motoY - h * 0.69f,
+                motoX - w * 0.20f, motoY - h * 0.63f
+            )
+            close()
+        }
+        drawPath(tankCrestPath, color = highlightColor)
+
+        // Small tinted sport windscreen at front nose
+        val windscreenPath = Path().apply {
+            moveTo(motoX - w * 0.28f, motoY - h * 0.70f)
+            quadraticTo(
+                motoX - w * 0.22f, motoY - h * 0.85f,
+                motoX - w * 0.15f, motoY - h * 0.83f
+            )
+            lineTo(motoX - w * 0.19f, motoY - h * 0.68f)
+            close()
+        }
+        drawPath(windscreenPath, color = darkFrameColor)
+
+        // Rider seat saddle
+        val seatPath = Path().apply {
+            moveTo(motoX + w * 0.04f, motoY - h * 0.57f)
+            quadraticTo(
+                motoX + w * 0.18f, motoY - h * 0.54f,
+                motoX + w * 0.34f, motoY - h * 0.64f
+            )
+            lineTo(motoX + w * 0.30f, motoY - h * 0.55f)
+            lineTo(motoX + w * 0.06f, motoY - h * 0.50f)
+            close()
+        }
+        drawPath(seatPath, color = wheelColor)
+
+        // Handlebar clip-on
+        val gripPos = Offset(motoX - w * 0.11f, motoY - h * 0.75f)
+        drawLine(
+            color = rimColor,
+            start = Offset(motoX - w * 0.18f, motoY - h * 0.72f),
+            end = gripPos,
+            strokeWidth = h * 0.065f,
+            cap = StrokeCap.Round
+        )
+
+        // Front Headlight (identical dark/day glow behavior as car headlights)
+        val hlRadius = h * 0.095f
+        val hlCenter = Offset(motoX - w * 0.32f, motoY - h * 0.61f)
+        drawCircle(color = Color(0xFF5A6875), radius = hlRadius * 0.88f, center = hlCenter)
+        if (headlightIntensity > 0.01f) {
+            drawCircle(
+                color = Color(0xFFFFEA79).copy(alpha = 0.40f * headlightIntensity),
+                radius = hlRadius * 1.75f,
+                center = hlCenter
+            )
+            drawCircle(
+                color = Color(0xFFFFDF4D).copy(alpha = headlightIntensity),
+                radius = hlRadius,
+                center = hlCenter
+            )
+        }
+
+        // === REALISTIC SEATED MOTORCYCLE RIDER (facing left, natural sport-street tuck) ===
+        val hipPos = Offset(motoX + w * 0.16f, motoY - h * 0.62f)
+        val kneePos = Offset(motoX - w * 0.01f, motoY - h * 0.51f)
+        val footPos = Offset(motoX + w * 0.08f, motoY - h * 0.28f)
+        val shoulderPos = Offset(motoX + w * 0.04f, motoY - h * 0.92f)
+        val elbowPos = Offset(motoX - w * 0.01f, motoY - h * 0.76f)
+        val headCenter = Offset(motoX - w * 0.04f, motoY - h * 1.07f)
+
+        // Rider thigh & shin (riding pants)
+        drawLine(
+            color = riderPantsColor,
+            start = hipPos,
+            end = kneePos,
+            strokeWidth = h * 0.17f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = riderPantsColor,
+            start = kneePos,
+            end = footPos,
+            strokeWidth = h * 0.13f,
+            cap = StrokeCap.Round
+        )
+        // Riding boot planted cleanly on footpeg
+        val bootPath = Path().apply {
+            moveTo(footPos.x - w * 0.05f, footPos.y + h * 0.04f)
+            lineTo(footPos.x + w * 0.06f, footPos.y + h * 0.04f)
+            lineTo(footPos.x + w * 0.04f, footPos.y - h * 0.06f)
+            lineTo(footPos.x - w * 0.04f, footPos.y - h * 0.03f)
+            close()
+        }
+        drawPath(bootPath, color = wheelColor)
+
+        // Rider leaning torso / sculpted leather-style riding jacket
+        val torsoPath = Path().apply {
+            moveTo(hipPos.x - w * 0.06f, hipPos.y + h * 0.02f)
+            quadraticTo(
+                motoX + w * 0.02f, motoY - h * 0.77f,
+                shoulderPos.x - w * 0.06f, shoulderPos.y - h * 0.01f
+            )
+            quadraticTo(
+                shoulderPos.x + w * 0.06f, shoulderPos.y - h * 0.05f,
+                shoulderPos.x + w * 0.11f, shoulderPos.y + h * 0.06f
+            )
+            quadraticTo(
+                motoX + w * 0.21f, motoY - h * 0.76f,
+                hipPos.x + w * 0.07f, hipPos.y - h * 0.01f
+            )
+            close()
+        }
+        drawPath(torsoPath, color = riderJacketColor)
+
+        // Crisp jacket shoulder & back contour highlight
+        drawLine(
+            color = riderJacketHighlight.copy(alpha = 0.55f),
+            start = Offset(shoulderPos.x + w * 0.05f, shoulderPos.y + h * 0.02f),
+            end = Offset(hipPos.x + w * 0.04f, hipPos.y - h * 0.07f),
+            strokeWidth = h * 0.055f,
+            cap = StrokeCap.Round
+        )
+
+        // Rider upper arm, forearm & gloved hand gripping the handlebar
+        drawLine(
+            color = riderJacketColor,
+            start = shoulderPos,
+            end = elbowPos,
+            strokeWidth = h * 0.125f,
+            cap = StrokeCap.Round
+        )
+        drawLine(
+            color = riderJacketColor,
+            start = elbowPos,
+            end = gripPos,
+            strokeWidth = h * 0.105f,
+            cap = StrokeCap.Round
+        )
+        drawCircle(
+            color = wheelColor,
+            radius = h * 0.062f,
+            center = gripPos
+        )
+
+        // Full-face aerodynamic motorcycle helmet matching the motorcycle's harmonized paint
+        val helmetRx = h * 0.165f
+        val helmetRy = h * 0.148f
+        drawOval(
+            color = highlightColor,
+            topLeft = Offset(headCenter.x - helmetRx, headCenter.y - helmetRy),
+            size = Size(helmetRx * 2f, helmetRy * 2f)
+        )
+        // Chin guard extending slightly forward-left
+        val chinGuardPath = Path().apply {
+            moveTo(headCenter.x - helmetRx * 0.98f, headCenter.y + helmetRy * 0.18f)
+            lineTo(headCenter.x - helmetRx * 0.15f, headCenter.y + helmetRy * 0.88f)
+            lineTo(headCenter.x + helmetRx * 0.30f, headCenter.y + helmetRy * 0.65f)
+            lineTo(headCenter.x - helmetRx * 0.45f, headCenter.y + helmetRy * 0.05f)
+            close()
+        }
+        drawPath(chinGuardPath, color = bodyFrontColor)
+
+        // Dark tinted full-face visor facing left
+        val visorPath = Path().apply {
+            moveTo(headCenter.x - helmetRx * 0.96f, headCenter.y - helmetRy * 0.15f)
+            quadraticTo(
+                headCenter.x - helmetRx * 0.55f, headCenter.y - helmetRy * 0.45f,
+                headCenter.x - helmetRx * 0.12f, headCenter.y - helmetRy * 0.08f
+            )
+            lineTo(headCenter.x - helmetRx * 0.25f, headCenter.y + helmetRy * 0.36f)
+            quadraticTo(
+                headCenter.x - helmetRx * 0.68f, headCenter.y + helmetRy * 0.38f,
+                headCenter.x - helmetRx * 0.94f, headCenter.y + helmetRy * 0.14f
+            )
+            close()
+        }
+        drawPath(visorPath, color = visorColor)
+
+        // Subtle specular reflection strip across top of helmet
+        drawLine(
+            color = Color.White.copy(alpha = 0.35f),
+            start = Offset(headCenter.x - helmetRx * 0.28f, headCenter.y - helmetRy * 0.62f),
+            end = Offset(headCenter.x + helmetRx * 0.38f, headCenter.y - helmetRy * 0.50f),
+            strokeWidth = h * 0.036f,
+            cap = StrokeCap.Round
+        )
     }
 }
 

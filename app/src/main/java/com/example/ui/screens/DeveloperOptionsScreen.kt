@@ -115,6 +115,7 @@ fun DeveloperOptionsScreen(
     val isCapyCarsEnabled by viewModel.isDevCapyCarsEnabled.collectAsStateWithLifecycle()
     val isCapyGameEnabled by viewModel.isDevCapyGameEnabled.collectAsStateWithLifecycle()
     val isGeofenceAfterBtEnabled by viewModel.isDevGeofenceAfterBtEnabled.collectAsStateWithLifecycle()
+    val isBtWalkAwayDedupEnabled by viewModel.isDevBtWalkAwayDedupEnabled.collectAsStateWithLifecycle()
     val isCustomCoordsEnabled by viewModel.isCustomFarAwayCoordsEnabled.collectAsStateWithLifecycle()
     val customCoordsInput by viewModel.customFarAwayCoordsInput.collectAsStateWithLifecycle()
     val isSimpleScrollEnabled by viewModel.isDevSimpleScrollEnabled.collectAsStateWithLifecycle()
@@ -247,7 +248,7 @@ fun DeveloperOptionsScreen(
                                     Icon(
                                         imageVector = Icons.Default.AutoAwesome,
                                         contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
+                                        tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                         modifier = Modifier.size(24.dp)
                                     )
                                 }
@@ -492,7 +493,7 @@ fun DeveloperOptionsScreen(
                                                                             text = "Paired",
                                                                             fontSize = 10.sp,
                                                                             fontWeight = FontWeight.Bold,
-                                                                            color = MaterialTheme.colorScheme.primary,
+                                                                            color = MaterialTheme.colorScheme.onPrimaryContainer,
                                                                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 1.dp)
                                                                         )
                                                                     }
@@ -624,6 +625,17 @@ fun DeveloperOptionsScreen(
 
             item {
                 DeveloperOptionSimpleRow(
+                    title = "BT & Walk Away duplicate guard",
+                    subtitle = "Suppress Walk Away after Bluetooth saves (30s debounce, 3m session gate, 45m radius) to prevent double entries",
+                    icon = Icons.Default.Shield,
+                    checked = isBtWalkAwayDedupEnabled,
+                    onCheckedChange = { viewModel.setDevBtWalkAwayDedupEnabled(it) },
+                    testTag = "toggle_dev_bt_walk_away_dedup"
+                )
+            }
+
+            item {
+                DeveloperOptionSimpleRow(
                     title = "Fun walk away icon",
                     subtitle = "Use the illustrated car and walking person icon for the Walk Away feature",
                     icon = Icons.AutoMirrored.Filled.DirectionsWalk,
@@ -716,7 +728,7 @@ fun DeveloperOptionsScreen(
                                 Box(contentAlignment = Alignment.Center) {
                                     CustomFarAwayIcon(
                                         modifier = Modifier.size(24.dp),
-                                        tint = if (isCustomCoordsEnabled) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
+                                        tint = if (isCustomCoordsEnabled) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
                             }
@@ -1099,7 +1111,7 @@ fun DeveloperOptionDistanceFillSlider(
                         Icon(
                             imageVector = Icons.Default.NearMe,
                             contentDescription = null,
-                            tint = if (isSimulating) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                            tint = if (isSimulating) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.size(24.dp)
                         )
                     }
@@ -1211,7 +1223,7 @@ fun DeveloperOptionSimpleRow(
                     Icon(
                         imageVector = icon,
                         contentDescription = null,
-                        tint = if (checked) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        tint = if (checked) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(24.dp)
                     )
                 }

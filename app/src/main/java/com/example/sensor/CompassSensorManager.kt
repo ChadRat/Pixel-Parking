@@ -53,20 +53,27 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     private var lastVibratedTimestamp = 0L
 
     private val rotationMatrix = FloatArray(9)
+    private val remappedMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
+    private val remappedAngles = FloatArray(3)
     private var smoothedAzimuth = 0f
 
     private var instabilitySpikeCount = 0
     private var lastRawAzimuth = 0f
     private var lastSampleTimestamp = 0L
+    private var lastEmitTimestamp = 0L
     private var isUserDismissedCalibration = false
     private var isUserDismissedInterference = false
     private var isManualCalibrationActive = false
-    private var gravityValues: FloatArray? = null
-    private var geomagneticValues: FloatArray? = null
-    
+    private val gravityValues = FloatArray(3)
+    private var hasGravity = false
+    private val geomagneticValues = FloatArray(3)
+    private var hasGeomagnetic = false
+
     private var hasRotationVector = false
     private var currentMagInterference = false
+    @Volatile
+    private var isListening = false
 
     fun triggerManualCalibration() {
         isUserDismissedCalibration = false
@@ -104,27 +111,39 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     }
 
     fun startListening() {
-        val rotationVectorSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val magSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+        if (isListening) return
+        val mgr = sensorManager ?: return
+        val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+        val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
         hasRotationVector = rotationVectorSensor != null
 
         if (rotationVectorSensor != null) {
-            sensorManager.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
+            mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
         } else {
             // Fallback to Accelerometer + Magnetic field sensors
-            val accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            if (accelSensor != null) sensorManager.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
+            val accelSensor = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+            if (accelSensor != null) mgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
         }
 
-        // Always register magnetic field sensor to detect interference
+        // Register magnetic field sensor: use low-power 500ms hardware FIFO batching when rotation vector is available
+        // since magnetometer is only needed to detect strong magnetic interference in that mode.
         if (magSensor != null) {
-            sensorManager.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+            if (hasRotationVector) {
+                mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_NORMAL, 500_000)
+            } else {
+                mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+            }
         }
+        isListening = true
     }
 
     fun stopListening() {
         cancelVibration()
+        if (!isListening) return
         sensorManager?.unregisterListener(this)
+        isListening = false
+        hasGravity = false
+        hasGeomagnetic = false
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
@@ -134,22 +153,25 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
             processRotationMatrix(event.accuracy)
         } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            gravityValues = event.values.clone()
-            if (!hasRotationVector && geomagneticValues != null) {
+            System.arraycopy(event.values, 0, gravityValues, 0, 3)
+            hasGravity = true
+            if (!hasRotationVector && hasGeomagnetic) {
                 if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
                     processRotationMatrix(event.accuracy)
                 }
             }
         } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
-            geomagneticValues = event.values.clone()
+            System.arraycopy(event.values, 0, geomagneticValues, 0, 3)
+            hasGeomagnetic = true
 
             // Detect magnetic interference (Earth's magnetic field is ~25 to 65 microteslas)
-            val magnitude = kotlin.math.sqrt((event.values[0] * event.values[0] +
-                                              event.values[1] * event.values[1] +
-                                              event.values[2] * event.values[2]).toDouble())
-            currentMagInterference = magnitude > 150.0 || magnitude < 5.0
+            val vx = event.values[0]
+            val vy = event.values[1]
+            val vz = event.values[2]
+            val magSq = vx * vx + vy * vy + vz * vz
+            currentMagInterference = magSq > 22500f || magSq < 25f
 
-            if (!hasRotationVector && gravityValues != null) {
+            if (!hasRotationVector && hasGravity) {
                 if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
                     processRotationMatrix(event.accuracy)
                 }
@@ -176,20 +198,18 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
             // the Android API has a bug where it produces a left-handed coordinate system
             // for this specific axis mapping, causing the azimuth to be exactly 180 degrees off.
             // Mapping: New X = Original X, New Y = -Original Z, New Z = Original Y
-            val remappedMatrix = FloatArray(9)
             remappedMatrix[0] = rotationMatrix[0]
             remappedMatrix[3] = rotationMatrix[3]
             remappedMatrix[6] = rotationMatrix[6]
-            
+
             remappedMatrix[1] = -rotationMatrix[2]
             remappedMatrix[4] = -rotationMatrix[5]
             remappedMatrix[7] = -rotationMatrix[8]
-            
+
             remappedMatrix[2] = rotationMatrix[1]
             remappedMatrix[5] = rotationMatrix[4]
             remappedMatrix[8] = rotationMatrix[7]
-            
-            val remappedAngles = FloatArray(3)
+
             SensorManager.getOrientation(remappedMatrix, remappedAngles)
             rawAzimuth = Math.toDegrees(remappedAngles[0].toDouble()).toFloat()
         }
@@ -231,7 +251,8 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         val shouldCalibrate = isManualCalibrationActive ||
                 (isAccuracyLow && targetBearing != null && !isUserDismissedCalibration)
 
-        var currentNeedsCalibration = _compassState.value.needsCalibration
+        val prev = _compassState.value
+        var currentNeedsCalibration = prev.needsCalibration
         if (shouldCalibrate && !currentNeedsCalibration) {
             currentNeedsCalibration = true
             HapticHelper.performClickTick(context, hapticProfile)
@@ -245,6 +266,18 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
             isUserDismissedInterference = false
         }
         val effectiveInterference = currentMagInterference && !isUserDismissedInterference
+
+        // Throttle emissions (~30Hz max) and suppress sub-degree noise when stationary to avoid wasted recompositions
+        val flagsChanged = prev.isAlignedWithTarget != isAligned ||
+            prev.needsCalibration != shouldCalibrate ||
+            prev.hasMagneticInterference != effectiveInterference ||
+            prev.accuracy != accuracy
+        val azimuthDelta = abs(normalizeAngleDifference(smoothedAzimuth - prev.azimuthDegrees))
+        val tiltDelta = maxOf(abs(pitch - prev.pitchDegrees), abs(roll - prev.rollDegrees))
+        if (!flagsChanged && ((now - lastEmitTimestamp) < 33L || (azimuthDelta < 0.35f && tiltDelta < 0.6f))) {
+            return
+        }
+        lastEmitTimestamp = now
 
         _compassState.value = CompassState(
             azimuthDegrees = smoothedAzimuth,

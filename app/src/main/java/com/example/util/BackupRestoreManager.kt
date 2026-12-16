@@ -337,17 +337,34 @@ object BackupRestoreManager {
             writer.name("floorLevel").value(spot.floorLevel)
             writer.name("note").value(spot.note)
 
-            if (!spot.photoUri.isNullOrBlank()) {
+            val spotPhotoUris = SpotPhotoStorage.parsePhotoUris(spot.photoUri)
+            if (spotPhotoUris.isNotEmpty()) {
                 writer.name("photoUri").value(spot.photoUri)
-                val fullPhoto = readCompletePhotoBytes(context, spot.photoUri)
-                if (fullPhoto != null && fullPhoto.bytes.isNotEmpty()) {
-                    writer.name("photoBase64").value(Base64.encodeToString(fullPhoto.bytes, Base64.NO_WRAP))
-                    writer.name("photoMimeType").value(fullPhoto.mimeType)
-                    writer.name("photoExt").value(fullPhoto.extension)
-                    writer.name("photoSizeBytes").value(fullPhoto.bytes.size.toLong())
-                    writer.name("photoSha256").value(sha256Hex(fullPhoto.bytes))
-                    totalPhotosCount++
+                val firstPhoto = readCompletePhotoBytes(context, spotPhotoUris.first())
+                if (firstPhoto != null && firstPhoto.bytes.isNotEmpty()) {
+                    writer.name("photoBase64").value(Base64.encodeToString(firstPhoto.bytes, Base64.NO_WRAP))
+                    writer.name("photoMimeType").value(firstPhoto.mimeType)
+                    writer.name("photoExt").value(firstPhoto.extension)
+                    writer.name("photoSizeBytes").value(firstPhoto.bytes.size.toLong())
+                    writer.name("photoSha256").value(sha256Hex(firstPhoto.bytes))
                 }
+
+                writer.name("photos").beginArray()
+                for (uriStr in spotPhotoUris) {
+                    val payload = readCompletePhotoBytes(context, uriStr)
+                    writer.beginObject()
+                    writer.name("uri").value(uriStr)
+                    if (payload != null && payload.bytes.isNotEmpty()) {
+                        writer.name("base64").value(Base64.encodeToString(payload.bytes, Base64.NO_WRAP))
+                        writer.name("mimeType").value(payload.mimeType)
+                        writer.name("ext").value(payload.extension)
+                        writer.name("sizeBytes").value(payload.bytes.size.toLong())
+                        writer.name("sha256").value(sha256Hex(payload.bytes))
+                        totalPhotosCount++
+                    }
+                    writer.endObject()
+                }
+                writer.endArray()
             } else {
                 writer.name("photoUri").nullValue()
             }
@@ -873,6 +890,7 @@ object BackupRestoreManager {
             var btAddr: String? = null
             var meterExpiry: Long? = null
             var isActive = false
+            val embeddedPhotos = mutableListOf<EmbeddedPhotoRecord>()
 
             reader.beginObject()
             while (reader.hasNext()) {
@@ -890,6 +908,38 @@ object BackupRestoreManager {
                     "photoBase64" -> photoBase64 = readNullableString(reader)?.takeIf { it.isNotBlank() }
                     "photoExt" -> photoExt = readNullableString(reader)?.takeIf { it.isNotBlank() }
                     "photoSha256" -> photoSha256 = readNullableString(reader)?.takeIf { it.isNotBlank() }
+                    "photos" -> {
+                        if (reader.peek() == JsonToken.BEGIN_ARRAY) {
+                            reader.beginArray()
+                            while (reader.hasNext()) {
+                                if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                                    reader.skipValue()
+                                    continue
+                                }
+                                var pUri: String? = null
+                                var pBase64: String? = null
+                                var pExt: String? = null
+                                var pSha256: String? = null
+                                reader.beginObject()
+                                while (reader.hasNext()) {
+                                    when (reader.nextName()) {
+                                        "uri" -> pUri = readNullableString(reader)?.takeIf { it.isNotBlank() }
+                                        "base64" -> pBase64 = readNullableString(reader)?.takeIf { it.isNotBlank() }
+                                        "ext" -> pExt = readNullableString(reader)?.takeIf { it.isNotBlank() }
+                                        "sha256" -> pSha256 = readNullableString(reader)?.takeIf { it.isNotBlank() }
+                                        else -> reader.skipValue()
+                                    }
+                                }
+                                reader.endObject()
+                                if (!pUri.isNullOrBlank() || !pBase64.isNullOrBlank()) {
+                                    embeddedPhotos.add(EmbeddedPhotoRecord(pUri, pBase64, pExt, pSha256))
+                                }
+                            }
+                            reader.endArray()
+                        } else {
+                            reader.skipValue()
+                        }
+                    }
                     "timestamp" -> timestamp = readNullableLong(reader) ?: System.currentTimeMillis()
                     "isAutoSaved" -> isAutoSaved = readNullableBoolean(reader) ?: false
                     "bluetoothDeviceName" -> btName = readNullableString(reader)?.takeIf { it.isNotBlank() }
@@ -903,17 +953,41 @@ object BackupRestoreManager {
 
             if (lat.isNaN() || lng.isNaN()) continue
 
-            val (resolvedPhotoUri, photoWasRestored) = restoreCompletePhoto(
-                context = context,
-                spotId = id,
-                spotIndex = spotIndex,
-                rawPhotoUri = rawPhotoUri,
-                photoBase64 = photoBase64,
-                photoExt = photoExt,
-                expectedSha256 = photoSha256
-            )
-            if (photoWasRestored) {
-                restoredPhotosCount++
+            val resolvedPhotoUri: String? = if (embeddedPhotos.isNotEmpty()) {
+                val restoredList = mutableListOf<String>()
+                embeddedPhotos.take(SpotPhotoStorage.MAX_PHOTOS_PER_SPOT).forEachIndexed { photoIdx, record ->
+                    val (restoredUri, wasRestored) = restoreCompletePhoto(
+                        context = context,
+                        spotId = id,
+                        spotIndex = spotIndex * 10 + photoIdx,
+                        rawPhotoUri = record.uri,
+                        photoBase64 = record.base64,
+                        photoExt = record.ext,
+                        expectedSha256 = record.sha256
+                    )
+                    if (!restoredUri.isNullOrBlank()) {
+                        restoredList.add(restoredUri)
+                    }
+                    if (wasRestored) {
+                        restoredPhotosCount++
+                    }
+                }
+                SpotPhotoStorage.encodePhotoUris(restoredList)
+            } else {
+                val singleRawUri = SpotPhotoStorage.parsePhotoUris(rawPhotoUri).firstOrNull()
+                val (restoredUri, photoWasRestored) = restoreCompletePhoto(
+                    context = context,
+                    spotId = id,
+                    spotIndex = spotIndex,
+                    rawPhotoUri = singleRawUri,
+                    photoBase64 = photoBase64,
+                    photoExt = photoExt,
+                    expectedSha256 = photoSha256
+                )
+                if (photoWasRestored) {
+                    restoredPhotosCount++
+                }
+                restoredUri
             }
             spotIndex++
 
@@ -1055,6 +1129,13 @@ object BackupRestoreManager {
         val bytes: ByteArray,
         val mimeType: String,
         val extension: String
+    )
+
+    private data class EmbeddedPhotoRecord(
+        val uri: String?,
+        val base64: String?,
+        val ext: String?,
+        val sha256: String?
     )
 
     /**

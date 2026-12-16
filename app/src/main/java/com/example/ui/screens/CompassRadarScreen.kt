@@ -1,11 +1,6 @@
 package com.example.ui.screens
 
 import android.content.Context
-import android.hardware.Sensor
-import android.hardware.SensorEvent
-import android.hardware.SensorEventListener
-import android.hardware.SensorManager
-import android.os.SystemClock
 import android.widget.Toast
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -77,8 +72,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
-import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -107,7 +100,6 @@ import com.example.ui.theme.PixelGreen
 import com.example.ui.viewmodel.NavigationTelemetry
 import com.example.ui.viewmodel.ParkingViewModel
 import kotlin.math.abs
-import kotlin.math.sqrt
 
 @Composable
 fun CompassRadarScreen(
@@ -288,99 +280,9 @@ fun CompassRadarScreen(
         }
     }
 
-    // Dynamic movement detection: track user motion via accelerometer and GPS
-    var lastMotionTimestamp by remember { mutableLongStateOf(SystemClock.elapsedRealtime()) }
-    var isUserMoving by remember { mutableStateOf(false) }
-
-    // Accelerometer motion listener for responsive step and walking detection
-    DisposableEffect(isTabSelected) {
-        if (!isTabSelected) {
-            onDispose { }
-        } else {
-            val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
-            val accelSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            val listener = object : SensorEventListener {
-                private var lastSampleTime = 0L
-
-                override fun onSensorChanged(event: SensorEvent?) {
-                    if (event == null || event.values.size < 3) return
-                    val now = SystemClock.elapsedRealtime()
-                    if (now - lastSampleTime < 100L) return
-                    lastSampleTime = now
-
-                    val x = event.values[0]
-                    val y = event.values[1]
-                    val z = event.values[2]
-                    val magnitude = sqrt(x * x + y * y + z * z)
-                    val delta = abs(magnitude - SensorManager.GRAVITY_EARTH)
-
-                    // Walking or moving around causes acceleration variation > 0.45 m/s²
-                    if (delta > 0.45f) {
-                        lastMotionTimestamp = now
-                    }
-                }
-
-                override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
-            }
-
-            if (accelSensor != null) {
-                sensorManager.registerListener(listener, accelSensor, SensorManager.SENSOR_DELAY_UI)
-            }
-
-            onDispose {
-                sensorManager?.unregisterListener(listener)
-            }
-        }
-    }
-
-    // Track GPS location changes and speed
-    val currentLocation by viewModel.currentLocation.collectAsStateWithLifecycle()
-    var previousLocation by remember { mutableStateOf<android.location.Location?>(null) }
-    LaunchedEffect(currentLocation) {
-        val loc = currentLocation
-        if (loc != null) {
-            val now = SystemClock.elapsedRealtime()
-            if (loc.hasSpeed() && loc.speed > 0.35f) {
-                lastMotionTimestamp = now
-            } else {
-                val prev = previousLocation
-                if (prev != null) {
-                    val distMoved = LocationHelper.calculateDistanceMeters(
-                        prev.latitude, prev.longitude,
-                        loc.latitude, loc.longitude
-                    )
-                    if (distMoved >= 1.2f) {
-                        lastMotionTimestamp = now
-                    }
-                }
-            }
-            previousLocation = loc
-        }
-    }
-
-    // Track navigation distance updates
-    var previousDistance by remember { mutableFloatStateOf(effectiveDistanceMeters) }
-    LaunchedEffect(effectiveDistanceMeters) {
-        if (abs(effectiveDistanceMeters - previousDistance) >= 0.6f) {
-            lastMotionTimestamp = SystemClock.elapsedRealtime()
-        }
-        previousDistance = effectiveDistanceMeters
-    }
-
-    // Periodically evaluate if user seems to not move (stationary for >= 1800ms)
-    LaunchedEffect(isTabSelected) {
-        if (isTabSelected) {
-            while (true) {
-                val now = SystemClock.elapsedRealtime()
-                isUserMoving = (now - lastMotionTimestamp) < 1800L
-                kotlinx.coroutines.delay(250L)
-            }
-        }
-    }
-
     // Instruction ("Once navigation starts move around. The shape fills as you get closer to the vehicle.")
     // shows initially and hides after the initial display window (or 2s after nav bar retracts),
-    // and latches dismissed so it NEVER reappears when the user starts moving again.
+    // and latches dismissed so it NEVER reappears.
     val isNavigationActive = activeSpot != null || isBtMode
     var hasInstructionDismissed by remember(activeSpot?.id, isBtMode) { mutableStateOf(false) }
     var isIdleInstructionVisible by remember(activeSpot?.id, isBtMode) { mutableStateOf(true) }
@@ -393,7 +295,7 @@ fun CompassRadarScreen(
         }
     }
 
-    LaunchedEffect(isInitial5Seconds, isUserMoving) {
+    LaunchedEffect(isInitial5Seconds) {
         if (!isInitial5Seconds) {
             hasInstructionDismissed = true
             isIdleInstructionVisible = false
@@ -525,14 +427,14 @@ fun CompassRadarScreen(
                             leadingIcon = {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.6f),
+                                    color = MaterialTheme.colorScheme.primaryContainer,
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Default.Share,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.primary,
+                                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -567,14 +469,14 @@ fun CompassRadarScreen(
                                 leadingIcon = {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Default.Edit,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -610,14 +512,14 @@ fun CompassRadarScreen(
                                 leadingIcon = {
                                     Surface(
                                         shape = RoundedCornerShape(10.dp),
-                                        color = MaterialTheme.colorScheme.tertiaryContainer.copy(alpha = 0.6f),
+                                        color = MaterialTheme.colorScheme.tertiaryContainer,
                                         modifier = Modifier.size(34.dp)
                                     ) {
                                         Box(contentAlignment = Alignment.Center) {
                                             Icon(
                                                 imageVector = Icons.Default.Map,
                                                 contentDescription = null,
-                                                tint = MaterialTheme.colorScheme.tertiary,
+                                                tint = MaterialTheme.colorScheme.onTertiaryContainer,
                                                 modifier = Modifier.size(18.dp)
                                             )
                                         }
@@ -652,14 +554,14 @@ fun CompassRadarScreen(
                             leadingIcon = {
                                 Surface(
                                     shape = RoundedCornerShape(10.dp),
-                                    color = MaterialTheme.colorScheme.secondaryContainer.copy(alpha = 0.6f),
+                                    color = MaterialTheme.colorScheme.secondaryContainer,
                                     modifier = Modifier.size(34.dp)
                                 ) {
                                     Box(contentAlignment = Alignment.Center) {
                                         Icon(
                                             imageVector = Icons.Default.CheckCircle,
                                             contentDescription = null,
-                                            tint = MaterialTheme.colorScheme.secondary,
+                                            tint = MaterialTheme.colorScheme.onSecondaryContainer,
                                             modifier = Modifier.size(18.dp)
                                         )
                                     }
@@ -690,7 +592,7 @@ fun CompassRadarScreen(
                 val bannerContainerColor = if (isImmediateOrVeryClose) {
                     PixelGreen.copy(alpha = 0.16f)
                 } else {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f)
+                    MaterialTheme.colorScheme.surfaceContainerHigh
                 }
                 val bannerAccentColor = if (isImmediateOrVeryClose) {
                     PixelGreen
@@ -985,7 +887,7 @@ fun CompassRadarScreen(
                         Icon(
                             imageVector = Icons.Default.Layers,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(15.dp)
                         )
                         Text(
@@ -1222,7 +1124,7 @@ fun CompassRadarScreen(
                         Icon(
                             imageVector = Icons.Default.Sync,
                             contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
+                            tint = MaterialTheme.colorScheme.onPrimaryContainer,
                             modifier = Modifier.size(30.dp)
                         )
                     }

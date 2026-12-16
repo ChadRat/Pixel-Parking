@@ -138,8 +138,23 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     )
     val appLanguage: StateFlow<AppLanguage> = _appLanguage.asStateFlow()
 
+    private val _vehicleType = MutableStateFlow(
+        com.example.ui.model.VehicleTypePrefs.getVehicleType(application)
+    )
+    val vehicleType: StateFlow<com.example.ui.model.VehicleType> = _vehicleType.asStateFlow()
+
+    private val _showVehicleSelection = MutableStateFlow(
+        !com.example.ui.model.VehicleTypePrefs.hasShownInitialPrompt(application)
+    )
+    val showVehicleSelection: StateFlow<Boolean> = _showVehicleSelection.asStateFlow()
+
+    private val _isVehicleSelectionFirstTime = MutableStateFlow(
+        !com.example.ui.model.VehicleTypePrefs.hasShownInitialPrompt(application)
+    )
+    val isVehicleSelectionFirstTime: StateFlow<Boolean> = _isVehicleSelectionFirstTime.asStateFlow()
+
     val currentStrings: AppStrings
-        get() = getAppStrings(_appLanguage.value)
+        get() = getAppStrings(_appLanguage.value, _vehicleType.value)
 
     private val _distanceUnit = MutableStateFlow(
         try {
@@ -192,9 +207,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     val currentAddress: StateFlow<String> = _currentAddress.asStateFlow()
 
     private var locationCallback: LocationCallback? = null
+    private var activeLocationTier: Int = LOCATION_TIER_OFF
+    private var isAppInForeground: Boolean = false
+    private var isHistoryMapOpen: Boolean = false
 
     private val _selectedTab = MutableStateFlow(AppTab.DASHBOARD)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
+
+    companion object {
+        private const val LOCATION_TIER_OFF = 0
+        private const val LOCATION_TIER_BALANCED = 1
+        private const val LOCATION_TIER_HIGH_ACCURACY = 2
+    }
 
     private val _isGpsRefreshing = MutableStateFlow(false)
     val isGpsRefreshing: StateFlow<Boolean> = _isGpsRefreshing.asStateFlow()
@@ -223,10 +247,24 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private val _isParkingTimerFeatureEnabled = MutableStateFlow(prefs.getBoolean("parking_timer_feature_enabled", true))
     val isParkingTimerFeatureEnabled: StateFlow<Boolean> = _isParkingTimerFeatureEnabled.asStateFlow()
 
-    // Geofencing Auto-Park Feature (Default disabled, 50m perimeter)
+    // Walk Away / Geofencing Auto-Park Feature (Default enabled)
     private val autoParkPrefs = application.getSharedPreferences(com.example.geofence.GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
-    private val _isGeofenceAutoParkEnabled = MutableStateFlow(autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED, false))
+    private val _isGeofenceAutoParkEnabled = MutableStateFlow(
+        autoParkPrefs.getBoolean(
+            com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED,
+            com.example.geofence.GeofenceManager.DEFAULT_GEOFENCE_ENABLED
+        )
+    )
     val isGeofenceAutoParkEnabled: StateFlow<Boolean> = _isGeofenceAutoParkEnabled.asStateFlow()
+
+    // Image Compression Option in Settings (Default enabled: 70% JPEG quality)
+    private val _isImageCompressionEnabled = MutableStateFlow(
+        prefs.getBoolean(
+            com.example.util.SpotPhotoStorage.KEY_IMAGE_COMPRESSION_ENABLED,
+            com.example.util.SpotPhotoStorage.DEFAULT_IMAGE_COMPRESSION_ENABLED
+        )
+    )
+    val isImageCompressionEnabled: StateFlow<Boolean> = _isImageCompressionEnabled.asStateFlow()
 
     // Capy Cars Option in Developer Options (Default enabled)
     private val _isDevCapyCarsEnabled = MutableStateFlow(prefs.getBoolean("dev_capy_cars_enabled", true))
@@ -241,6 +279,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
     )
     val isDevGeofenceAfterBtEnabled: StateFlow<Boolean> = _isDevGeofenceAfterBtEnabled.asStateFlow()
+
+    // Bluetooth & Walk Away duplicate prevention integration in Developer Options (Default disabled)
+    private val _isDevBtWalkAwayDedupEnabled = MutableStateFlow(
+        autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED, false)
+    )
+    val isDevBtWalkAwayDedupEnabled: StateFlow<Boolean> = _isDevBtWalkAwayDedupEnabled.asStateFlow()
 
     // Text Weight Option in Developer Options (Default 400 - System Default)
     private val _devTextWeight = MutableStateFlow(prefs.getInt("dev_text_weight", 400))
@@ -442,6 +486,28 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _isEditSpotSheetOpen.value = isOpen
     }
 
+    fun openVehicleSelectionSheet() {
+        _isVehicleSelectionFirstTime.value = false
+        _showVehicleSelection.value = true
+    }
+
+    fun confirmVehicleType(type: com.example.ui.model.VehicleType) {
+        val changed = _vehicleType.value != type
+        com.example.ui.model.VehicleTypePrefs.saveVehicleType(getApplication(), type)
+        _vehicleType.value = type
+        _isVehicleSelectionFirstTime.value = false
+        _showVehicleSelection.value = false
+        if (changed) {
+            com.example.ui.components.CarBluetoothBannerSession.resetSession()
+        }
+    }
+
+    fun dismissVehicleSelectionSheet() {
+        com.example.ui.model.VehicleTypePrefs.markInitialPromptShown(getApplication())
+        _isVehicleSelectionFirstTime.value = false
+        _showVehicleSelection.value = false
+    }
+
     private var timerJob: kotlinx.coroutines.Job? = null
 
     val btProximityRelativeAngle: StateFlow<Float> = bluetoothProximityManager.proximityState
@@ -556,8 +622,10 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         compassSensorManager.hapticProfile = _hapticProfile.value
-        startLocationTracking()
-        refreshCurrentLocation()
+        // Seed initial location from zero-power cache; active location starts in MainActivity.onStart()
+        LocationHelper.getBestAvailableInstantFix(application)?.let { cached ->
+            _currentLocation.value = cached
+        }
         syncSystemPairedDevices()
         updateDaytimeState()
 
@@ -583,6 +651,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 wearDataLayerBridge.syncParkingSpot(spot)
                 isInitialCollection = false
                 previousActiveSpotId = spot?.id
+                syncForegroundLocationTier()
             }
         }
 
@@ -594,8 +663,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
         viewModelScope.launch {
             while (isActive) {
-                updateDaytimeState()
-                kotlinx.coroutines.delay(60_000L)
+                // Only evaluate sunrise/sunset while foregrounded & Auto Sun Theme is enabled (checks every 5 min)
+                if (isAppInForeground && _autoSunTheme.value) {
+                    updateDaytimeState()
+                }
+                kotlinx.coroutines.delay(5 * 60_000L)
             }
         }
 
@@ -737,12 +809,83 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         )
     }
 
+    private fun resolveDesiredLocationTier(): Int {
+        if (!isAppInForeground) return LOCATION_TIER_OFF
+        if (_selectedTab.value == AppTab.COMPASS_RADAR) {
+            val hasActiveNavigationTarget = activeSpot.value != null || btProximityState.value.isSearching
+            return if (hasActiveNavigationTarget) LOCATION_TIER_HIGH_ACCURACY else LOCATION_TIER_OFF
+        }
+        if (isHistoryMapOpen || _selectedTab.value == AppTab.DASHBOARD) return LOCATION_TIER_BALANCED
+        return LOCATION_TIER_OFF
+    }
+
+    fun onAppForegrounded() {
+        isAppInForeground = true
+        if (_autoSunTheme.value) {
+            updateDaytimeState()
+        }
+        syncForegroundLocationTier()
+        if (_selectedTab.value == AppTab.COMPASS_RADAR) {
+            startCompass()
+        }
+    }
+
+    fun onAppBackgrounded() {
+        isAppInForeground = false
+        stopLocationTracking()
+        stopCompass()
+        // Stop high-draw BLE/Classic scanners & accelerometer immediately when backgrounded
+        bluetoothProximityManager.stopNearbyScan()
+        bluetoothProximityManager.stopProximityFinder()
+    }
+
+    fun setHistoryMapOpen(open: Boolean) {
+        if (isHistoryMapOpen != open) {
+            isHistoryMapOpen = open
+            syncForegroundLocationTier()
+        }
+    }
+
     fun startLocationTracking() {
-        if (locationCallback != null) return
-        locationCallback = LocationHelper.startContinuousLocationUpdates(getApplication(), 4000L) { loc ->
+        isAppInForeground = true
+        syncForegroundLocationTier()
+    }
+
+    private fun syncForegroundLocationTier() {
+        val desiredTier = resolveDesiredLocationTier()
+        if (desiredTier == activeLocationTier && (desiredTier == LOCATION_TIER_OFF || locationCallback != null)) {
+            return
+        }
+        stopLocationTracking()
+        if (desiredTier == LOCATION_TIER_OFF) return
+
+        val (intervalMs, priority, minDistMeters, maxDelayMs) = when (desiredTier) {
+            LOCATION_TIER_HIGH_ACCURACY -> Quad(
+                2_500L,
+                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                1.5f,
+                0L
+            )
+            else -> Quad(
+                15_000L,
+                com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                20f,
+                30_000L
+            )
+        }
+
+        val cb = LocationHelper.startContinuousLocationUpdates(
+            context = getApplication(),
+            intervalMs = intervalMs,
+            priority = priority,
+            minDistanceMeters = minDistMeters,
+            maxUpdateDelayMs = maxDelayMs
+        ) { loc ->
             _currentLocation.value = loc
             recordReliableOutdoorFix(loc)
-            updateDaytimeState()
+            if (_autoSunTheme.value) {
+                updateDaytimeState()
+            }
             if (_isGeofenceAutoParkEnabled.value) {
                 com.example.geofence.GeofenceManager.recordCarLocation(
                     context = getApplication(),
@@ -750,7 +893,8 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     longitude = loc.longitude,
                     altitude = loc.altitude,
                     accuracy = loc.accuracy,
-                    speedMps = if (loc.hasSpeed()) loc.speed else 0f
+                    speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis()
                 )
             }
             val nowMs = System.currentTimeMillis()
@@ -760,8 +904,10 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     lastGeocodedLng,
                     loc.latitude,
                     loc.longitude
-                ) >= 15f
-            if (movedEnough || (nowMs - lastGeocodedTimeMs) >= 30_000L) {
+                ) >= 25f
+            val addressNeedsResolution = _currentAddress.value.isBlank() ||
+                LocationHelper.isCoordinatesString(_currentAddress.value)
+            if (movedEnough || (addressNeedsResolution && (nowMs - lastGeocodedTimeMs) >= 60_000L)) {
                 lastGeocodedLat = loc.latitude
                 lastGeocodedLng = loc.longitude
                 lastGeocodedTimeMs = nowMs
@@ -771,13 +917,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         }
+        locationCallback = cb
+        activeLocationTier = if (cb != null) desiredTier else LOCATION_TIER_OFF
     }
+
+    private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
 
     fun stopLocationTracking() {
         locationCallback?.let {
             LocationHelper.stopContinuousLocationUpdates(getApplication(), it)
             locationCallback = null
         }
+        activeLocationTier = LOCATION_TIER_OFF
     }
 
     suspend fun searchAddressCoordinates(query: String): Pair<Double, Double>? {
@@ -820,6 +971,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         prefs.edit().putBoolean("wear_crown_on_right", onRight).apply()
         wearDataLayerBridge.syncCrownPosition(onRight)
         wearDataLayerBridge.syncParkingSpot(activeSpot.value)
+    }
+
+    fun setImageCompressionEnabled(enabled: Boolean) {
+        _isImageCompressionEnabled.value = enabled
+        prefs.edit().putBoolean(com.example.util.SpotPhotoStorage.KEY_IMAGE_COMPRESSION_ENABLED, enabled).apply()
     }
 
 
@@ -885,7 +1041,10 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             _selectedTab.value = tab
             if (tab == AppTab.COMPASS_RADAR) {
                 startCompass()
+            } else if (current == AppTab.COMPASS_RADAR) {
+                stopCompass()
             }
+            syncForegroundLocationTier()
         }
     }
 
@@ -974,13 +1133,17 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 _currentLocation.value ?: LocationHelper.getCurrentLocation(getApplication())
             }
 
-            // If Attempt 1 failed to acquire an accurate location (null or > 65m accuracy),
-            // immediately retry once (zero delay) with a fresh high-accuracy GPS query before showing any popup.
-            val attempt1Failed = !isCustomCoord && (loc == null || (!forceSaveAnyway && loc.accuracy > 65f))
-            if (attempt1Failed) {
+            // If Attempt 1 came from balanced power (> 20m accuracy) or is stale (> 20s),
+            // immediately fetch a fresh high-accuracy GPS fix so manual saves stay pinpoint accurate.
+            val nowMs = System.currentTimeMillis()
+            val locAgeMs = if (loc != null && loc.time > 0L) (nowMs - loc.time) else Long.MAX_VALUE
+            val attempt1NeedsPinpoint = !isCustomCoord && (
+                loc == null || (!forceSaveAnyway && (loc.accuracy > 20f || locAgeMs > 20_000L))
+            )
+            if (attempt1NeedsPinpoint) {
                 val retryLoc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = true)
                 if (retryLoc != null) {
-                    val bestLoc = if (loc == null || retryLoc.accuracy <= loc.accuracy) retryLoc else loc
+                    val bestLoc = if (loc == null || retryLoc.accuracy <= loc.accuracy || locAgeMs > 20_000L) retryLoc else loc
                     loc = bestLoc
                     LocationHelper.persistLocation(getApplication(), bestLoc)
                     _currentLocation.value = bestLoc
@@ -1647,6 +1810,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         autoParkPrefs.edit().putBoolean(com.example.geofence.GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, enabled).apply()
     }
 
+    fun setDevBtWalkAwayDedupEnabled(enabled: Boolean) {
+        _isDevBtWalkAwayDedupEnabled.value = enabled
+        com.example.geofence.GeofenceManager.setBluetoothWalkAwayDedupEnabled(getApplication(), enabled)
+    }
+
     fun setDevTextWeight(weight: Int) {
         val clamped = weight.coerceIn(100, 900)
         _devTextWeight.value = clamped
@@ -1880,6 +2048,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         )
         if (started) {
             startCompass()
+            syncForegroundLocationTier()
         }
         return started
     }
@@ -1887,6 +2056,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun stopBtProximityFinder() {
         prefs.edit().remove("max_dist_bt_proximity").apply()
         bluetoothProximityManager.stopProximityFinder()
+        syncForegroundLocationTier()
     }
 
     fun startNearbyBtScan() {
@@ -1951,13 +2121,21 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
         timerJob?.cancel()
         timerJob = viewModelScope.launch {
+            var lastNotifiedRemaining = _timerRemainingSeconds.value
             while (_timerIsRunning.value && _timerRemainingSeconds.value > 0) {
                 kotlinx.coroutines.delay(1000L)
-                val remaining = _timerRemainingSeconds.value - 1
+                val endTs = _timerEndTimestamp.value
+                val remaining = if (endTs != null) {
+                    ((endTs - System.currentTimeMillis() + 500L) / 1000L).coerceAtLeast(0L)
+                } else {
+                    (_timerRemainingSeconds.value - 1L).coerceAtLeast(0L)
+                }
                 _timerRemainingSeconds.value = remaining
 
-                // Update ongoing non-dismissible notification every 5 seconds or when under 60 seconds
-                if (remaining % 5 == 0L || remaining <= 60L) {
+                // Throttle ongoing notification IPC updates (every 15s when > 60s, every 5s in final minute)
+                val notifIntervalSec = if (remaining <= 60L) 5L else 15L
+                if (remaining > 0L && (lastNotifiedRemaining - remaining) >= notifIntervalSec) {
+                    lastNotifiedRemaining = remaining
                     com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), remaining)
                 }
 
@@ -2352,10 +2530,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _isBtDisconnectTestEnabled.value = prefs.getBoolean("bt_disconnect_test_enabled", false)
         _isDevHapticDiagnostics.value = prefs.getBoolean("dev_haptic_diag", false)
         _isParkingTimerFeatureEnabled.value = prefs.getBoolean("parking_timer_feature_enabled", true)
-        _isGeofenceAutoParkEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED, false)
+        _isGeofenceAutoParkEnabled.value = autoParkPrefs.getBoolean(
+            com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED,
+            com.example.geofence.GeofenceManager.DEFAULT_GEOFENCE_ENABLED
+        )
+        _isImageCompressionEnabled.value = prefs.getBoolean(
+            com.example.util.SpotPhotoStorage.KEY_IMAGE_COMPRESSION_ENABLED,
+            com.example.util.SpotPhotoStorage.DEFAULT_IMAGE_COMPRESSION_ENABLED
+        )
         _isDevCapyCarsEnabled.value = prefs.getBoolean("dev_capy_cars_enabled", true)
         _isDevCapyGameEnabled.value = prefs.getBoolean("dev_capy_game_enabled", false)
         _isDevGeofenceAfterBtEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
+        _isDevBtWalkAwayDedupEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED, false)
         _devTextWeight.value = prefs.getInt("dev_text_weight", 400).coerceIn(100, 900)
         _isDevSimpleScrollEnabled.value = prefs.getBoolean("dev_simple_scroll_enabled", false)
         _isDevFunWalkAwayIcon.value = prefs.getBoolean("dev_fun_walk_away_icon", false)

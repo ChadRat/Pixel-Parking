@@ -149,7 +149,7 @@ fun GeofenceTagBadge(
 ) {
     Surface(
         shape = RoundedCornerShape(6.dp),
-        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+        color = MaterialTheme.colorScheme.primaryContainer,
         contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
         modifier = modifier
     ) {
@@ -160,7 +160,7 @@ fun GeofenceTagBadge(
         ) {
             GeofenceIcon(
                 modifier = Modifier.size(iconSize),
-                tint = MaterialTheme.colorScheme.primary,
+                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                 fillAlpha = 0.2f
             )
             if (label.isNotBlank()) {
@@ -168,7 +168,7 @@ fun GeofenceTagBadge(
                     text = label,
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.primary,
+                    color = MaterialTheme.colorScheme.onPrimaryContainer,
                     lineHeight = 10.sp
                 )
             }

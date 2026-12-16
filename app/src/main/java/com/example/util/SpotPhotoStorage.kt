@@ -12,18 +12,61 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
 import java.io.FileOutputStream
+import java.util.UUID
 import kotlin.math.max
 
 /**
  * Persists user-selected or camera-captured parking spot photos into app-private permanent storage
- * (filesDir/spot_photos) with EXIF orientation normalization while preserving full crisp detail
- * for reliable display and complete full-image backups.
+ * (filesDir/spot_photos) with EXIF orientation normalization and configurable 70% JPEG compression.
+ * Supports up to [MAX_PHOTOS_PER_SPOT] photos per parking spot entry via newline-delimited URIs.
  */
 object SpotPhotoStorage {
     const val PHOTOS_DIR = "spot_photos"
+    const val MAX_PHOTOS_PER_SPOT = 3
+    const val PREFS_NAME = "pixel_parking_prefs"
+    const val KEY_IMAGE_COMPRESSION_ENABLED = "image_compression_enabled"
+    const val DEFAULT_IMAGE_COMPRESSION_ENABLED = true
+    const val JPEG_QUALITY_COMPRESSED = 70
+    const val JPEG_QUALITY_ORIGINAL = 100
+
     private const val CAMERA_TMP_DIR = "camera_captures"
-    private const val MAX_DIMENSION_PX = 2400
-    private const val JPEG_QUALITY = 92
+    private const val MAX_DIMENSION_COMPRESSED_PX = 2400
+    private const val MAX_DIMENSION_UNCOMPRESSED_PX = 4096
+    private const val URI_DELIMITER = "\n"
+
+    /**
+     * Parses a single or newline-delimited multi-photo URI field into a clean list (up to 3 URIs).
+     * 100% backward-compatible with legacy single-URI entries.
+     */
+    fun parsePhotoUris(encoded: String?): List<String> {
+        if (encoded.isNullOrBlank()) return emptyList()
+        return encoded
+            .split(URI_DELIMITER)
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_PHOTOS_PER_SPOT)
+    }
+
+    /**
+     * Encodes up to [MAX_PHOTOS_PER_SPOT] photo URIs into a single DB column string, or null if empty.
+     */
+    fun encodePhotoUris(uris: List<String>): String? {
+        val cleaned = uris
+            .map { it.trim() }
+            .filter { it.isNotEmpty() }
+            .distinct()
+            .take(MAX_PHOTOS_PER_SPOT)
+        return if (cleaned.isEmpty()) null else cleaned.joinToString(URI_DELIMITER)
+    }
+
+    /**
+     * Returns whether image compression (70% quality) is enabled in app preferences (default ON).
+     */
+    fun isImageCompressionEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_IMAGE_COMPRESSION_ENABLED, DEFAULT_IMAGE_COMPRESSION_ENABLED)
+    }
 
     /**
      * Creates a temporary File + FileProvider content:// URI suitable for ActivityResultContracts.TakePicture().
@@ -31,7 +74,8 @@ object SpotPhotoStorage {
     fun createCameraCaptureTarget(context: Context): Pair<File, Uri> {
         val cacheSubDir = File(context.cacheDir, CAMERA_TMP_DIR)
         if (!cacheSubDir.exists()) cacheSubDir.mkdirs()
-        val tempFile = File(cacheSubDir, "capture_${System.currentTimeMillis()}.jpg")
+        val uniqueSuffix = UUID.randomUUID().toString().take(8)
+        val tempFile = File(cacheSubDir, "capture_${System.currentTimeMillis()}_$uniqueSuffix.jpg")
         val contentUri = FileProvider.getUriForFile(
             context,
             "${context.packageName}.fileprovider",
@@ -42,24 +86,43 @@ object SpotPhotoStorage {
 
     /**
      * Imports a photo from a Photo Picker content:// URI into permanent app-private storage.
+     * When [compressTo70Percent] is true, compresses the photo to 70% JPEG quality.
+     * When false, preserves full original image quality.
      * Returns a permanent file:// URI string, or null on failure.
      */
-    suspend fun persistPhotoFromUri(context: Context, sourceUri: Uri): String? = withContext(Dispatchers.IO) {
+    suspend fun persistPhotoFromUri(
+        context: Context,
+        sourceUri: Uri,
+        compressTo70Percent: Boolean = isImageCompressionEnabled(context)
+    ): String? = withContext(Dispatchers.IO) {
         try {
             val orientation = readExifOrientationFromUri(context, sourceUri)
+
+            // When compression is disabled and no EXIF rotation is needed, preserve original bytes losslessly
+            if (!compressTo70Percent && !needsExifTransform(orientation)) {
+                val copied = copyStreamToPhotosDir(context, sourceUri)
+                if (copied != null) return@withContext copied
+            }
+
+            val maxDim = if (compressTo70Percent) MAX_DIMENSION_COMPRESSED_PX else MAX_DIMENSION_UNCOMPRESSED_PX
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             context.contentResolver.openInputStream(sourceUri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, bounds)
             }
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
 
-            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION_PX)
+            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = context.contentResolver.openInputStream(sourceUri)?.use { stream ->
                 BitmapFactory.decodeStream(stream, null, decodeOpts)
             } ?: return@withContext null
 
-            saveNormalizedBitmap(context, decoded, orientation)
+            saveNormalizedBitmap(
+                context = context,
+                decoded = decoded,
+                orientation = orientation,
+                compressTo70Percent = compressTo70Percent
+            )
         } catch (_: Throwable) {
             null
         }
@@ -67,9 +130,13 @@ object SpotPhotoStorage {
 
     /**
      * Imports a newly captured camera File into permanent app-private storage, applies EXIF rotation,
-     * and deletes the temporary capture file.
+     * applies 70% JPEG compression if enabled, and deletes the temporary capture file.
      */
-    suspend fun persistPhotoFromCameraFile(context: Context, tempFile: File): String? = withContext(Dispatchers.IO) {
+    suspend fun persistPhotoFromCameraFile(
+        context: Context,
+        tempFile: File,
+        compressTo70Percent: Boolean = isImageCompressionEnabled(context)
+    ): String? = withContext(Dispatchers.IO) {
         try {
             if (!tempFile.exists() || tempFile.length() <= 0L) return@withContext null
             val orientation = try {
@@ -81,16 +148,37 @@ object SpotPhotoStorage {
                 ExifInterface.ORIENTATION_NORMAL
             }
 
+            // When compression is disabled and no EXIF rotation is needed, move/copy original file losslessly
+            if (!compressTo70Percent && !needsExifTransform(orientation)) {
+                val photosDir = File(context.filesDir, PHOTOS_DIR)
+                if (!photosDir.exists()) photosDir.mkdirs()
+                val outFile = createUniqueSpotPhotoFile(photosDir, "jpg")
+                tempFile.inputStream().use { input ->
+                    FileOutputStream(outFile).use { output ->
+                        input.copyTo(output)
+                        output.flush()
+                    }
+                }
+                runCatching { tempFile.delete() }
+                return@withContext Uri.fromFile(outFile).toString()
+            }
+
+            val maxDim = if (compressTo70Percent) MAX_DIMENSION_COMPRESSED_PX else MAX_DIMENSION_UNCOMPRESSED_PX
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(tempFile.absolutePath, bounds)
             if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@withContext null
 
-            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, MAX_DIMENSION_PX)
+            val sampleSize = computeInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
             val decodeOpts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
             val decoded = BitmapFactory.decodeFile(tempFile.absolutePath, decodeOpts)
                 ?: return@withContext null
 
-            val result = saveNormalizedBitmap(context, decoded, orientation)
+            val result = saveNormalizedBitmap(
+                context = context,
+                decoded = decoded,
+                orientation = orientation,
+                compressTo70Percent = compressTo70Percent
+            )
             runCatching { tempFile.delete() }
             result
         } catch (_: Throwable) {
@@ -100,18 +188,19 @@ object SpotPhotoStorage {
 
     /**
      * Loads a downsampled Bitmap for UI display (thumbnails or full-screen viewer).
+     * Safely handles either a single URI or an encoded multi-URI string (uses first URI).
      */
     suspend fun decodeBitmapForDisplay(
         context: Context,
         photoUriString: String?,
         maxDimensionPx: Int = 900
     ): Bitmap? = withContext(Dispatchers.IO) {
-        if (photoUriString.isNullOrBlank()) return@withContext null
+        val singleUriString = parsePhotoUris(photoUriString).firstOrNull() ?: return@withContext null
         try {
-            val uri = Uri.parse(photoUriString)
+            val uri = Uri.parse(singleUriString)
             when (uri.scheme) {
                 "file", null -> {
-                    val path = uri.path ?: photoUriString
+                    val path = uri.path ?: singleUriString
                     val file = File(path)
                     if (!file.exists() || file.length() <= 0L) return@withContext null
                     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -151,11 +240,46 @@ object SpotPhotoStorage {
         }
     }
 
-    private fun saveNormalizedBitmap(context: Context, decoded: Bitmap, orientation: Int): String? {
+    private fun copyStreamToPhotosDir(context: Context, sourceUri: Uri): String? {
+        return try {
+            val mime = context.contentResolver.getType(sourceUri)?.lowercase().orEmpty()
+            val ext = when {
+                mime.contains("png") -> "png"
+                mime.contains("webp") -> "webp"
+                else -> "jpg"
+            }
+            val photosDir = File(context.filesDir, PHOTOS_DIR)
+            if (!photosDir.exists()) photosDir.mkdirs()
+            val outFile = createUniqueSpotPhotoFile(photosDir, ext)
+            val copiedBytes = context.contentResolver.openInputStream(sourceUri)?.use { input ->
+                FileOutputStream(outFile).use { output ->
+                    val count = input.copyTo(output)
+                    output.flush()
+                    count
+                }
+            } ?: 0L
+            if (copiedBytes > 0L && outFile.exists()) {
+                Uri.fromFile(outFile).toString()
+            } else {
+                runCatching { outFile.delete() }
+                null
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    private fun saveNormalizedBitmap(
+        context: Context,
+        decoded: Bitmap,
+        orientation: Int,
+        compressTo70Percent: Boolean
+    ): String? {
         var working = applyExifOrientation(decoded, orientation)
+        val maxDim = if (compressTo70Percent) MAX_DIMENSION_COMPRESSED_PX else MAX_DIMENSION_UNCOMPRESSED_PX
         val longestSide = max(working.width, working.height)
-        if (longestSide > MAX_DIMENSION_PX) {
-            val scale = MAX_DIMENSION_PX.toFloat() / longestSide.toFloat()
+        if (longestSide > maxDim) {
+            val scale = maxDim.toFloat() / longestSide.toFloat()
             val targetW = (working.width * scale).toInt().coerceAtLeast(1)
             val targetH = (working.height * scale).toInt().coerceAtLeast(1)
             val scaled = Bitmap.createScaledBitmap(working, targetW, targetH, true)
@@ -167,13 +291,24 @@ object SpotPhotoStorage {
 
         val photosDir = File(context.filesDir, PHOTOS_DIR)
         if (!photosDir.exists()) photosDir.mkdirs()
-        val outFile = File(photosDir, "spot_${System.currentTimeMillis()}.jpg")
+        val outFile = createUniqueSpotPhotoFile(photosDir, "jpg")
+        val jpegQuality = if (compressTo70Percent) JPEG_QUALITY_COMPRESSED else JPEG_QUALITY_ORIGINAL
         FileOutputStream(outFile).use { fos ->
-            working.compress(Bitmap.CompressFormat.JPEG, JPEG_QUALITY, fos)
+            working.compress(Bitmap.CompressFormat.JPEG, jpegQuality, fos)
             fos.flush()
         }
         working.recycle()
         return Uri.fromFile(outFile).toString()
+    }
+
+    private fun createUniqueSpotPhotoFile(photosDir: File, ext: String): File {
+        val uniqueSuffix = UUID.randomUUID().toString().take(8)
+        return File(photosDir, "spot_${System.currentTimeMillis()}_$uniqueSuffix.$ext")
+    }
+
+    private fun needsExifTransform(orientation: Int): Boolean {
+        return orientation != ExifInterface.ORIENTATION_NORMAL &&
+            orientation != ExifInterface.ORIENTATION_UNDEFINED
     }
 
     private fun readExifOrientationFromUri(context: Context, uri: Uri): Int {

@@ -610,4 +610,154 @@ object HapticHelper {
             } catch (_: Exception) {}
         }
     }
+
+    /**
+     * Sports Car Engine Sound-to-Vibration Haptic (~720ms):
+     * Translates the acoustic envelope of a sports car ignition & sharp throttle rev into tactile
+     * vibration: 3 starter compression strokes -> deep combustion ignition bark -> accelerating
+     * high-RPM cylinder firing-order sweep -> exhaust overrun crackle-pop settle.
+     */
+    fun performSportsCarEngineHaptic(context: Context) {
+        val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
+        cancelVibration(context)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_THUD,
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_SPIN,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                // Phase 1: Rapid starter motor compression cranks (chug-chug-chug)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.72f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.85f, 44)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.92f, 40)
+                // Phase 2: Combustion catch & sports exhaust bark (VROOM!)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 18)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 0)
+                // Phase 3: Accelerating high-RPM firing order sweep (shrinking intervals, rising intensity)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_SPIN, 0.90f, 12)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.78f, 26)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.88f, 20)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.96f, 15)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 12)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 10)
+                // Phase 4: Throttle lift-off drop & twin exhaust burble crackles (pop-pop)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.82f, 16)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.62f, 38)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, 0.42f, 46)
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                // High-resolution amplitude-modulated waveform matching the exact acoustic profile
+                val timings = longArrayOf(
+                    // Starter cranks (3 pulses)
+                    0, 24, 34, 26, 30, 28,
+                    // Ignition bark & initial swell
+                    20, 68, 12,
+                    // Accelerating RPM rev pulses (shrinking gaps, peak amplitude)
+                    28, 22, 22, 20, 16, 18, 13, 18, 11, 22, 10, 42,
+                    // Throttle lift-off & exhaust burble pops
+                    26, 34, 36, 18, 44, 14
+                )
+                val amplitudes = intArrayOf(
+                    0, 145, 0, 175, 0, 205,
+                    0, 255, 0,
+                    215, 0, 230, 0, 242, 0, 252, 0, 255, 0, 255, 0, 240,
+                    0, 165, 0, 115, 0, 75
+                )
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(
+                    longArrayOf(0, 26, 32, 28, 26, 65, 16, 24, 16, 20, 12, 42, 32, 18),
+                    -1
+                )
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Motorcycle Sport-Twin Throttle Twist Haptic (~540ms):
+     * Snappy, tighter high-revving twin-cylinder pulse with crisp wrist-twist throttle blip
+     * and tight exhaust snap.
+     */
+    fun performMotorcycleEngineHaptic(context: Context) {
+        val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
+        cancelVibration(context)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_TICK,
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_FALL
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                // Crisp gear/throttle engagement snap
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 0.90f, 0)
+                // Fast agile rev-up (braaap!)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.98f, 22)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.88f, 14)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.96f, 12)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 10)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 1.0f, 10)
+                // Crisp exhaust drop & decel pop
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_FALL, 0.78f, 18)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.52f, 34)
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                val timings = longArrayOf(0, 20, 22, 42, 12, 18, 11, 16, 10, 28, 22, 16)
+                val amplitudes = intArrayOf(0, 215, 0, 250, 0, 235, 0, 255, 0, 220, 0, 125)
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(longArrayOf(0, 22, 22, 42, 14, 20, 12, 30, 24, 16), -1)
+            }
+        } catch (_: Exception) {}
+    }
+
+    /**
+     * Strong tactile lock-in confirmation haptic for confirming Vehicle Type selection.
+     */
+    fun performVehicleConfirmHaptic(context: Context) {
+        val vibrator = getVibrator(context) ?: return
+        if (!vibrator.hasVibrator()) return
+        cancelVibration(context)
+
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_THUD
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 16)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.92f, 36)
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(
+                    VibrationEffect.createWaveform(
+                        longArrayOf(0, 28, 32, 44),
+                        intArrayOf(0, 230, 0, 255),
+                        -1
+                    )
+                )
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(longArrayOf(0, 28, 32, 44), -1)
+            }
+        } catch (_: Exception) {}
+    }
 }

@@ -18,6 +18,7 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -54,6 +55,8 @@ import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.LocationOn
+import androidx.compose.material.icons.filled.Map
+import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Save
@@ -84,15 +87,23 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.CompositingStrategy
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.nestedscroll.NestedScrollConnection
 import androidx.compose.ui.input.nestedscroll.NestedScrollSource
@@ -103,6 +114,7 @@ import androidx.compose.ui.input.pointer.util.VelocityTracker
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.layout.Layout
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.selected
@@ -173,7 +185,11 @@ fun EditSpotDialog(
     ) -> Unit,
     onRefreshGps: () -> Unit = {},
     isRefreshingGps: Boolean = false,
-    onSearchAddress: (suspend (String) -> Pair<Double, Double>?)? = null
+    onSearchAddress: (suspend (String) -> Pair<Double, Double>?)? = null,
+    showHistoryNavigationActions: Boolean = false,
+    onAutoSave: ((name: String, floor: String, note: String, photoUri: String?) -> Unit)? = null,
+    onNavigateWaypoint: (() -> Unit)? = null,
+    onNavigateMaps: (() -> Unit)? = null
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -212,10 +228,10 @@ fun EditSpotDialog(
 
     val initialName = remember(initialSpot?.spotName, strings) {
         val raw = initialSpot?.spotName
-        if (raw.isNullOrBlank() || raw == "My Parked Car" || raw == "Το Αυτοκίνητό μου") {
+        if (com.example.ui.i18n.isDefaultSpotName(raw)) {
             strings.myParkedCar
         } else {
-            raw
+            raw ?: strings.myParkedCar
         }
     }
 
@@ -241,30 +257,52 @@ fun EditSpotDialog(
         }
     }
 
-    var spotName by rememberSaveable { mutableStateOf(initialName) }
-    var selectedFloor by rememberSaveable { mutableStateOf(initialFloor) }
-    var note by rememberSaveable { mutableStateOf(initialSpot?.note ?: "") }
-    var selectedPhotoUri by rememberSaveable(initialSpot?.id) {
-        mutableStateOf(initialSpot?.photoUri?.takeIf { it.isNotBlank() })
+    var spotName by rememberSaveable(initialSpot?.id) { mutableStateOf(initialName) }
+    var selectedFloor by rememberSaveable(initialSpot?.id) { mutableStateOf(initialFloor) }
+    var note by rememberSaveable(initialSpot?.id) { mutableStateOf(initialSpot?.note ?: "") }
+    var encodedPhotoUris by rememberSaveable(initialSpot?.id) {
+        mutableStateOf(
+            SpotPhotoStorage.encodePhotoUris(SpotPhotoStorage.parsePhotoUris(initialSpot?.photoUri)) ?: ""
+        )
+    }
+    val selectedPhotoUris = remember(encodedPhotoUris) {
+        SpotPhotoStorage.parsePhotoUris(encodedPhotoUris)
     }
     var photoSource by rememberSaveable(initialSpot?.id) {
         mutableStateOf(
-            if (!initialSpot?.photoUri.isNullOrBlank()) AttachedPhotoSource.GALLERY else AttachedPhotoSource.NONE
+            if (SpotPhotoStorage.parsePhotoUris(initialSpot?.photoUri).isNotEmpty()) AttachedPhotoSource.GALLERY else AttachedPhotoSource.NONE
         )
     }
-    var showPhotoLightbox by remember { mutableStateOf(false) }
+    var lightboxInitialIndex by remember { mutableStateOf<Int?>(null) }
     var pendingCameraTempFile by remember { mutableStateOf<File?>(null) }
 
-    // Zero-permission Android Photo Picker for attaching an image from device gallery
+    // Zero-permission Android Photo Picker supporting up to 3 images per entry
     val photoPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { pickedUri ->
-        if (pickedUri != null) {
+        contract = ActivityResultContracts.PickMultipleVisualMedia(maxItems = SpotPhotoStorage.MAX_PHOTOS_PER_SPOT)
+    ) { pickedUris ->
+        if (pickedUris.isNotEmpty()) {
             coroutineScope.launch {
-                val persisted = SpotPhotoStorage.persistPhotoFromUri(context, pickedUri)
-                if (persisted != null) {
-                    selectedPhotoUri = persisted
+                val currentList = SpotPhotoStorage.parsePhotoUris(encodedPhotoUris)
+                val remainingSlots = (SpotPhotoStorage.MAX_PHOTOS_PER_SPOT - currentList.size).coerceAtLeast(0)
+                if (remainingSlots <= 0) {
+                    Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val toImport = pickedUris.take(remainingSlots)
+                val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
+                val imported = mutableListOf<String>()
+                for (uri in toImport) {
+                    val persisted = SpotPhotoStorage.persistPhotoFromUri(context, uri, compressTo70Percent = compress)
+                    if (persisted != null) {
+                        imported.add(persisted)
+                    }
+                }
+                if (imported.isNotEmpty()) {
+                    encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(currentList + imported) ?: ""
                     photoSource = AttachedPhotoSource.GALLERY
+                    if (pickedUris.size > remainingSlots) {
+                        Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                    }
                 } else {
                     Toast.makeText(
                         context,
@@ -284,9 +322,16 @@ fun EditSpotDialog(
         pendingCameraTempFile = null
         if (success && tempFile != null) {
             coroutineScope.launch {
-                val persisted = SpotPhotoStorage.persistPhotoFromCameraFile(context, tempFile)
+                val currentList = SpotPhotoStorage.parsePhotoUris(encodedPhotoUris)
+                if (currentList.size >= SpotPhotoStorage.MAX_PHOTOS_PER_SPOT) {
+                    runCatching { tempFile.delete() }
+                    Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                    return@launch
+                }
+                val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
+                val persisted = SpotPhotoStorage.persistPhotoFromCameraFile(context, tempFile, compressTo70Percent = compress)
                 if (persisted != null) {
-                    selectedPhotoUri = persisted
+                    encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(currentList + persisted) ?: ""
                     photoSource = AttachedPhotoSource.CAMERA
                 } else {
                     Toast.makeText(
@@ -324,11 +369,58 @@ fun EditSpotDialog(
 
     val configuration = LocalConfiguration.current
     val screenHeight = configuration.screenHeightDp.dp
-    val maxSheetHeight = (screenHeight - 110.dp).coerceAtMost(screenHeight * 0.84f)
+    val maxSheetHeight = (screenHeight - 56.dp).coerceAtMost(screenHeight * 0.90f)
+
+    fun normalizeFloorToSave(floorLabel: String): String {
+        return if (floorLabel == strings.floorNone || floorLabel.equals("none", ignoreCase = true) || floorLabel.isBlank()) {
+            ""
+        } else {
+            floorLabel.trim()
+        }
+    }
+
+    // Seamless auto-save when opened from History tab (since Update Details button is removed)
+    val initialNormalizedFloor = remember(initialFloor, strings.floorNone) { normalizeFloorToSave(initialFloor) }
+    val initialEncodedPhotos = remember(initialSpot?.photoUri) {
+        SpotPhotoStorage.encodePhotoUris(SpotPhotoStorage.parsePhotoUris(initialSpot?.photoUri))
+    }
+    var lastSavedKey by remember(initialSpot?.id) {
+        mutableStateOf(
+            listOf(initialName, initialNormalizedFloor, initialSpot?.note ?: "", initialEncodedPhotos ?: "")
+        )
+    }
+    val cancelledByUserRef = remember(initialSpot?.id) { BooleanArray(1) }
+
+    fun flushHistoryAutoSave() {
+        if (cancelledByUserRef[0] || !showHistoryNavigationActions || initialSpot == null || onAutoSave == null) return
+        val floorToSave = normalizeFloorToSave(selectedFloor)
+        val encodedPhotosToSave = SpotPhotoStorage.encodePhotoUris(SpotPhotoStorage.parsePhotoUris(encodedPhotoUris))
+        val currentKey = listOf(spotName, floorToSave, note, encodedPhotosToSave ?: "")
+        if (currentKey != lastSavedKey) {
+            lastSavedKey = currentKey
+            onAutoSave(spotName, floorToSave, note, encodedPhotosToSave)
+        }
+    }
+
+    val latestFlushHistoryAutoSave by rememberUpdatedState { flushHistoryAutoSave() }
+
+    // Persist edits on normal close/dispose, unless the user explicitly pressed the Cancel (X) button
+    DisposableEffect(showHistoryNavigationActions, initialSpot?.id) {
+        onDispose {
+            if (!cancelledByUserRef[0]) {
+                latestFlushHistoryAutoSave()
+            }
+        }
+    }
 
     if (!isTimerOpen) {
         ModalBottomSheet(
-            onDismissRequest = onDismiss,
+            onDismissRequest = {
+                if (!cancelledByUserRef[0]) {
+                    flushHistoryAutoSave()
+                }
+                onDismiss()
+            },
             sheetState = sheetState,
             shape = RoundedCornerShape(topStart = 32.dp, topEnd = 32.dp),
             containerColor = MaterialTheme.colorScheme.surfaceContainer,
@@ -341,7 +433,7 @@ fun EditSpotDialog(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(top = 28.dp)
+                .padding(top = 12.dp)
                 .testTag("edit_spot_bottom_sheet")
         ) {
             Column(
@@ -349,11 +441,17 @@ fun EditSpotDialog(
                     .fillMaxWidth()
                     .heightIn(max = maxSheetHeight)
                     .padding(horizontal = 20.dp)
-                    .padding(bottom = 12.dp)
-                    .verticalScroll(rememberScrollState()),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(bottom = 12.dp),
+                horizontalAlignment = Alignment.CenterHorizontally
             ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState()),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
                 // Hero Section: Utility Drawer Icon with surrounding shapes
                 Box(
                     modifier = Modifier
@@ -361,8 +459,10 @@ fun EditSpotDialog(
                         .padding(top = 0.dp, bottom = 0.dp),
                     contentAlignment = Alignment.Center
                 ) {
+                    val heroHeight = if (selectedPhotoUris.isNotEmpty()) 152.dp else 180.dp
+                    val heroWidth = if (selectedPhotoUris.isNotEmpty()) 211.dp else 250.dp
                     UtilityDrawerHeroBadge(
-                        modifier = Modifier.size(width = 250.dp, height = 180.dp)
+                        modifier = Modifier.size(width = heroWidth, height = heroHeight)
                     )
                 }
 
@@ -596,7 +696,8 @@ fun EditSpotDialog(
                     bottomEnd = 29.dp
                 )
 
-                val hasPhoto = !selectedPhotoUri.isNullOrBlank()
+                val hasPhoto = selectedPhotoUris.isNotEmpty()
+                val canAddMorePhotos = selectedPhotoUris.size < SpotPhotoStorage.MAX_PHOTOS_PER_SPOT
                 val isGalleryActive = hasPhoto && photoSource == AttachedPhotoSource.GALLERY
                 val isCameraActive = hasPhoto && photoSource == AttachedPhotoSource.CAMERA
 
@@ -698,22 +799,23 @@ fun EditSpotDialog(
                         }
                     }
 
-                    // Center Segment: Upload Image Icon Button (scaled-up version of middle floor button)
+                    // Center Segment: Upload Image Icon Button (up to 3 images per entry)
                     Surface(
                         onClick = {
                             HapticHelper.performFloorButtonClick(context)
-                            photoPickerLauncher.launch(
-                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                            )
+                            if (!canAddMorePhotos) {
+                                Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                            } else {
+                                photoPickerLauncher.launch(
+                                    PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                )
+                            }
                         },
                         shape = centerSegmentShape,
-                        color = if (isGalleryActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .size(width = 64.dp, height = barHeight)
+                            .alpha(if (canAddMorePhotos) 1f else 0.55f)
                             .testTag("edit_spot_upload_photo_btn")
                     ) {
                         Box(
@@ -723,41 +825,38 @@ fun EditSpotDialog(
                             Icon(
                                 imageVector = Icons.Default.AddPhotoAlternate,
                                 contentDescription = strings.addPhoto,
-                                tint = if (isGalleryActive) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
                     }
 
-                    // Far Right Segment: Camera Icon Button (scaled-up version of right floor button)
+                    // Far Right Segment: Camera Icon Button (up to 3 images per entry)
                     Surface(
                         onClick = {
                             HapticHelper.performFloorButtonClick(context)
-                            try {
-                                val (tempFile, contentUri) = SpotPhotoStorage.createCameraCaptureTarget(context)
-                                pendingCameraTempFile = tempFile
-                                cameraCaptureLauncher.launch(contentUri)
-                            } catch (_: Throwable) {
-                                pendingCameraTempFile = null
-                                Toast.makeText(
-                                    context,
-                                    if (strings.languageSection == "Γλώσσα") "Η κάμερα δεν είναι διαθέσιμη" else "Camera unavailable on this device",
-                                    Toast.LENGTH_SHORT
-                                ).show()
+                            if (!canAddMorePhotos) {
+                                Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                            } else {
+                                try {
+                                    val (tempFile, contentUri) = SpotPhotoStorage.createCameraCaptureTarget(context)
+                                    pendingCameraTempFile = tempFile
+                                    cameraCaptureLauncher.launch(contentUri)
+                                } catch (_: Throwable) {
+                                    pendingCameraTempFile = null
+                                    Toast.makeText(
+                                        context,
+                                        if (strings.languageSection == "Γλώσσα") "Η κάμερα δεν είναι διαθέσιμη" else "Camera unavailable on this device",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                }
                             }
                         },
                         shape = rightSegmentShape,
-                        color = if (isCameraActive) {
-                            MaterialTheme.colorScheme.primary
-                        } else {
-                            MaterialTheme.colorScheme.surfaceContainerHigh
-                        },
+                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
                         modifier = Modifier
                             .size(width = 64.dp, height = barHeight)
+                            .alpha(if (canAddMorePhotos) 1f else 0.55f)
                             .testTag("edit_spot_camera_photo_btn")
                     ) {
                         Box(
@@ -767,85 +866,91 @@ fun EditSpotDialog(
                             Icon(
                                 imageVector = Icons.Default.PhotoCamera,
                                 contentDescription = if (strings.languageSection == "Γλώσσα") "Λήψη φωτογραφίας" else "Take photo",
-                                tint = if (isCameraActive) {
-                                    MaterialTheme.colorScheme.onPrimary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
-                                },
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f),
                                 modifier = Modifier.size(26.dp)
                             )
                         }
                     }
                 }
 
-                // Attached Photo Preview Card (smoothly revealed when a photo is uploaded or captured)
+                // Attached Photos Preview Row (1 to 3 photos, smoothly revealed when photos are attached)
                 AnimatedVisibility(
                     visible = hasPhoto,
                     enter = expandVertically(animationSpec = tween(260)) + fadeIn(animationSpec = tween(220)),
                     exit = shrinkVertically(animationSpec = tween(240)) + fadeOut(animationSpec = tween(180))
                 ) {
-                    val previewBitmap = rememberSpotImageBitmap(photoUri = selectedPhotoUri, maxDimensionPx = 720)
-                    Surface(
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(126.dp)
-                            .clip(RoundedCornerShape(20.dp))
-                            .clickable { showPhotoLightbox = true }
-                            .testTag("edit_spot_photo_preview")
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Box(modifier = Modifier.fillMaxSize()) {
-                            if (previewBitmap != null) {
-                                Image(
-                                    bitmap = previewBitmap,
-                                    contentDescription = if (strings.languageSection == "Γλώσσα") "Φωτογραφία θέσης στάθμευσης" else "Attached parking spot photo",
-                                    contentScale = ContentScale.Crop,
-                                    modifier = Modifier.fillMaxSize()
-                                )
-                            } else {
-                                Box(
-                                    modifier = Modifier.fillMaxSize(),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PhotoCamera,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
-                                        modifier = Modifier.size(30.dp)
-                                    )
-                                }
-                            }
-
-                            // Remove photo pill button at top-end (48dp accessible touch target)
-                            Box(
-                                modifier = Modifier
-                                    .align(Alignment.TopEnd)
-                                    .size(48.dp)
-                                    .clip(CircleShape)
-                                    .clickable {
-                                        HapticHelper.performFloorButtonClick(context)
-                                        selectedPhotoUri = null
-                                        photoSource = AttachedPhotoSource.NONE
-                                    }
-                                    .testTag("edit_spot_remove_photo_btn"),
-                                contentAlignment = Alignment.Center
-                            ) {
+                        selectedPhotoUris.forEachIndexed { index, uri ->
+                                val previewBitmap = rememberSpotImageBitmap(photoUri = uri, maxDimensionPx = 720)
                                 Surface(
-                                    shape = CircleShape,
-                                    color = Color.Black.copy(alpha = 0.58f),
-                                    modifier = Modifier.size(32.dp)
+                                    shape = RoundedCornerShape(18.dp),
+                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .height(if (selectedPhotoUris.size == 1) 126.dp else 110.dp)
+                                        .clip(RoundedCornerShape(18.dp))
+                                        .clickable { lightboxInitialIndex = index }
+                                        .testTag(if (index == 0) "edit_spot_photo_preview" else "edit_spot_photo_preview_$index")
                                 ) {
-                                    Box(contentAlignment = Alignment.Center) {
-                                        Icon(
-                                            imageVector = Icons.Default.Close,
-                                            contentDescription = if (strings.languageSection == "Γλώσσα") "Αφαίρεση φωτογραφίας" else "Remove photo",
-                                            tint = Color.White,
-                                            modifier = Modifier.size(18.dp)
-                                        )
+                                    Box(modifier = Modifier.fillMaxSize()) {
+                                        if (previewBitmap != null) {
+                                            Image(
+                                                bitmap = previewBitmap,
+                                                contentDescription = if (strings.languageSection == "Γλώσσα") "Φωτογραφία θέσης στάθμευσης" else "Attached parking spot photo",
+                                                contentScale = ContentScale.Crop,
+                                                modifier = Modifier.fillMaxSize()
+                                            )
+                                        } else {
+                                            Box(
+                                                modifier = Modifier.fillMaxSize(),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Icon(
+                                                    imageVector = Icons.Default.PhotoCamera,
+                                                    contentDescription = null,
+                                                    tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
+                                                    modifier = Modifier.size(28.dp)
+                                                )
+                                            }
+                                        }
+
+                                        // Remove individual photo pill button at top-end (48dp accessible touch target)
+                                        Box(
+                                            modifier = Modifier
+                                                .align(Alignment.TopEnd)
+                                                .size(48.dp)
+                                                .clip(CircleShape)
+                                                .clickable {
+                                                    HapticHelper.performFloorButtonClick(context)
+                                                    val updated = selectedPhotoUris.filterIndexed { i, _ -> i != index }
+                                                    encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(updated) ?: ""
+                                                    if (updated.isEmpty()) {
+                                                        photoSource = AttachedPhotoSource.NONE
+                                                    }
+                                                }
+                                                .testTag(if (index == 0) "edit_spot_remove_photo_btn" else "edit_spot_remove_photo_btn_$index"),
+                                            contentAlignment = Alignment.Center
+                                        ) {
+                                            Surface(
+                                                shape = CircleShape,
+                                                color = Color.Black.copy(alpha = 0.58f),
+                                                modifier = Modifier.size(28.dp)
+                                            ) {
+                                                Box(contentAlignment = Alignment.Center) {
+                                                    Icon(
+                                                        imageVector = Icons.Default.Close,
+                                                        contentDescription = if (strings.languageSection == "Γλώσσα") "Αφαίρεση φωτογραφίας" else "Remove photo",
+                                                        tint = Color.White,
+                                                        modifier = Modifier.size(16.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
                                     }
                                 }
-                            }
                         }
                     }
                 }
@@ -1100,74 +1205,188 @@ fun EditSpotDialog(
                         }
                     }
                 }
+                } // End of scrollable upper content Column
 
-                // Bottom Action Buttons
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(top = 6.dp),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    OutlinedButton(
-                        onClick = onDismiss,
-                        shape = RoundedCornerShape(24.dp),
+                // Pinned Bottom Action Row (always visible, never cropped out by scrolling):
+                // - From History tab: [ X (Cancel) ] + [ Waypoint Icon | Google Maps Icon ] (no Update Details button, unified neutral style)
+                // - From Home / Radar tab: [ Cancel ] + [ Save Spot / Update Details ]
+                if (showHistoryNavigationActions && initialSpot != null && onNavigateWaypoint != null && onNavigateMaps != null) {
+                    val actionBarHeight = 58.dp
+                    val navButtonContainerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+                    val navButtonIconTint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.78f)
+                    val navLeftShape = RoundedCornerShape(
+                        topStart = 29.dp,
+                        bottomStart = 29.dp,
+                        topEnd = 8.dp,
+                        bottomEnd = 8.dp
+                    )
+                    val navRightShape = RoundedCornerShape(
+                        topStart = 8.dp,
+                        bottomStart = 8.dp,
+                        topEnd = 29.dp,
+                        bottomEnd = 29.dp
+                    )
+                    Row(
                         modifier = Modifier
-                            .weight(1f)
-                            .heightIn(min = 48.dp)
-                            .testTag("cancel_spot_btn")
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Text(strings.cancel, fontWeight = FontWeight.SemiBold)
+                        // Left Cancel Icon Button (filled with color, X only; discards edits without saving)
+                        Surface(
+                            onClick = {
+                                HapticHelper.performFloorButtonClick(context)
+                                cancelledByUserRef[0] = true
+                                onDismiss()
+                            },
+                            shape = CircleShape,
+                            color = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(actionBarHeight)
+                                .testTag("cancel_spot_btn")
+                        ) {
+                            Box(
+                                modifier = Modifier.fillMaxSize(),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Close,
+                                    contentDescription = strings.cancel,
+                                    tint = MaterialTheme.colorScheme.onPrimary,
+                                    modifier = Modifier.size(26.dp)
+                                )
+                            }
+                        }
+
+                        // Paired Segmented Icon Buttons: Waypoint & Google Maps (neutral surface color, inner edges less rounded)
+                        Row(
+                            modifier = Modifier.weight(1f),
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Surface(
+                                onClick = {
+                                    HapticHelper.performFloorButtonClick(context)
+                                    flushHistoryAutoSave()
+                                    onNavigateWaypoint()
+                                },
+                                shape = navLeftShape,
+                                color = navButtonContainerColor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(actionBarHeight)
+                                    .testTag("edit_spot_history_waypoint_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    DetailedWaypointIcon(
+                                        tint = navButtonIconTint,
+                                        contentDescription = strings.waypointRadar,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+
+                            Surface(
+                                onClick = {
+                                    HapticHelper.performFloorButtonClick(context)
+                                    flushHistoryAutoSave()
+                                    onNavigateMaps()
+                                },
+                                shape = navRightShape,
+                                color = navButtonContainerColor,
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(actionBarHeight)
+                                    .testTag("edit_spot_history_maps_btn")
+                            ) {
+                                Box(
+                                    modifier = Modifier.fillMaxSize(),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    DetailedMapsPinIcon(
+                                        tint = navButtonIconTint,
+                                        contentDescription = strings.googleMaps,
+                                        modifier = Modifier.size(28.dp)
+                                    )
+                                }
+                            }
+                        }
                     }
-
-                    Button(
-                        onClick = {
-                            val floorToSave = if (selectedFloor == strings.floorNone || selectedFloor.equals("none", ignoreCase = true) || selectedFloor.isBlank()) {
-                                ""
-                            } else {
-                                selectedFloor.trim()
-                            }
-                            if (initialSpot != null) {
-                                onSave(spotName, floorToSave, note, null, null, null, selectedPhotoUri)
-                            } else if (currentLocation != null) {
-                                onSave(spotName, floorToSave, note, currentLocation.latitude, currentLocation.longitude, currentAddress, selectedPhotoUri)
-                            } else {
-                                onSave(spotName, floorToSave, note, null, null, null, selectedPhotoUri)
-                            }
-                            onDismiss()
-                        },
-                        shape = RoundedCornerShape(24.dp),
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = MaterialTheme.colorScheme.primary,
-                            contentColor = MaterialTheme.colorScheme.onPrimary
-                        ),
-                        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                } else {
+                    Row(
                         modifier = Modifier
-                            .weight(1.4f)
-                            .heightIn(min = 48.dp)
-                            .testTag("save_spot_confirm_btn")
+                            .fillMaxWidth()
+                            .padding(top = 12.dp),
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Icon(
-                            imageVector = if (initialSpot != null) Icons.Default.CheckCircle else Icons.Default.Save,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(8.dp))
-                        Text(
-                            text = if (initialSpot != null) strings.updateDetailsButton else strings.saveSpotButton,
-                            fontWeight = FontWeight.Bold,
-                            fontSize = 14.sp
-                        )
+                        Button(
+                            onClick = onDismiss,
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.secondaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onSecondaryContainer
+                            ),
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(min = 48.dp)
+                                .testTag("cancel_spot_btn")
+                        ) {
+                            Text(strings.cancel, fontWeight = FontWeight.SemiBold)
+                        }
+
+                        Button(
+                            onClick = {
+                                val floorToSave = normalizeFloorToSave(selectedFloor)
+                                val encodedPhotosToSave = SpotPhotoStorage.encodePhotoUris(selectedPhotoUris)
+                                if (initialSpot != null) {
+                                    onSave(spotName, floorToSave, note, null, null, null, encodedPhotosToSave)
+                                } else if (currentLocation != null) {
+                                    onSave(spotName, floorToSave, note, currentLocation.latitude, currentLocation.longitude, currentAddress, encodedPhotosToSave)
+                                } else {
+                                    onSave(spotName, floorToSave, note, null, null, null, encodedPhotosToSave)
+                                }
+                                onDismiss()
+                            },
+                            shape = RoundedCornerShape(24.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+                            modifier = Modifier
+                                .weight(1.4f)
+                                .heightIn(min = 48.dp)
+                                .testTag("save_spot_confirm_btn")
+                        ) {
+                            Icon(
+                                imageVector = if (initialSpot != null) Icons.Default.CheckCircle else Icons.Default.Save,
+                                contentDescription = null,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(modifier = Modifier.width(8.dp))
+                            Text(
+                                text = if (initialSpot != null) strings.updateDetailsButton else strings.saveSpotButton,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 14.sp
+                            )
+                        }
                     }
                 }
             }
         }
     }
 
-    if (showPhotoLightbox && !selectedPhotoUri.isNullOrBlank()) {
+    val activeLightboxIndex = lightboxInitialIndex
+    if (activeLightboxIndex != null && selectedPhotoUris.isNotEmpty()) {
         SpotPhotoLightboxDialog(
-            photoUri = selectedPhotoUri!!,
-            onDismiss = { showPhotoLightbox = false }
+            photoUris = selectedPhotoUris,
+            initialIndex = activeLightboxIndex,
+            onDismiss = { lightboxInitialIndex = null }
         )
     }
 }
@@ -1392,3 +1611,194 @@ private fun FloorOptionButton(
         }
     }
 }
+
+/**
+ * Waypoint arrow icon matching the navigation bar's rounded upward-pointing Waypoint icon.
+ */
+@Composable
+private fun DetailedWaypointIcon(
+    tint: Color,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .semantics { this.contentDescription = contentDescription }
+    ) {
+        val w = size.width
+        val h = size.height
+        val cx = w / 2f
+        val cy = h / 2f
+
+        val tip = Offset(cx, cy - h * 0.38f)
+        val rightWing = Offset(cx + w * 0.32f, cy + h * 0.36f)
+        val notch = Offset(cx, cy + h * 0.16f)
+        val leftWing = Offset(cx - w * 0.32f, cy + h * 0.36f)
+
+        val outerCornerRadiusPx = w * 0.21f
+        val notchCornerRadiusPx = w * 0.115f
+
+        val points = listOf(tip, rightWing, notch, leftWing)
+        val n = points.size
+        val path = Path()
+
+        for (i in 0 until n) {
+            val prev = points[(i - 1 + n) % n]
+            val curr = points[i]
+            val next = points[(i + 1) % n]
+
+            val vPrev = prev - curr
+            val vNext = next - curr
+            val lenPrev = hypot(vPrev.x, vPrev.y)
+            val lenNext = hypot(vNext.x, vNext.y)
+
+            val targetRadius = if (i == 2) notchCornerRadiusPx else outerCornerRadiusPx
+            val r = targetRadius.coerceAtMost((lenPrev * 0.42f).coerceAtMost(lenNext * 0.42f))
+
+            val startPt = curr + Offset(vPrev.x / lenPrev * r, vPrev.y / lenPrev * r)
+            val endPt = curr + Offset(vNext.x / lenNext * r, vNext.y / lenNext * r)
+
+            if (i == 0) {
+                path.moveTo(startPt.x, startPt.y)
+            } else {
+                path.lineTo(startPt.x, startPt.y)
+            }
+            path.quadraticTo(curr.x, curr.y, endPt.x, endPt.y)
+        }
+        path.close()
+
+        drawPath(path = path, color = tint, style = Fill)
+    }
+}
+
+/**
+ * Detailed solid-filled folded map + location pin icon with crisp negative-space fold creases
+ * and pin halo, matching the Material Filled + cutout artistic style of PhotoCamera & AddPhotoAlternate.
+ */
+@Composable
+private fun DetailedMapsPinIcon(
+    tint: Color,
+    contentDescription: String,
+    modifier: Modifier = Modifier
+) {
+    Canvas(
+        modifier = modifier
+            .graphicsLayer(compositingStrategy = CompositingStrategy.Offscreen)
+            .semantics { this.contentDescription = contentDescription }
+    ) {
+        val w = size.width
+        val h = size.height
+
+        // 1. Solid 3-panel folded map base with gentle pleated top & bottom edges
+        val mapPath = Path().apply {
+            moveTo(w * 0.10f, h * 0.30f)
+            lineTo(w * 0.36f, h * 0.22f)
+            lineTo(w * 0.64f, h * 0.31f)
+            lineTo(w * 0.88f, h * 0.24f)
+            quadraticTo(w * 0.92f, h * 0.23f, w * 0.92f, h * 0.28f)
+            lineTo(w * 0.92f, h * 0.80f)
+            quadraticTo(w * 0.92f, h * 0.84f, w * 0.88f, h * 0.85f)
+            lineTo(w * 0.64f, h * 0.92f)
+            lineTo(w * 0.36f, h * 0.83f)
+            lineTo(w * 0.12f, h * 0.90f)
+            quadraticTo(w * 0.08f, h * 0.91f, w * 0.08f, h * 0.86f)
+            lineTo(w * 0.08f, h * 0.34f)
+            quadraticTo(w * 0.08f, h * 0.31f, w * 0.10f, h * 0.30f)
+            close()
+        }
+        drawPath(path = mapPath, color = tint)
+
+        // 2. Crisp negative-space fold crease lines separating the 3 panels
+        val creaseWidth = w * 0.055f
+        drawLine(
+            color = Color.Transparent,
+            start = Offset(w * 0.36f, h * 0.22f),
+            end = Offset(w * 0.36f, h * 0.83f),
+            strokeWidth = creaseWidth,
+            blendMode = BlendMode.Clear
+        )
+        drawLine(
+            color = Color.Transparent,
+            start = Offset(w * 0.64f, h * 0.31f),
+            end = Offset(w * 0.64f, h * 0.92f),
+            strokeWidth = creaseWidth,
+            blendMode = BlendMode.Clear
+        )
+
+        // 3. Subtle carved road/route curve across left & middle map panels
+        val roadPath = Path().apply {
+            moveTo(w * 0.16f, h * 0.74f)
+            quadraticTo(w * 0.27f, h * 0.64f, w * 0.36f, h * 0.62f)
+            quadraticTo(w * 0.49f, h * 0.60f, w * 0.56f, h * 0.72f)
+        }
+        drawPath(
+            path = roadPath,
+            color = Color.Transparent,
+            style = Stroke(width = w * 0.052f, cap = StrokeCap.Round, join = StrokeJoin.Round),
+            blendMode = BlendMode.Clear
+        )
+
+        // 4. Prominent top-right location pin with negative-space halo cutout (just like AddPhotoAlternate's '+' badge)
+        val pinCx = w * 0.68f
+        val pinHeadCy = h * 0.31f
+        val pinHeadR = w * 0.20f
+        val pinTipY = h * 0.65f
+
+        val pinHaloPath = Path().apply {
+            val hr = pinHeadR + w * 0.06f
+            moveTo(pinCx, pinTipY + h * 0.06f)
+            cubicTo(
+                pinCx - hr * 1.05f, pinHeadCy + hr * 0.82f,
+                pinCx - hr, pinHeadCy - hr * 0.10f,
+                pinCx - hr, pinHeadCy
+            )
+            cubicTo(
+                pinCx - hr, pinHeadCy - hr * 1.05f,
+                pinCx + hr, pinHeadCy - hr * 1.05f,
+                pinCx + hr, pinHeadCy
+            )
+            cubicTo(
+                pinCx + hr, pinHeadCy - hr * 0.10f,
+                pinCx + hr * 1.05f, pinHeadCy + hr * 0.82f,
+                pinCx, pinTipY + h * 0.06f
+            )
+            close()
+        }
+        drawPath(
+            path = pinHaloPath,
+            color = Color.Transparent,
+            blendMode = BlendMode.Clear
+        )
+
+        // Solid filled teardrop pin body
+        val pinPath = Path().apply {
+            moveTo(pinCx, pinTipY)
+            cubicTo(
+                pinCx - pinHeadR * 1.02f, pinHeadCy + pinHeadR * 0.72f,
+                pinCx - pinHeadR, pinHeadCy - pinHeadR * 0.08f,
+                pinCx - pinHeadR, pinHeadCy
+            )
+            cubicTo(
+                pinCx - pinHeadR, pinHeadCy - pinHeadR * 1.02f,
+                pinCx + pinHeadR, pinHeadCy - pinHeadR * 1.02f,
+                pinCx + pinHeadR, pinHeadCy
+            )
+            cubicTo(
+                pinCx + pinHeadR, pinHeadCy - pinHeadR * 0.08f,
+                pinCx + pinHeadR * 1.02f, pinHeadCy + pinHeadR * 0.72f,
+                pinCx, pinTipY
+            )
+            close()
+        }
+        drawPath(path = pinPath, color = tint)
+
+        // Crisp circular center cutout inside the pin head
+        drawCircle(
+            color = Color.Transparent,
+            radius = pinHeadR * 0.40f,
+            center = Offset(pinCx, pinHeadCy),
+            blendMode = BlendMode.Clear
+        )
+    }
+}
+

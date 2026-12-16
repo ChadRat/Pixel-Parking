@@ -23,7 +23,11 @@ class ParkingRepository(
     val monitoredDevices: Flow<List<BluetoothCarDevice>> = bluetoothCarDeviceDao.getMonitoredDevices()
     val selectedCarDevice: Flow<BluetoothCarDevice?> = bluetoothCarDeviceDao.getSelectedMonitoredDeviceFlow()
 
-    suspend fun saveNewParkingSpot(spot: ParkingSpot, allowGeofenceAfterBt: Boolean = false): Long {
+    suspend fun saveNewParkingSpot(
+        spot: ParkingSpot,
+        allowGeofenceAfterBt: Boolean = false,
+        enableBtWalkAwayDedup: Boolean = true
+    ): Long {
         val sanitizedSpot = if (spot.isBluetoothEntry || spot.isGeofenceEntry || spot.isCustomFarAwayEntry) {
             spot.copy(floorLevel = "")
         } else {
@@ -48,9 +52,14 @@ class ParkingRepository(
                     sanitizedSpot.bluetoothDeviceAddress.equals(mostRecent.bluetoothDeviceAddress, ignoreCase = true)
             val isBothGeofence = sanitizedSpot.isGeofenceEntry && mostRecent.isGeofenceEntry
 
-            // Case A: High-priority Bluetooth disconnect arrives and a Geofence spot was recently saved nearby (< 80m, < 5 mins)
-            // Bluetooth disconnect provides hardware-level vehicle certainty -> supersedes/upgrades recent geofence spot
-            if (sanitizedSpot.isBluetoothEntry && mostRecent.isGeofenceEntry && isNearby && timeDiffMs < 5 * 60 * 1000L) {
+            // Case A: High-priority Bluetooth disconnect arrives and a Walk Away spot was recently saved
+            // Bluetooth disconnect provides hardware-level vehicle certainty -> supersedes/upgrades recent Walk Away spot
+            val isSameBtSpot = distMeters < com.example.geofence.GeofenceManager.SAME_PARKED_CAR_RADIUS_METERS ||
+                (mostRecent.latitude == sanitizedSpot.latitude && mostRecent.longitude == sanitizedSpot.longitude)
+            val withinBtCooldown = timeDiffMs < com.example.geofence.GeofenceManager.BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS
+            if (enableBtWalkAwayDedup && sanitizedSpot.isBluetoothEntry && mostRecent.isGeofenceEntry &&
+                timeDiffMs < 2 * 60 * 1000L && (isSameBtSpot || withinBtCooldown)
+            ) {
                 try {
                     Log.d("ParkingRepository", "High-priority Bluetooth disconnect event supersedes recent geofence spot (${mostRecent.id})")
                 } catch (_: Throwable) {}
@@ -72,14 +81,16 @@ class ParkingRepository(
                 return mostRecent.id
             }
 
-            // Case B: Late-arriving Geofence exit save arrives after a Bluetooth disconnect event already saved the spot (< 80m, < 10 mins)
-            // Bluetooth spot takes precedence -> Geofence event smoothly merges into existing spot without creating a twin record
-            if (sanitizedSpot.isGeofenceEntry && mostRecent.isBluetoothEntry && isNearby && timeDiffMs < 10 * 60 * 1000L) {
+            // Case B: Walk Away save arrives after a Bluetooth disconnect event already saved the spot
+            // Within 30s debounce (any GPS drift) OR same parked spot (< 45m, < 3 mins): Bluetooth spot takes precedence
+            if (enableBtWalkAwayDedup && sanitizedSpot.isGeofenceEntry && mostRecent.isBluetoothEntry &&
+                (withinBtCooldown || (isSameBtSpot && timeDiffMs < com.example.geofence.GeofenceManager.BLUETOOTH_SESSION_SUPPRESSION_MAX_MS))
+            ) {
                 if (!allowGeofenceAfterBt) {
                     try {
-                        Log.d("ParkingRepository", "Late-arriving geofence exit event smoothly merges into existing Bluetooth disconnect spot (${mostRecent.id})")
+                        Log.d("ParkingRepository", "Walk Away event suppressed/merged into existing Bluetooth disconnect spot (${mostRecent.id})")
                     } catch (_: Throwable) {}
-                    if (sanitizedSpot.address.isNotBlank() && !sanitizedSpot.address.startsWith("Lat") && sanitizedSpot.address != "Unknown Address" &&
+                    if (isSameBtSpot && sanitizedSpot.address.isNotBlank() && !sanitizedSpot.address.startsWith("Lat") && sanitizedSpot.address != "Unknown Address" &&
                         (mostRecent.address.isBlank() || mostRecent.address.startsWith("Lat") || mostRecent.address == "Unknown Address")
                     ) {
                         parkingSpotDao.updateSpot(mostRecent.copy(address = sanitizedSpot.address, floorLevel = "", isActive = true))

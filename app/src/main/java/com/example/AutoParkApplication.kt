@@ -63,7 +63,10 @@ class AutoParkApplication : Application() {
                     )
                 } catch (_: Throwable) {}
                 try {
-                    com.example.sensor.LocationHelper.getCurrentLocation(this@AutoParkApplication)
+                    val cached = com.example.sensor.LocationHelper.getBestAvailableInstantFix(this@AutoParkApplication)
+                    if (cached != null) {
+                        com.example.sensor.LocationHelper.lastKnownLocation = cached
+                    }
                 } catch (_: Throwable) {}
             } catch (e: Throwable) {
                 Log.e("AutoParkApp", "Startup initialization error", e)

@@ -216,7 +216,7 @@ fun HomeScreen(
                         )
                         Spacer(modifier = Modifier.width(6.dp))
                         Text(
-                            text = "Car BT",
+                            text = strings.homeBtPillLabel,
                             fontSize = 12.sp,
                             fontWeight = FontWeight.SemiBold,
                             color = MaterialTheme.colorScheme.onSurface
@@ -550,7 +550,7 @@ fun RecentSpotItem(
     val displayAddress = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
             spot.address
-        } else if (spot.spotName.isNotBlank() && spot.spotName != "My Parked Car") {
+        } else if (!com.example.ui.i18n.isDefaultSpotName(spot.spotName)) {
             spot.spotName
         } else {
             String.format(Locale.US, "GPS: %.4f, %.4f", spot.latitude, spot.longitude)
@@ -595,23 +595,23 @@ fun RecentSpotItem(
                             UndergroundParkingIcon(
                                 source = spot.undergroundEntrySource,
                                 modifier = Modifier.size(24.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         } else if (isFarAway) {
                             CustomFarAwayIcon(
                                 modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         } else if (isGeo) {
                             GeofenceIcon(
                                 modifier = Modifier.size(22.dp),
-                                tint = MaterialTheme.colorScheme.primary
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer
                             )
                         } else if (isBt) {
                             Icon(
                                 imageVector = Icons.Default.Bluetooth,
                                 contentDescription = "Bluetooth Saved Spot",
-                                tint = MaterialTheme.colorScheme.primary,
+                                tint = MaterialTheme.colorScheme.onPrimaryContainer,
                                 modifier = Modifier.size(22.dp)
                             )
                         } else {
@@ -656,30 +656,15 @@ fun RecentSpotItem(
                 }
 
                 if (!spot.photoUri.isNullOrBlank()) {
-                    var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
-                    val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
-                        photoUri = spot.photoUri,
-                        maxDimensionPx = 240
+                    Spacer(modifier = Modifier.width(8.dp))
+                    com.example.ui.components.SpotPhotoThumbnailBadge(
+                        encodedPhotoUri = spot.photoUri,
+                        spotId = spot.id,
+                        testTagPrefix = "recent_spot_photo_thumb",
+                        thumbnailSize = 44.dp,
+                        cornerRadius = 14.dp,
+                        contentDescription = "Parking spot photo"
                     )
-                    if (thumbBitmap != null) {
-                        Spacer(modifier = Modifier.width(8.dp))
-                        androidx.compose.foundation.Image(
-                            bitmap = thumbBitmap,
-                            contentDescription = "Parking spot photo",
-                            contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                            modifier = Modifier
-                                .size(44.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .clickable { showPhotoViewer = true }
-                                .testTag("recent_spot_photo_thumb_${spot.id}")
-                        )
-                    }
-                    if (showPhotoViewer) {
-                        com.example.ui.components.SpotPhotoLightboxDialog(
-                            photoUri = spot.photoUri,
-                            onDismiss = { showPhotoViewer = false }
-                        )
-                    }
                 }
             }
         }

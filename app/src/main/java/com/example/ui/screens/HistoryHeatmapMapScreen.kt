@@ -595,25 +595,7 @@ fun HistoryHeatmapMapScreen(
                 viewportCenterX = localVpCx,
                 viewportCenterY = localVpCy
             )
-            val drewVec = with(HighZoomVectorEngine) {
-                drawVectorHdOverlay(
-                    centerLat = drawLat,
-                    centerLng = drawLng,
-                    zoom = drawZoom,
-                    viewportCenterX = localVpCx,
-                    viewportCenterY = localVpCy,
-                    isGreek = isGreek,
-                    isModernStyle = isModernMapStyle,
-                    isM3ExpressiveStyle = isM3ExpressiveMap,
-                    isDark = isDark,
-                    isOled = isOled,
-                    m3PrimaryColor = m3Primary,
-                    m3SecondaryColor = m3Secondary,
-                    m3TertiaryColor = m3Tertiary,
-                    m3SurfaceContainerColor = m3SurfaceContainer
-                )
-            }
-            if (!drewTiles && !drewVec) {
+            if (!drewTiles) {
                 drawOfflineVectorBasemap(
                     centerLat = drawLat,
                     centerLng = drawLng,
@@ -709,14 +691,13 @@ fun HistoryHeatmapMapScreen(
                             }
                         }
                 ) {
-                    // Read all map & morph snapshot states so this lens layer updates in lockstep with every frame
+                    // Read map & morph snapshot states so this lens layer updates with camera/tile changes
                     val drawLat = centerLatState.doubleValue
                     val drawLng = centerLngState.doubleValue
                     val drawZoom = zoomState.floatValue
                     val gen = tileLoadGenerationState.intValue
-                    val anim = selectedSpotAnimElapsedSec.floatValue
                     val drawMapCy = mapCenterYState.floatValue
-                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && anim.isFinite() && drawMapCy.isFinite() && morphTick.isFinite()) {
+                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawMapCy.isFinite() && morphTick.isFinite()) {
                         if (mapGraphicsLayer.size.width > 0 && mapGraphicsLayer.size.height > 0) {
                             val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
                             val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
@@ -786,7 +767,7 @@ fun HistoryHeatmapMapScreen(
             targetLng = targetLng,
             targetZoom = clampedTargetZoom
         )
-        if (clampedTargetZoom >= 14.0f) {
+        if (clampedTargetZoom >= 14.8f) {
             HighZoomVectorEngine.scheduleViewport(
                 cacheDir = context.cacheDir,
                 centerLat = targetLat,
@@ -1109,7 +1090,7 @@ fun HistoryHeatmapMapScreen(
                     a.centerCol == b.centerCol &&
                     a.centerRow == b.centerRow &&
                     (a.exactZoom * 12f).toInt() == (b.exactZoom * 12f).toInt() &&
-                    (a.exactZoom < 13.2f) == (b.exactZoom < 13.2f) &&
+                    (a.exactZoom < 14.8f) == (b.exactZoom < 14.8f) &&
                     (a.centerLat * 250.0).toInt() == (b.centerLat * 250.0).toInt() &&
                     (a.centerLng * 250.0).toInt() == (b.centerLng * 250.0).toInt()
             }.collect { (animating, vp) ->
@@ -1126,7 +1107,7 @@ fun HistoryHeatmapMapScreen(
                     screenHeightPx = screenHeightPx,
                     spots = currentSpots
                 )
-                if (vp.exactZoom >= 13.2f) {
+                if (vp.exactZoom >= 14.8f) {
                     HighZoomVectorEngine.scheduleViewport(
                         cacheDir = context.cacheDir,
                         centerLat = vp.centerLat,
@@ -1452,7 +1433,6 @@ fun HistoryHeatmapMapScreen(
             val drawLng = centerLngState.doubleValue
             val drawZoom = zoomState.floatValue
             val gen = tileLoadGenerationState.intValue
-            val animSec = selectedSpotAnimElapsedSec.floatValue
 
             fun DrawScope.drawAllMapContent() {
                 if (gen >= 0) {
@@ -1557,58 +1537,6 @@ fun HistoryHeatmapMapScreen(
                     }
                 }
 
-                // 5.5. Selected Spot Dot: Very small rotating shape that smoothly transitions into
-                // the next shape in line (from the Settings/About menus) while rotating faster for
-                // the transition and then slowing down.
-                val activeSelectedLatLng = longPressedLatLng ?: selectedSpot?.let { Pair(it.latitude, it.longitude) }
-                activeSelectedLatLng?.let { (pinLat, pinLng) ->
-                    val pinPt = latLngToScreenPx(
-                        lat = pinLat,
-                        lng = pinLng,
-                        centerLat = drawLat,
-                        centerLng = drawLng,
-                        zoom = drawZoom,
-                        viewportCenterX = mapCenterX,
-                        viewportCenterY = mapCenterY
-                    )
-                    if (pinPt.x in -40f..(size.width + 40f) && pinPt.y in -40f..(size.height + 40f)) {
-                        val shapeRadiusPx = 7.8.dp.toPx()
-                        val haloRadiusPx = 11.2.dp.toPx()
-                        buildCyclingMorphingSettingsShapePath(
-                            center = pinPt,
-                            radius = haloRadiusPx,
-                            elapsedSec = animSec,
-                            outPath = morphingHaloPath
-                        )
-                        buildCyclingMorphingSettingsShapePath(
-                            center = pinPt,
-                            radius = shapeRadiusPx,
-                            elapsedSec = animSec,
-                            outPath = morphingMarkerPath
-                        )
-
-                        drawPath(
-                            path = morphingHaloPath,
-                            color = m3Primary.copy(alpha = if (isDark) 0.28f else 0.24f),
-                            style = Fill
-                        )
-                        drawPath(
-                            path = morphingMarkerPath,
-                            color = if (isDark) Color(0xFF101216) else Color(0xFFFFFFFF),
-                            style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round)
-                        )
-                        drawPath(
-                            path = morphingMarkerPath,
-                            color = m3Primary,
-                            style = Fill
-                        )
-                        drawCircle(
-                            color = colorScheme.onPrimary,
-                            radius = 1.9.dp.toPx(),
-                            center = pinPt
-                        )
-                    }
-                }
             }
 
             if (isMapButtons3dHue && isMapButtonsLensWarp && useHardwareLensShader) {
@@ -1627,6 +1555,65 @@ fun HistoryHeatmapMapScreen(
             }
 
             // 6. Ground resolution scale bar is rendered below as a dynamically animated pill overlay
+        }
+
+        // Dedicated lightweight Canvas for the rotating selected-spot marker so its 120Hz animation
+        // never triggers full-map redraws, vector overlays, or GraphicsLayer re-recording.
+        val activeSelectedLatLng = longPressedLatLng ?: selectedSpot?.let { Pair(it.latitude, it.longitude) }
+        if (activeSelectedLatLng != null) {
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val drawLat = centerLatState.doubleValue
+                val drawLng = centerLngState.doubleValue
+                val drawZoom = zoomState.floatValue
+                val animSec = selectedSpotAnimElapsedSec.floatValue
+                val (pinLat, pinLng) = activeSelectedLatLng
+                val pinPt = latLngToScreenPx(
+                    lat = pinLat,
+                    lng = pinLng,
+                    centerLat = drawLat,
+                    centerLng = drawLng,
+                    zoom = drawZoom,
+                    viewportCenterX = mapCenterX,
+                    viewportCenterY = mapCenterY
+                )
+                if (pinPt.x in -40f..(size.width + 40f) && pinPt.y in -40f..(size.height + 40f)) {
+                    val shapeRadiusPx = 7.8.dp.toPx()
+                    val haloRadiusPx = 11.2.dp.toPx()
+                    buildCyclingMorphingSettingsShapePath(
+                        center = pinPt,
+                        radius = haloRadiusPx,
+                        elapsedSec = animSec,
+                        outPath = morphingHaloPath
+                    )
+                    buildCyclingMorphingSettingsShapePath(
+                        center = pinPt,
+                        radius = shapeRadiusPx,
+                        elapsedSec = animSec,
+                        outPath = morphingMarkerPath
+                    )
+
+                    drawPath(
+                        path = morphingHaloPath,
+                        color = m3Primary.copy(alpha = if (isDark) 0.28f else 0.24f),
+                        style = Fill
+                    )
+                    drawPath(
+                        path = morphingMarkerPath,
+                        color = if (isDark) Color(0xFF101216) else Color(0xFFFFFFFF),
+                        style = Stroke(width = 2.0.dp.toPx(), join = StrokeJoin.Round)
+                    )
+                    drawPath(
+                        path = morphingMarkerPath,
+                        color = m3Primary,
+                        style = Fill
+                    )
+                    drawCircle(
+                        color = colorScheme.onPrimary,
+                        radius = 1.9.dp.toPx(),
+                        center = pinPt
+                    )
+                }
+            }
         }
 
         // UNIFIED LIQUID-GLASS TOP CONTROLS WITH CELL-DIVISION (MITOSIS) & MORPHING CHOREOGRAPHY
@@ -2925,7 +2912,7 @@ private fun HistoryMapSpotSheetCard(
     val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {
             spot.address
-        } else if (spot.spotName.isNotBlank() && spot.spotName != "My Parked Car") {
+        } else if (!com.example.ui.i18n.isDefaultSpotName(spot.spotName)) {
             spot.spotName
         } else {
             String.format(Locale.US, "GPS: %.4f, %.4f", spot.latitude, spot.longitude)
@@ -2968,24 +2955,13 @@ private fun HistoryMapSpotSheetCard(
 
     val barHeight = 68.dp
     val actionButtonSize = 46.dp
-    val leftCapsuleShape = RoundedCornerShape(26.dp)
-    val waypointSegmentShape = RoundedCornerShape(
-        topStart = 16.dp,
-        bottomStart = 16.dp,
-        topEnd = 8.dp,
-        bottomEnd = 8.dp
-    )
-    val mapsSegmentShape = RoundedCornerShape(
-        topStart = 8.dp,
-        bottomStart = 8.dp,
-        topEnd = 16.dp,
-        bottomEnd = 16.dp
-    )
+    val spotCapsuleShape = RoundedCornerShape(26.dp)
+    val flankingButtonShape = RoundedCornerShape(16.dp)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(26.dp))
+            .clip(RoundedCornerShape(16.dp))
             .pointerInput(spot.id) {
                 val slopPx = viewConfiguration.touchSlop
                 awaitEachGesture {
@@ -3163,17 +3139,39 @@ private fun HistoryMapSpotSheetCard(
             }
         }
 
-        // Foreground Map Entry Row (matching History tab entry look)
+        // Foreground Map Entry Row (matching History tab entry look: Waypoint left, Capsule center, Maps right)
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .graphicsLayer {
                     translationX = currentOffsetXState.floatValue
                 },
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left Main Spot Capsule (matching History & Home capsule with fully rounded corners)
+            // Left Action Button: Waypoint Radar
+            Surface(
+                onClick = onNavigateWaypoint,
+                shape = flankingButtonShape,
+                color = tonalBtnBg,
+                modifier = Modifier
+                    .size(actionButtonSize)
+                    .testTag("history_map_waypoint_btn_${spot.id}")
+            ) {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.NearMe,
+                        contentDescription = strings.waypointRadar,
+                        tint = tonalIconTint,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            // Center Main Spot Capsule (matching History & Home capsule with fully rounded corners)
             Surface(
                 onClick = {
                     if (kotlin.math.abs(currentOffsetXState.floatValue) > 8f) {
@@ -3182,19 +3180,19 @@ private fun HistoryMapSpotSheetCard(
                         onFocusOnMap()
                     }
                 },
-                shape = leftCapsuleShape,
+                shape = spotCapsuleShape,
                 color = cardBg,
                 modifier = Modifier
                     .weight(1f)
                     .height(barHeight)
                     .then(
                         if (isSelected) {
-                            Modifier.border(1.5.dp, borderColor, leftCapsuleShape)
+                            Modifier.border(1.5.dp, borderColor, spotCapsuleShape)
                         } else {
                             Modifier
                         }
                     )
-                    .clip(leftCapsuleShape)
+                    .clip(spotCapsuleShape)
             ) {
                 Row(
                     modifier = Modifier
@@ -3268,81 +3266,38 @@ private fun HistoryMapSpotSheetCard(
                     }
 
                     if (!spot.photoUri.isNullOrBlank()) {
-                        var showPhotoViewer by remember(spot.photoUri) { mutableStateOf(false) }
-                        val thumbBitmap = com.example.ui.components.rememberSpotImageBitmap(
-                            photoUri = spot.photoUri,
-                            maxDimensionPx = 256
+                        Spacer(modifier = Modifier.width(8.dp))
+                        com.example.ui.components.SpotPhotoThumbnailBadge(
+                            encodedPhotoUri = spot.photoUri,
+                            spotId = spot.id,
+                            testTagPrefix = "history_map_spot_photo_thumb",
+                            thumbnailSize = 40.dp,
+                            cornerRadius = 12.dp,
+                            contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo"
                         )
-                        if (thumbBitmap != null) {
-                            Spacer(modifier = Modifier.width(8.dp))
-                            androidx.compose.foundation.Image(
-                                bitmap = thumbBitmap,
-                                contentDescription = if (isGreek) "Φωτογραφία θέσης στάθμευσης" else "Parking spot photo",
-                                contentScale = androidx.compose.ui.layout.ContentScale.Crop,
-                                modifier = Modifier
-                                    .size(40.dp)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .clickable { showPhotoViewer = true }
-                                    .testTag("history_map_spot_photo_thumb_${spot.id}")
-                            )
-                        }
-                        if (showPhotoViewer) {
-                            com.example.ui.components.SpotPhotoLightboxDialog(
-                                photoUri = spot.photoUri,
-                                onDismiss = { showPhotoViewer = false }
-                            )
-                        }
                     }
                 }
             }
 
-            // Paired Compact Segmented Action Buttons (Waypoint + Google Maps, each sized like the 46dp Delete button)
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(4.dp),
-                verticalAlignment = Alignment.CenterVertically
+            // Right Action Button: Google Maps
+            Surface(
+                onClick = onOpenGoogleMaps,
+                shape = flankingButtonShape,
+                color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
+                modifier = Modifier
+                    .size(actionButtonSize)
+                    .testTag("history_map_gmaps_btn_${spot.id}")
             ) {
-                // Left Segment: Waypoint Radar Icon Button (rounded far-left corners + inner seam)
-                Surface(
-                    onClick = onNavigateWaypoint,
-                    shape = waypointSegmentShape,
-                    color = tonalBtnBg,
-                    modifier = Modifier
-                        .size(actionButtonSize)
-                        .testTag("history_map_waypoint_btn_${spot.id}")
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.NearMe,
-                            contentDescription = strings.waypointRadar,
-                            tint = tonalIconTint,
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
-                }
-
-                // Right Segment: Google Maps Icon Button (inner seam + rounded outer right corners)
-                Surface(
-                    onClick = onOpenGoogleMaps,
-                    shape = mapsSegmentShape,
-                    color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
-                    modifier = Modifier
-                        .size(actionButtonSize)
-                        .testTag("history_map_gmaps_btn_${spot.id}")
-                ) {
-                    Box(
-                        modifier = Modifier.fillMaxSize(),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Icon(
-                            imageVector = Icons.Default.Map,
-                            contentDescription = strings.googleMaps,
-                            tint = if (!isDark) Color.White else Color(0xFF23170B),
-                            modifier = Modifier.size(18.dp)
-                        )
-                    }
+                    Icon(
+                        imageVector = Icons.Default.Map,
+                        contentDescription = strings.googleMaps,
+                        tint = if (!isDark) Color.White else Color(0xFF23170B),
+                        modifier = Modifier.size(18.dp)
+                    )
                 }
             }
         }
@@ -4313,8 +4268,8 @@ private data class TileRequestJob(
  *    contour-smoothed quadrant super-resolution at z = 20..21) isolated onto a 4-thread compute pool.
  */
 internal object MapTileEngine {
-    private const val DISK_CACHE_FOLDER = "osm_google_photos_hd_v10"
-    private const val RAW19_CACHE_FOLDER = "osm_raw19_v9"
+    private const val DISK_CACHE_FOLDER = "osm_google_photos_hd_v11"
+    private const val RAW19_CACHE_FOLDER = "osm_raw19_v10"
     private const val MAX_CACHE_BYTES = 64L * 1024L * 1024L // 64 MB cap (~250 256x256 tiles)
     private const val MAX_CACHE_TILES = 250
     private const val MAX_RAW19_TILES = 12
@@ -4328,6 +4283,7 @@ internal object MapTileEngine {
     @Volatile private var m3TertiaryArgb: Int = 0xFFD9BFFA.toInt()
     @Volatile private var m3SurfaceContainerArgb: Int = 0xFF1E2636.toInt()
     @Volatile private var activeStyleSignature: String = "classic"
+    private val styleGeneration = AtomicLong(0L)
 
     private fun activeDiskCacheFolder(): String {
         val sig = activeStyleSignature
@@ -4376,6 +4332,7 @@ internal object MapTileEngine {
         m3SurfaceContainerArgb = surfaceRgb
         activeStyleSignature = newSig
         if (changed) {
+            styleGeneration.incrementAndGet()
             synchronized(cacheLock) {
                 memoryCache.clear()
                 memoryCacheBytesByKey.clear()
@@ -4664,15 +4621,20 @@ internal object MapTileEngine {
         if (legacyCacheCleaned.compareAndSet(false, true)) {
             engineScope.launch(diskWriteDispatcher) {
                 try {
-                    File(cacheDir, "map_tiles_dark").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_dark_v3").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_dark_v4").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_dark_v5").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_hd_v6").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_hd_v7").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_hd_v8").deleteRecursively()
-                    File(cacheDir, "osm_google_photos_hd_v9").deleteRecursively()
-                    File(cacheDir, "osm_raw19_v8").deleteRecursively()
+                    cacheDir.listFiles()?.forEach { child ->
+                        val name = child.name
+                        if (child.isDirectory && (
+                                name == "map_tiles_dark" ||
+                                name.startsWith("osm_google_photos_dark_") ||
+                                (name.startsWith("osm_google_photos_hd_v") &&
+                                    name != DISK_CACHE_FOLDER &&
+                                    !name.startsWith("${DISK_CACHE_FOLDER}_")) ||
+                                (name.startsWith("osm_raw19_v") && name != RAW19_CACHE_FOLDER)
+                            )
+                        ) {
+                            child.deleteRecursively()
+                        }
+                    }
                     File(cacheDir, "osm_vector_hd_v3").deleteRecursively()
                     File(cacheDir, "osm_vector_hd_bin_v4").deleteRecursively()
                     File(cacheDir, "osm_vector_hd_bin_v5").deleteRecursively()
@@ -5091,6 +5053,108 @@ internal object MapTileEngine {
         }
     }
 
+    private fun isValidEncodedImageBytes(bytes: ByteArray): Boolean {
+        val len = bytes.size
+        if (len < 64) return false
+        // PNG signature: 89 50 4E 47 0D 0A 1A 0A -> must contain complete 12-byte IEND chunk at end
+        if (bytes[0] == 0x89.toByte() &&
+            bytes[1] == 0x50.toByte() &&
+            bytes[2] == 0x4E.toByte() &&
+            bytes[3] == 0x47.toByte() &&
+            bytes[4] == 0x0D.toByte() &&
+            bytes[5] == 0x0A.toByte() &&
+            bytes[6] == 0x1A.toByte() &&
+            bytes[7] == 0x0A.toByte()
+        ) {
+            val searchStart = (len - 32).coerceAtLeast(8)
+            val searchEnd = len - 12
+            var pos = searchEnd
+            while (pos >= searchStart) {
+                if (bytes[pos] == 0x00.toByte() &&
+                    bytes[pos + 1] == 0x00.toByte() &&
+                    bytes[pos + 2] == 0x00.toByte() &&
+                    bytes[pos + 3] == 0x00.toByte() &&
+                    bytes[pos + 4] == 0x49.toByte() && // 'I'
+                    bytes[pos + 5] == 0x45.toByte() && // 'E'
+                    bytes[pos + 6] == 0x4E.toByte() && // 'N'
+                    bytes[pos + 7] == 0x44.toByte() && // 'D'
+                    bytes[pos + 8] == 0xAE.toByte() &&
+                    bytes[pos + 9] == 0x42.toByte() &&
+                    bytes[pos + 10] == 0x60.toByte() &&
+                    bytes[pos + 11] == 0x82.toByte()
+                ) {
+                    return true
+                }
+                pos--
+            }
+            return false
+        }
+        // WebP signature: "RIFF" + 4-byte LE payload size + "WEBP"
+        if (bytes[0] == 0x52.toByte() &&
+            bytes[1] == 0x49.toByte() &&
+            bytes[2] == 0x46.toByte() &&
+            bytes[3] == 0x46.toByte() &&
+            bytes[8] == 0x57.toByte() &&
+            bytes[9] == 0x45.toByte() &&
+            bytes[10] == 0x42.toByte() &&
+            bytes[11] == 0x50.toByte()
+        ) {
+            val riffPayloadSize = (bytes[4].toInt() and 0xFF) or
+                ((bytes[5].toInt() and 0xFF) shl 8) or
+                ((bytes[6].toInt() and 0xFF) shl 16) or
+                ((bytes[7].toInt() and 0xFF) shl 24)
+            return riffPayloadSize >= 12 && len >= riffPayloadSize + 8
+        }
+        // JPEG signature: FF D8 -> must end with EOI marker FF D9
+        if (bytes[0] == 0xFF.toByte() && bytes[1] == 0xD8.toByte()) {
+            val searchStart = (len - 16).coerceAtLeast(2)
+            var pos = len - 2
+            while (pos >= searchStart) {
+                if (bytes[pos] == 0xFF.toByte() && bytes[pos + 1] == 0xD9.toByte()) {
+                    return true
+                }
+                pos--
+            }
+            return false
+        }
+        return false
+    }
+
+    /**
+     * Rejects partially decoded or corrupted raw OSM tiles where Skia left undecoded scanlines
+     * as transparent (alpha == 0) or opaque solid-black (0x000000) horizontal bands.
+     */
+    private fun isRawTilePixelsComplete(pixels: IntArray, w: Int, h: Int): Boolean {
+        if (w != 256 || h != 256 || pixels.size < 65536) return false
+        var transparentCount = 0
+        var consecutiveBlackRows = 0
+        var y = 0
+        while (y < 256) {
+            val rowOff = y shl 8
+            var rowAllBlack = true
+            var x = 0
+            while (x < 256) {
+                val c = pixels[rowOff + x]
+                if ((c ushr 24) < 250) {
+                    transparentCount++
+                    if (transparentCount > 64) return false
+                }
+                if ((c and 0x00FFFFFF) != 0) {
+                    rowAllBlack = false
+                }
+                x++
+            }
+            if (rowAllBlack) {
+                consecutiveBlackRows++
+                if (consecutiveBlackRows >= 8) return false
+            } else {
+                consecutiveBlackRows = 0
+            }
+            y++
+        }
+        return true
+    }
+
     private fun ensureDiskWorkers(cacheDir: File) {
         if (!isMapOpen.get()) {
             diskQueue.clear()
@@ -5111,23 +5175,38 @@ internal object MapTileEngine {
                             }
                             if (!inFlightDisk.add(job.key)) continue
                             try {
-                                val tileFile = File(cacheDir, "${activeDiskCacheFolder()}/${job.z}/${job.x}/${job.y}.webp")
+                                val reqGen = styleGeneration.get()
+                                val diskFolder = activeDiskCacheFolder()
+                                val tileFile = File(cacheDir, "$diskFolder/${job.z}/${job.x}/${job.y}.webp")
                                 if (tileFile.exists() && tileFile.length() > 160) {
-                                    val opts = BitmapFactory.Options().apply {
-                                        inPreferredConfig = Bitmap.Config.ARGB_8888
-                                        inPremultiplied = true
+                                    val fileBytes = try {
+                                        tileFile.readBytes()
+                                    } catch (_: Throwable) {
+                                        null
                                     }
-                                    val cached = BitmapFactory.decodeFile(tileFile.absolutePath, opts)
-                                    if (cached != null) {
-                                        if (isMapOpen.get()) {
-                                            storeInMemory(job.key, cached.asImageBitmap())
-                                        } else {
-                                            try { cached.recycle() } catch (_: Throwable) {}
+                                    if (fileBytes != null && isValidEncodedImageBytes(fileBytes)) {
+                                        val opts = BitmapFactory.Options().apply {
+                                            inPreferredConfig = Bitmap.Config.ARGB_8888
+                                            inPremultiplied = true
                                         }
-                                        continue
+                                        val cached = BitmapFactory.decodeByteArray(fileBytes, 0, fileBytes.size, opts)
+                                        if (cached != null && cached.width == 256 && cached.height == 256) {
+                                            if (isMapOpen.get() && styleGeneration.get() == reqGen) {
+                                                storeInMemory(job.key, cached.asImageBitmap())
+                                            } else {
+                                                try { cached.recycle() } catch (_: Throwable) {}
+                                            }
+                                            continue
+                                        } else {
+                                            try { cached?.recycle() } catch (_: Throwable) {}
+                                            try { tileFile.delete() } catch (_: Throwable) {}
+                                        }
+                                    } else {
+                                        // Corrupt or truncated cached WebP: delete and re-fetch cleanly
+                                        try { tileFile.delete() } catch (_: Throwable) {}
                                     }
                                 }
-                                if (isMapOpen.get()) {
+                                if (isMapOpen.get() && styleGeneration.get() == reqGen) {
                                     diskCheckedMissing.add(job.key)
                                     enqueueNetworkJob(job, front = job.isUrgent)
                                     ensureNetworkWorkers(cacheDir)
@@ -5176,11 +5255,13 @@ internal object MapTileEngine {
                             }
                             if (!inFlightNetwork.add(job.key)) continue
                             try {
+                                val reqGen = styleGeneration.get()
+                                val diskFolder = activeDiskCacheFolder()
                                 val styledBmp = downloadAndStyleTile(cacheDir, job)
                                 if (styledBmp != null) {
-                                    if (isMapOpen.get()) {
+                                    if (isMapOpen.get() && styleGeneration.get() == reqGen) {
                                         storeInMemory(job.key, styledBmp.asImageBitmap())
-                                        saveTileToDiskBounded(cacheDir, job, styledBmp)
+                                        saveTileToDiskBounded(cacheDir, diskFolder, reqGen, job, styledBmp)
                                     } else {
                                         try { styledBmp.recycle() } catch (_: Throwable) {}
                                     }
@@ -5204,12 +5285,18 @@ internal object MapTileEngine {
         }
     }
 
-    private fun saveTileToDiskBounded(cacheDir: File, job: TileRequestJob, styledBmp: Bitmap) {
+    private fun saveTileToDiskBounded(
+        cacheDir: File,
+        diskFolder: String,
+        expectedGen: Long,
+        job: TileRequestJob,
+        styledBmp: Bitmap
+    ) {
         // Bound pending background disk writes to at most 16 so Bitmaps never queue up in RAM during fast panning
         if (pendingDiskWrites.get() >= 16) return
         val w = styledBmp.width
         val h = styledBmp.height
-        if (w <= 0 || h <= 0) return
+        if (w != 256 || h != 256) return
         val pixelsCopy = try {
             val arr = IntArray(w * h)
             styledBmp.getPixels(arr, 0, w, 0, 0, w, h)
@@ -5220,22 +5307,45 @@ internal object MapTileEngine {
         pendingDiskWrites.incrementAndGet()
         engineScope.launch(diskWriteDispatcher) {
             var tempBmp: Bitmap? = null
+            var tmpFile: File? = null
             try {
+                if (styleGeneration.get() != expectedGen) return@launch
                 tempBmp = Bitmap.createBitmap(pixelsCopy, w, h, Bitmap.Config.ARGB_8888)
-                val tileFile = File(cacheDir, "${activeDiskCacheFolder()}/${job.z}/${job.x}/${job.y}.webp")
-                tileFile.parentFile?.mkdirs()
-                tileFile.outputStream().buffered(8192).use { out ->
+                val tileFile = File(cacheDir, "$diskFolder/${job.z}/${job.x}/${job.y}.webp")
+                val parentDir = tileFile.parentFile ?: return@launch
+                parentDir.mkdirs()
+                tmpFile = File(parentDir, "${job.y}.webp.tmp.${System.nanoTime()}")
+                var compressOk = false
+                tmpFile.outputStream().buffered(8192).use { out ->
                     @Suppress("DEPRECATION")
                     val format = if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.R) {
                         Bitmap.CompressFormat.WEBP_LOSSY
                     } else {
                         Bitmap.CompressFormat.WEBP
                     }
-                    tempBmp.compress(format, 85, out)
+                    compressOk = tempBmp.compress(format, 85, out)
+                    out.flush()
                 }
-                diskCheckedMissing.remove(job.key)
+                if (compressOk && tmpFile.length() > 160 && styleGeneration.get() == expectedGen) {
+                    if (!tmpFile.renameTo(tileFile)) {
+                        tileFile.delete()
+                        if (!tmpFile.renameTo(tileFile)) {
+                            tmpFile.delete()
+                            return@launch
+                        }
+                    }
+                    diskCheckedMissing.remove(job.key)
+                } else {
+                    tmpFile.delete()
+                }
             } catch (_: Throwable) {
+                try { tmpFile?.delete() } catch (_: Throwable) {}
             } finally {
+                try {
+                    if (tmpFile != null && tmpFile.exists()) {
+                        tmpFile.delete()
+                    }
+                } catch (_: Throwable) {}
                 try {
                     tempBmp?.recycle()
                 } catch (_: Throwable) {}
@@ -5260,43 +5370,74 @@ internal object MapTileEngine {
         val rawFile = File(cacheDir, "$RAW19_CACHE_FOLDER/$x19/$y19.png")
         if (rawFile.exists() && rawFile.length() > 160) {
             try {
-                val opts = BitmapFactory.Options().apply {
-                    inPreferredConfig = Bitmap.Config.ARGB_8888
-                    inPremultiplied = true
-                }
-                val diskBmp = BitmapFactory.decodeFile(rawFile.absolutePath, opts)
-                if (diskBmp != null) {
-                    if (diskBmp.width == 256 && diskBmp.height == 256) {
-                        val arr = IntArray(65536)
-                        diskBmp.getPixels(arr, 0, 256, 0, 0, 256, 256)
-                        diskBmp.recycle()
-                        cacheRaw19PixelsInMemory(key19, arr)
-                        return arr
+                val rawBytes = rawFile.readBytes()
+                if (isValidEncodedImageBytes(rawBytes)) {
+                    val opts = BitmapFactory.Options().apply {
+                        inPreferredConfig = Bitmap.Config.ARGB_8888
+                        inPremultiplied = true
                     }
-                    diskBmp.recycle()
+                    val diskBmp = BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+                    if (diskBmp != null) {
+                        if (diskBmp.width == 256 && diskBmp.height == 256) {
+                            val arr = IntArray(65536)
+                            diskBmp.getPixels(arr, 0, 256, 0, 0, 256, 256)
+                            diskBmp.recycle()
+                            if (isRawTilePixelsComplete(arr, 256, 256)) {
+                                cacheRaw19PixelsInMemory(key19, arr)
+                                return arr
+                            }
+                        } else {
+                            diskBmp.recycle()
+                        }
+                    }
                 }
+                rawFile.delete()
             } catch (_: Throwable) {
+                try { rawFile.delete() } catch (_: Throwable) {}
             }
         }
 
-        val fetched = fetchRawTileFromUrl("https://$osmSub.tile.openstreetmap.org/19/$x19/$y19.png", timeoutMs = 1900)
-            ?: fetchRawTileFromUrl("https://tile.openstreetmap.org/19/$x19/$y19.png", timeoutMs = 2100)
+        val fetched = fetchRawTileFromUrl("https://$osmSub.tile.openstreetmap.org/19/$x19/$y19.png", timeoutMs = 4000)
+            ?: fetchRawTileFromUrl("https://tile.openstreetmap.org/19/$x19/$y19.png", timeoutMs = 4500)
 
         if (fetched != null) {
             if (fetched.width == 256 && fetched.height == 256) {
                 val arr = IntArray(65536)
                 fetched.getPixels(arr, 0, 256, 0, 0, 256, 256)
+                if (!isRawTilePixelsComplete(arr, 256, 256)) {
+                    try { fetched.recycle() } catch (_: Throwable) {}
+                    return null
+                }
                 cacheRaw19PixelsInMemory(key19, arr)
                 if (pendingDiskWrites.get() < 16) {
                     pendingDiskWrites.incrementAndGet()
                     engineScope.launch(diskWriteDispatcher) {
+                        var tmpFile: File? = null
                         try {
-                            rawFile.parentFile?.mkdirs()
-                            rawFile.outputStream().buffered(8192).use { out ->
-                                fetched.compress(Bitmap.CompressFormat.PNG, 100, out)
+                            val parentDir = rawFile.parentFile ?: return@launch
+                            parentDir.mkdirs()
+                            tmpFile = File(parentDir, "$y19.png.tmp.${System.nanoTime()}")
+                            var ok = false
+                            tmpFile.outputStream().buffered(8192).use { out ->
+                                ok = fetched.compress(Bitmap.CompressFormat.PNG, 100, out)
+                                out.flush()
+                            }
+                            if (ok && tmpFile.length() > 160) {
+                                if (!tmpFile.renameTo(rawFile)) {
+                                    rawFile.delete()
+                                    tmpFile.renameTo(rawFile)
+                                }
+                            } else {
+                                tmpFile.delete()
                             }
                         } catch (_: Throwable) {
+                            try { tmpFile?.delete() } catch (_: Throwable) {}
                         } finally {
+                            try {
+                                if (tmpFile != null && tmpFile.exists()) {
+                                    tmpFile.delete()
+                                }
+                            } catch (_: Throwable) {}
                             try {
                                 fetched.recycle()
                             } catch (_: Throwable) {}
@@ -5361,9 +5502,9 @@ internal object MapTileEngine {
         )
         for ((attempt, urlStr) in urls.withIndex()) {
             if (!job.isUrgent && abs(z - latestTargetZoom.get()) > 2) return null
-            val raw = fetchRawTileFromUrl(urlStr, timeoutMs = 1900)
+            val raw = fetchRawTileFromUrl(urlStr, timeoutMs = 4000)
             if (raw != null) {
-                return withContext(tileComputeDispatcher) {
+                val styled = withContext(tileComputeDispatcher) {
                     try {
                         styleOsmBitmapHighDef(raw, z)
                     } finally {
@@ -5371,6 +5512,9 @@ internal object MapTileEngine {
                             raw.recycle()
                         } catch (_: Throwable) {}
                     }
+                }
+                if (styled != null) {
+                    return styled
                 }
             }
             if (attempt < urls.lastIndex) {
@@ -5385,18 +5529,48 @@ internal object MapTileEngine {
         try {
             conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = timeoutMs
-                readTimeout = timeoutMs
+                readTimeout = (timeoutMs * 3 / 2).coerceAtLeast(4500)
                 useCaches = true
                 setRequestProperty("User-Agent", "PixelParking/0.75 (Android; HighDef Slippy Map)")
                 setRequestProperty("Accept", "image/webp,image/png,image/*;q=0.8")
             }
             if (conn.responseCode == HttpURLConnection.HTTP_OK) {
+                val contentType = conn.contentType?.lowercase()
+                if (contentType != null && !contentType.startsWith("image/")) {
+                    return null
+                }
+                val expectedLength = conn.contentLengthLong
+                if (expectedLength > 2L * 1024L * 1024L) return null
+                val bytes = conn.inputStream.buffered(16384).use { input ->
+                    val initialCap = if (expectedLength in 256L..524288L) expectedLength.toInt() else 16384
+                    val baos = java.io.ByteArrayOutputStream(initialCap)
+                    val buf = ByteArray(8192)
+                    var totalRead = 0L
+                    while (true) {
+                        val readCount = input.read(buf)
+                        if (readCount < 0) break
+                        totalRead += readCount
+                        if (totalRead > 2L * 1024L * 1024L) return null
+                        baos.write(buf, 0, readCount)
+                    }
+                    baos.toByteArray()
+                }
+                if (expectedLength > 0L && bytes.size.toLong() != expectedLength) {
+                    return null
+                }
+                if (!isValidEncodedImageBytes(bytes)) {
+                    return null
+                }
                 val decodeOptions = BitmapFactory.Options().apply {
                     inPreferredConfig = Bitmap.Config.ARGB_8888
                     inPremultiplied = true
                 }
-                return conn.inputStream.buffered(16384).use { input ->
-                    BitmapFactory.decodeStream(input, null, decodeOptions)
+                val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOptions)
+                if (decoded != null) {
+                    if (decoded.width == 256 && decoded.height == 256) {
+                        return decoded
+                    }
+                    try { decoded.recycle() } catch (_: Throwable) {}
                 }
             }
         } catch (_: Throwable) {
@@ -5463,8 +5637,9 @@ internal object MapTileEngine {
 
     /**
      * 3x3 Halo-Aware Local-Contrast Cartographic Shader + Edge-Tightening at z >= 17 (256x256).
+     * Returns null if the raw decoded bitmap has undecoded/transparent or corrupted black scanlines.
      */
-    private fun styleOsmBitmapHighDef(source: Bitmap, zoomLevel: Int): Bitmap {
+    private fun styleOsmBitmapHighDef(source: Bitmap, zoomLevel: Int): Bitmap? {
         val w = source.width
         val h = source.height
         val total = w * h
@@ -5474,6 +5649,9 @@ internal object MapTileEngine {
             IntArray(total)
         }
         source.getPixels(pixels256, 0, w, 0, 0, w, h)
+        if (!isRawTilePixelsComplete(pixels256, w, h)) {
+            return null
+        }
 
         styleOsmPixelsHaloAware(pixels256, w, h)
 

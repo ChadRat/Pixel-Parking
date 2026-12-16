@@ -126,6 +126,7 @@ class ExampleUnitTest {
                 spotList.add(spot.copy(id = id))
                 return id
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
                 val idx = spotList.indexOfFirst { it.id == spot.id }
                 if (idx != -1) spotList[idx] = spot
@@ -157,8 +158,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -357,6 +360,7 @@ class ExampleUnitTest {
                 spotList.add(spot.copy(id = id))
                 return id
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
                 val idx = spotList.indexOfFirst { it.id == spot.id }
                 if (idx >= 0) spotList[idx] = spot
@@ -388,8 +392,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -486,6 +492,7 @@ class ExampleUnitTest {
             override suspend fun getMostRecentSpotDirect() = null
             override suspend fun getSpotById(id: Long) = null
             override suspend fun insertSpot(spot: com.example.data.entity.ParkingSpot) = 1L
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) {}
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {}
             override suspend fun deactivateAllSpots() {}
             override suspend fun deleteSpotById(id: Long) {}
@@ -525,8 +532,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -581,6 +590,7 @@ class ExampleUnitTest {
                 spotList.add(spot.copy(id = newId))
                 return newId
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
                 val idx = spotList.indexOfFirst { it.id == spot.id }
                 if (idx != -1) spotList[idx] = spot
@@ -614,8 +624,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -682,6 +694,7 @@ class ExampleUnitTest {
                 spotList.add(spot.copy(id = id))
                 return id
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
                 val idx = spotList.indexOfFirst { it.id == spot.id }
                 if (idx >= 0) spotList[idx] = spot
@@ -713,8 +726,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -884,6 +899,7 @@ class ExampleUnitTest {
                 spotList.add(spot.copy(id = id))
                 return id
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
                 val idx = spotList.indexOfFirst { it.id == spot.id }
                 if (idx >= 0) spotList[idx] = spot
@@ -915,8 +931,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -944,10 +962,12 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun testGeofenceFeatureDisabledState() {
-        // Verify preference keys and disabled states
-        val isGeofenceDefaultEnabled = false
-        org.junit.Assert.assertFalse("Geofence feature should be disabled by default", isGeofenceDefaultEnabled)
+    fun testGeofenceFeatureDefaultEnabledState() {
+        // Verify preference keys and default enabled state
+        assertTrue(
+            "Walk Away feature should be enabled by default",
+            com.example.geofence.GeofenceManager.DEFAULT_GEOFENCE_ENABLED
+        )
         assertEquals("geofence_auto_park_enabled", com.example.geofence.GeofenceManager.KEY_GEOFENCE_ENABLED)
     }
 
@@ -965,6 +985,7 @@ class ExampleUnitTest {
                 spots.add(spot.copy(id = 1L))
                 return 1L
             }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {}
             override suspend fun deleteSpotById(id: Long) {}
             override suspend fun deactivateAllSpots() {}
@@ -1000,8 +1021,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
@@ -1183,8 +1206,10 @@ class ExampleUnitTest {
             override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
             override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
             override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
             override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
             override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
         }
 
         val fakeSpotDao = object : com.example.data.dao.ParkingSpotDao {
@@ -1195,6 +1220,7 @@ class ExampleUnitTest {
             override suspend fun getMostRecentSpotDirect() = null
             override suspend fun getSpotById(id: Long) = null
             override suspend fun insertSpot(spot: com.example.data.entity.ParkingSpot) = 1L
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) {}
             override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {}
             override suspend fun deactivateAllSpots() {}
             override suspend fun deleteSpotById(id: Long) {}

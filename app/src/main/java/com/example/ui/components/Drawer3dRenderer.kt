@@ -1939,9 +1939,9 @@ private class EngineThread(
  * Exact shared 3D world-space proportions matching the hero badge composition.
  */
 private object SceneDims {
-    const val FOV_Y = 24f
+    const val FOV_Y = 23f
     const val CAM_DIST = 9.0f
-    const val CAM_LOOK_Y = 0.20f
+    const val CAM_LOOK_Y = 0.22f
 
     const val DRESSER_W = 2.24f
     const val DRESSER_H = 2.18f

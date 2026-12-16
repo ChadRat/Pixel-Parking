@@ -78,11 +78,13 @@ import androidx.compose.material.icons.filled.NightsStay
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.OpenInNew
 import androidx.compose.material.icons.filled.Palette
+import androidx.compose.material.icons.filled.PhotoSizeSelectLarge
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Storage
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.filled.VolumeUp
 import androidx.compose.material.icons.filled.Wallpaper
 import androidx.compose.material.icons.filled.Watch
@@ -161,6 +163,7 @@ fun SettingsScreen(
     val isDynamicColor by viewModel.dynamicColor.collectAsState()
     val autoSunTheme by viewModel.autoSunTheme.collectAsState()
     val isDaytime by viewModel.isDaytime.collectAsState()
+    val currentVehicleType by viewModel.vehicleType.collectAsState()
     val currentCarBadgeStyle by viewModel.carBadgeStyle.collectAsState()
     val currentCapyVariant by viewModel.capyVariant.collectAsState()
     val isDevCapyCarsEnabled by viewModel.isDevCapyCarsEnabled.collectAsState()
@@ -172,6 +175,7 @@ fun SettingsScreen(
     val telemetry by viewModel.navigationTelemetry.collectAsState()
     val isCrownOnRight by viewModel.wearCrownOnRight.collectAsState()
     val isGeofenceAutoPark by viewModel.isGeofenceAutoParkEnabled.collectAsState()
+    val isImageCompressionEnabled by viewModel.isImageCompressionEnabled.collectAsState()
     val isDevFunWalkAwayIcon by viewModel.isDevFunWalkAwayIcon.collectAsState()
     val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsState()
 
@@ -191,13 +195,15 @@ fun SettingsScreen(
     val idxDynamicColor = if (showSunScheduleRow) 3 else 2
     val idxOled = idxDynamicColor + 1
     val idxGeofence = if (showOledRow) idxOled + 1 else idxDynamicColor + 1
-    val idxCarStyle = idxGeofence + 1
+    val idxVehicleType = idxGeofence + 1
+    val idxCarStyle = idxVehicleType + 1
     val idxCapyVariant = idxCarStyle + 1
     val idxBattery = if (showCapyVariantRow) idxCapyVariant + 1 else idxCarStyle + 1
     val idxAlwaysOnBt = idxBattery + 1
-    val idxAlarmSound = idxAlwaysOnBt + 1
+    val idxImageCompression = idxAlwaysOnBt + 1
+    val idxAlarmSound = idxImageCompression + 1
     val idxEarlyReminders = idxAlarmSound + 1
-    val idxWearOs = if (isParkingTimerEnabled) idxEarlyReminders + 1 else idxAlwaysOnBt + 1
+    val idxWearOs = if (isParkingTimerEnabled) idxEarlyReminders + 1 else idxImageCompression + 1
     val idxAbout = idxWearOs + 1
 
     var isCrownOptionsExpanded by remember { mutableStateOf(false) }
@@ -906,6 +912,75 @@ fun SettingsScreen(
         }
 
         // ==========================================
+        // 2B. VEHICLE TYPE / ΤΥΠΟΣ ΟΧΗΜΑΤΟΣ
+        // ==========================================
+        item {
+            Card(
+                onClick = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    viewModel.openVehicleSelectionSheet()
+                },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("vehicle_type_settings_card"),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(18.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(16.dp)
+                ) {
+                    Surface(
+                        shape = getSettingsIconContainerShapeForIndex(
+                            enabled = isDevFunSettingsIcons,
+                            index = idxVehicleType
+                        ),
+                        color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                        modifier = Modifier.size(54.dp)
+                    ) {
+                        Box(contentAlignment = Alignment.Center) {
+                            Icon(
+                                imageVector = if (currentVehicleType.isMotorcycleOnly) {
+                                    Icons.Default.TwoWheeler
+                                } else {
+                                    Icons.Default.DirectionsCar
+                                },
+                                contentDescription = strings.vehicleTypeSettingsTitle,
+                                tint = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.size(28.dp)
+                            )
+                        }
+                    }
+
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = strings.vehicleTypeSettingsTitle,
+                            fontSize = 16.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            color = MaterialTheme.colorScheme.onSurface
+                        )
+                        Text(
+                            text = strings.vehicleTypeSettingsSubtitle,
+                            fontSize = 12.sp,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            lineHeight = 16.sp
+                        )
+                    }
+
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.ArrowForwardIos,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
+                        modifier = Modifier.size(16.dp)
+                    )
+                }
+            }
+        }
+
+        // ==========================================
         // 3. CAR ARTWORK STYLE / ΣΤΙΛ ΓΡΑΦΙΚΩΝ ΑΥΤΟΚΙΝΗΤΩΝ
         // ==========================================
         item {
@@ -1273,6 +1348,94 @@ fun SettingsScreen(
                             com.example.service.AutoParkLocationService.setMonitoringEnabled(context, checked)
                         },
                         modifier = Modifier.testTag("always_on_bluetooth_switch")
+                    )
+                }
+            }
+        }
+
+        item {
+            WavyDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                waveLength = 36f,
+                amplitude = 9f,
+                thickness = 6f
+            )
+        }
+
+        // ==========================================
+        // 4c. IMAGES COMPRESSION (70% QUALITY, DEFAULT ON)
+        // ==========================================
+        item {
+            Card(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(24.dp))
+                    .clickable {
+                        viewModel.setImageCompressionEnabled(!isImageCompressionEnabled)
+                    }
+                    .testTag("images_compression_card"),
+                shape = RoundedCornerShape(24.dp),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(16.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Surface(
+                            shape = getSettingsIconContainerShapeForIndex(
+                                enabled = isDevFunSettingsIcons,
+                                index = idxImageCompression
+                            ),
+                            color = MaterialTheme.colorScheme.surfaceContainerHighest,
+                            modifier = Modifier.size(54.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Default.PhotoSizeSelectLarge,
+                                    contentDescription = strings.imagesCompressionTitle,
+                                    tint = MaterialTheme.colorScheme.onSurface,
+                                    modifier = Modifier.size(28.dp)
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Text(
+                                text = strings.imagesCompressionTitle,
+                                fontSize = 14.sp,
+                                fontWeight = FontWeight.SemiBold,
+                                color = MaterialTheme.colorScheme.onSurface,
+                                lineHeight = 18.sp
+                            )
+                            Text(
+                                text = strings.imagesCompressionSubtitle,
+                                fontSize = 12.sp,
+                                fontWeight = FontWeight.Medium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                lineHeight = 16.sp
+                            )
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.width(8.dp))
+
+                    Switch(
+                        checked = isImageCompressionEnabled,
+                        onCheckedChange = { checked ->
+                            viewModel.setImageCompressionEnabled(checked)
+                        },
+                        modifier = Modifier.testTag("images_compression_switch")
                     )
                 }
             }

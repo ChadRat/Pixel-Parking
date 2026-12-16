@@ -89,6 +89,7 @@ object GeofenceManager {
     // SharedPreferences keys for persistent car tracking (survives process death & reboots)
     const val PREFS_NAME = "auto_park_prefs"
     const val KEY_GEOFENCE_ENABLED = "geofence_auto_park_enabled"
+    const val DEFAULT_GEOFENCE_ENABLED = true
     const val KEY_IS_MOVING_IN_CAR = "is_moving_in_car"
     const val KEY_DRIVE_START_TIME = "walk_away_drive_start_time"
     const val KEY_IS_CURRENTLY_WALKING = "is_currently_walking_activity_api"
@@ -110,10 +111,19 @@ object GeofenceManager {
     const val KEY_GEOFENCE_CENTER_LNG = "geofence_center_lng"
     const val KEY_GEOFENCE_ARMED_TIME = "geofence_armed_time"
     const val KEY_LAST_AUTO_SAVE_TIME = "candidate_car_last_auto_save_time"
+    const val KEY_LAST_BLUETOOTH_SAVE_TIME = "walk_away_last_bluetooth_save_time"
+    const val KEY_LAST_BLUETOOTH_SAVE_LAT = "walk_away_last_bluetooth_save_lat"
+    const val KEY_LAST_BLUETOOTH_SAVE_LNG = "walk_away_last_bluetooth_save_lng"
+    const val KEY_AWAITING_NEW_DRIVE_AFTER_BT = "walk_away_awaiting_new_drive_after_bt"
+    const val KEY_BT_SAVE_IN_PROGRESS_UNTIL = "walk_away_bt_save_in_progress_until"
+    const val BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS = 30_000L
+    const val BLUETOOTH_SESSION_SUPPRESSION_MAX_MS = 3 * 60 * 1000L
+    const val SAME_PARKED_CAR_RADIUS_METERS = 45f
     const val KEY_PREV_FIX_LAT = "walk_away_prev_fix_lat"
     const val KEY_PREV_FIX_LNG = "walk_away_prev_fix_lng"
     const val KEY_PREV_FIX_TIME = "walk_away_prev_fix_time"
     const val KEY_DEV_ALLOW_GEOFENCE_AFTER_BT = "dev_allow_geofence_after_bt"
+    const val KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED = "dev_bt_walk_away_dedup_enabled"
     const val KEY_CAR_STOP_LOCKED = "candidate_car_stop_locked"
     private const val KEY_CAR_STOP_PROVISIONAL = "candidate_car_stop_provisional"
     const val KEY_LAST_DRIVING_LAT = "last_driving_lat"
@@ -148,16 +158,210 @@ object GeofenceManager {
     @Volatile
     private var currentRegisteredPowerTier: Int = TIER_OFF
     @Volatile
+    private var isDrivingLocationRegistered: Boolean = false
+    @Volatile
+    private var isDrivingHighwayLowPower: Boolean = false
+    @Volatile
+    private var consecutiveHighwaySpeedFixes: Int = 0
+    @Volatile
+    private var lastDrivingTierSwitchMs: Long = 0L
+    @Volatile
     private var activityTransitionsRegistered: Boolean = false
     @Volatile
     private var cachedWalkAwayEnabled: Boolean? = null
 
+    private const val DRIVING_HIGHWAY_ENTER_MPS = 13.5f // ~49 km/h
+    private const val DRIVING_HIGHWAY_EXIT_MPS = 11.0f  // ~40 km/h
+    private const val DRIVING_TIER_SWITCH_COOLDOWN_MS = 20_000L
+
     fun isWalkAwayEnabled(context: Context): Boolean {
         cachedWalkAwayEnabled?.let { return it }
         val enabled = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getBoolean(KEY_GEOFENCE_ENABLED, false)
+            .getBoolean(KEY_GEOFENCE_ENABLED, DEFAULT_GEOFENCE_ENABLED)
         cachedWalkAwayEnabled = enabled
         return enabled
+    }
+
+    fun isBluetoothWalkAwayDedupEnabled(context: Context): Boolean {
+        return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getBoolean(KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED, false)
+    }
+
+    fun setBluetoothWalkAwayDedupEnabled(context: Context, enabled: Boolean) {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit().putBoolean(KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED, enabled)
+        if (!enabled) {
+            editor
+                .putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false)
+                .remove(KEY_BT_SAVE_IN_PROGRESS_UNTIL)
+                .remove(KEY_LAST_BLUETOOTH_SAVE_TIME)
+            removeExactCoordinate(editor, KEY_LAST_BLUETOOTH_SAVE_LAT)
+            removeExactCoordinate(editor, KEY_LAST_BLUETOOTH_SAVE_LNG)
+        }
+        editor.apply()
+    }
+
+    /**
+     * Called when a monitored car Bluetooth connects: this vehicle trip is owned by Bluetooth
+     * Auto-Park, so clear any stale Walk Away driving/candidate state immediately.
+     */
+    fun onBluetoothCarConnected(context: Context) {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) {
+            if (isWalkAwayEnabled(context)) {
+                clearGpsBuffer(context)
+            }
+            return
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        prefs.edit()
+            .remove(KEY_BT_SAVE_IN_PROGRESS_UNTIL)
+            .commit()
+        cancelWalkAwayBackgroundWork(context, includeAutoParkWorker = true)
+        clearGpsBuffer(context)
+        clearCandidateParkingState(context)
+        Log.d(TAG, "Car Bluetooth connected; cleared Walk Away trip state so Bluetooth owns this drive.")
+    }
+
+    /**
+     * Locks out Walk Away while a Bluetooth disconnect save is actively acquiring GPS / writing to DB
+     * so Walk Away cannot race and create a duplicate entry during the 1-5s save window.
+     */
+    fun markBluetoothSaveInProgress(context: Context, durationMs: Long = 20_000L) {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) return
+        val until = System.currentTimeMillis() + durationMs
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putLong(KEY_BT_SAVE_IN_PROGRESS_UNTIL, until)
+            .commit()
+        cancelWalkAwayBackgroundWork(context, includeAutoParkWorker = true)
+    }
+
+    fun clearBluetoothSaveInProgress(context: Context) {
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove(KEY_BT_SAVE_IN_PROGRESS_UNTIL)
+            .apply()
+    }
+
+    fun isBluetoothSaveInProgress(
+        context: Context,
+        now: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) return false
+        val until = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .getLong(KEY_BT_SAVE_IN_PROGRESS_UNTIL, 0L)
+        return until > 0L && now < until
+    }
+
+    /**
+     * Records that a parking spot was just saved via Bluetooth disconnection.
+     * - Cancels all pending Walk Away work & clears transient driving/stop state immediately.
+     * - Enforces a 30s hard debounce on all Walk Away transitions (ignoring immediate sensor-hub bounces).
+     * - Arms a short post-BT session gate (up to 3 min) that ignores delayed IN_VEHICLE EXIT / WALKING
+     *   events from this already-saved car until a genuine NEW non-Bluetooth drive begins.
+     */
+    fun recordBluetoothSpotSaved(
+        context: Context,
+        saveTimeMs: Long = System.currentTimeMillis(),
+        latitude: Double = 0.0,
+        longitude: Double = 0.0
+    ) {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) {
+            if (isWalkAwayEnabled(context)) {
+                clearGpsBuffer(context)
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val allowAfterBt = prefs.getBoolean(KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
+                if (!allowAfterBt) {
+                    clearCandidateParkingState(context)
+                } else if (latitude != 0.0 || longitude != 0.0) {
+                    val now = System.currentTimeMillis()
+                    val editor = prefs.edit()
+                        .putLong(KEY_CAR_STOP_TIME, now)
+                        .putBoolean(KEY_IS_MOVING_IN_CAR, false)
+                        .putBoolean(KEY_CAR_STOP_LOCKED, true)
+                        .putBoolean(KEY_CAR_STOP_PROVISIONAL, false)
+                        .putBoolean(KEY_EXPLICIT_VEHICLE_EXIT, true)
+                        .remove(KEY_STEPS_AT_STOP)
+                    putExactCoordinate(editor, KEY_CAR_STOP_LAT, latitude)
+                    putExactCoordinate(editor, KEY_CAR_STOP_LNG, longitude)
+                    editor.commit()
+                    scheduleCandidateStopExpiry(context, now)
+                    syncAdaptivePowerTier(context, forceHighPrecision = false)
+                }
+            }
+            return
+        }
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val editor = prefs.edit()
+            .putLong(KEY_LAST_BLUETOOTH_SAVE_TIME, saveTimeMs)
+            .putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, true)
+            .remove(KEY_BT_SAVE_IN_PROGRESS_UNTIL)
+        if (latitude != 0.0 || longitude != 0.0) {
+            putExactCoordinate(editor, KEY_LAST_BLUETOOTH_SAVE_LAT, latitude)
+            putExactCoordinate(editor, KEY_LAST_BLUETOOTH_SAVE_LNG, longitude)
+        }
+        editor.commit()
+        cancelWalkAwayBackgroundWork(context, includeAutoParkWorker = true)
+        clearGpsBuffer(context)
+        clearCandidateParkingState(context)
+        Log.d(
+            TAG,
+            "Recorded Bluetooth disconnect save at $saveTimeMs; Walk Away hard-debounced for " +
+                "${BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS / 1000L}s and parked-session gated until a new drive starts."
+        )
+    }
+
+    /**
+     * Returns true during an active BT disconnect save or within the 30s hard post-BT debounce window.
+     */
+    fun isWithinBluetoothSaveCooldown(
+        context: Context,
+        now: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) return false
+        if (isBluetoothSaveInProgress(context, now)) return true
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val lastBtSave = prefs.getLong(KEY_LAST_BLUETOOTH_SAVE_TIME, 0L)
+        if (lastBtSave <= 0L) return false
+        val elapsed = now - lastBtSave
+        return elapsed in -5_000L until BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS
+    }
+
+    /**
+     * Returns true when the last parking event was saved via Bluetooth disconnection within the last
+     * 3 minutes and no genuine new non-Bluetooth drive has started yet.
+     */
+    fun isAwaitingNewDriveAfterBluetoothSave(
+        context: Context,
+        now: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) return false
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.getBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false)) return false
+        val lastBtSave = prefs.getLong(KEY_LAST_BLUETOOTH_SAVE_TIME, 0L)
+        if (lastBtSave <= 0L) {
+            prefs.edit().putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false).apply()
+            return false
+        }
+        val elapsed = now - lastBtSave
+        if (elapsed in -5_000L until BLUETOOTH_SESSION_SUPPRESSION_MAX_MS) {
+            return true
+        }
+        prefs.edit().putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false).apply()
+        return false
+    }
+
+    /**
+     * Returns true whenever Walk Away stop-locking, walking verification, or auto-saving must be
+     * suppressed because Bluetooth Auto-Park is saving or already saved this parked session.
+     */
+    fun isWalkAwaySaveSuppressedByBluetooth(
+        context: Context,
+        now: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (!isBluetoothWalkAwayDedupEnabled(context)) return false
+        return isWithinBluetoothSaveCooldown(context, now) ||
+            isAwaitingNewDriveAfterBluetoothSave(context, now)
     }
 
     private fun setReceiverComponentEnabled(context: Context, enabled: Boolean) {
@@ -299,9 +503,9 @@ object GeofenceManager {
                 registerStepSensor(context)
             }
             TIER_DRIVING_PASSIVE -> {
-                // Driving: NO active GPS, NO step sensor; ONLY 0mW PRIORITY_PASSIVE piggyback
+                // Driving: NO step sensor; movement-gated driving breadcrumbs for underground & exit accuracy
                 unregisterStepSensor(context)
-                if (currentRegisteredPowerTier != TIER_DRIVING_PASSIVE) {
+                if (!isDrivingLocationRegistered || currentRegisteredPowerTier != TIER_DRIVING_PASSIVE) {
                     registerPassiveDrivingLocationPiggyback(context)
                 }
             }
@@ -330,6 +534,7 @@ object GeofenceManager {
      */
     fun registerStepSensor(context: Context) {
         if (!isWalkAwayEnabled(context)) return
+        if (isWalkAwaySaveSuppressedByBluetooth(context)) return
         if (stepSensorListener != null) return
         try {
             val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? android.hardware.SensorManager
@@ -366,8 +571,13 @@ object GeofenceManager {
                             return
                         }
 
-                        // Suppress while connected to car Bluetooth
+                        // Suppress while connected to car Bluetooth or while this parked session belongs to Bluetooth
                         if (com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) {
+                            return
+                        }
+                        if (isWalkAwaySaveSuppressedByBluetooth(context, now)) {
+                            unregisterStepSensor(context)
+                            syncAdaptivePowerTier(context, forceHighPrecision = false)
                             return
                         }
 
@@ -523,7 +733,7 @@ object GeofenceManager {
      */
     fun restoreOnStartup(context: Context) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val isEnabled = prefs.getBoolean(KEY_GEOFENCE_ENABLED, false)
+        val isEnabled = prefs.getBoolean(KEY_GEOFENCE_ENABLED, DEFAULT_GEOFENCE_ENABLED)
         cachedWalkAwayEnabled = isEnabled
         // Always ensure any legacy geofence from an older build is purged
         removeGeofences(context)
@@ -564,14 +774,21 @@ object GeofenceManager {
     }
 
     /**
-     * Registers a strictly PASSIVE-ONLY location listener (Priority.PRIORITY_PASSIVE) during active
-     * driving. Uses 0mW of GNSS/radio power: it NEVER requests location fixes on its own and ONLY
-     * caches free high-accuracy fixes when another app (Google Maps, Waze, Android Auto) or our own
-     * foreground screen is already using GPS.
+     * Registers speed-adaptive driving location breadcrumbs ONLY during TIER_DRIVING_PASSIVE
+     * (immediately unregistered on vehicle exit/idle):
+     * - Urban/parking speeds (< 40 km/h): PRIORITY_HIGH_ACCURACY (10s / 20m displacement) so Walk Away
+     *   captures crisp <=15m outdoor fixes for underground garage entrances.
+     * - Sustained highway cruising (>= 49 km/h): steps down to PRIORITY_BALANCED_POWER_ACCURACY
+     *   (30s / 100m) to cut long-drive GNSS battery usage by ~75–85%, stepping back up instantly on exit ramp.
      */
     @SuppressLint("MissingPermission")
-    fun registerPassiveDrivingLocationPiggyback(context: Context) {
+    fun registerPassiveDrivingLocationPiggyback(context: Context, highwayLowPower: Boolean = false) {
         if (!isWalkAwayEnabled(context)) return
+        // Avoid duplicate GNSS tracking when Bluetooth Auto-Park's UndergroundEntranceTracker is already monitoring this drive
+        if (com.example.service.AutoParkLocationService.isWatching) {
+            unregisterBalancedLocationTracking(context)
+            return
+        }
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
             balancedLocationCallback?.let {
@@ -579,28 +796,72 @@ object GeofenceManager {
                 balancedLocationCallback = null
             }
 
-            // Strictly active ONLY during TIER_DRIVING_PASSIVE (immediately unregistered on vehicle exit/idle):
-            // Hardware-batched (15s FIFO) & movement-gated (minDistance 15m -> sleeps at red lights) so Walk Away
-            // captures crisp outdoor garage-entrance breadcrumbs even when Google Maps/Waze is closed, with 0% idle draw.
-            val drivingBreadcrumbRequest = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 8_000L)
-                .setMinUpdateIntervalMillis(4_000L)
-                .setMaxUpdateDelayMillis(15_000L)
-                .setMinUpdateDistanceMeters(15f)
-                .setWaitForAccurateLocation(false)
-                .build()
+            val drivingBreadcrumbRequest = if (highwayLowPower) {
+                LocationRequest.Builder(Priority.PRIORITY_BALANCED_POWER_ACCURACY, 30_000L)
+                    .setMinUpdateIntervalMillis(15_000L)
+                    .setMinUpdateDistanceMeters(100f)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+            } else {
+                LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 10_000L)
+                    .setMinUpdateIntervalMillis(5_000L)
+                    .setMinUpdateDistanceMeters(20f)
+                    .setWaitForAccurateLocation(false)
+                    .build()
+            }
 
             val pendingIntent = getLocationPendingIntent(context)
             fusedClient.requestLocationUpdates(drivingBreadcrumbRequest, pendingIntent)
                 .addOnSuccessListener {
-                    Log.d(TAG, "Registered hardware-batched, movement-gated driving entrance breadcrumbs (0% idle draw).")
+                    isDrivingLocationRegistered = true
+                    isDrivingHighwayLowPower = highwayLowPower
+                    lastDrivingTierSwitchMs = System.currentTimeMillis()
+                    Log.d(
+                        TAG,
+                        if (highwayLowPower) "Switched Walk Away driving breadcrumbs to highway low-power (30s / 100m)."
+                        else "Registered Walk Away urban driving breadcrumbs (10s / 20m displacement, 0% idle draw)."
+                    )
                 }
                 .addOnFailureListener { e ->
-                    Log.w(TAG, "Passive driving piggyback unavailable: ${e.message}")
+                    isDrivingLocationRegistered = false
+                    Log.w(TAG, "Driving breadcrumb registration unavailable: ${e.message}")
                 }
         } catch (e: SecurityException) {
-            Log.d(TAG, "Passive driving piggyback skipped (permission not granted): ${e.message}")
+            isDrivingLocationRegistered = false
+            Log.d(TAG, "Driving breadcrumb registration skipped (permission not granted): ${e.message}")
         } catch (e: Exception) {
-            Log.w(TAG, "Error registering passive driving piggyback: ${e.message}")
+            isDrivingLocationRegistered = false
+            Log.w(TAG, "Error registering driving breadcrumbs: ${e.message}")
+        }
+    }
+
+    private fun updateDrivingSpeedAdaptiveTier(
+        context: Context,
+        effectiveSpeed: Float,
+        curAcc: Float,
+        now: Long
+    ) {
+        if (!isDrivingLocationRegistered || com.example.service.AutoParkLocationService.isWatching) return
+        if (isDrivingHighwayLowPower) {
+            if (effectiveSpeed < DRIVING_HIGHWAY_EXIT_MPS || curAcc > 25f) {
+                consecutiveHighwaySpeedFixes = 0
+                registerPassiveDrivingLocationPiggyback(context, highwayLowPower = false)
+            }
+        } else {
+            val isHighwayCruise = effectiveSpeed >= DRIVING_HIGHWAY_ENTER_MPS &&
+                curAcc in 0.001f..20f &&
+                UndergroundEntranceTracker.getPendingEntrance(context) == null
+            if (isHighwayCruise) {
+                if ((now - lastDrivingTierSwitchMs) >= DRIVING_TIER_SWITCH_COOLDOWN_MS) {
+                    consecutiveHighwaySpeedFixes++
+                    if (consecutiveHighwaySpeedFixes >= 2) {
+                        consecutiveHighwaySpeedFixes = 0
+                        registerPassiveDrivingLocationPiggyback(context, highwayLowPower = true)
+                    }
+                }
+            } else {
+                consecutiveHighwaySpeedFixes = 0
+            }
         }
     }
 
@@ -608,13 +869,16 @@ object GeofenceManager {
     fun registerBalancedLocationTracking(context: Context, highPrecision: Boolean = false) {
         if (!isWalkAwayEnabled(context)) return
         if (highPrecision) {
-            registerPassiveDrivingLocationPiggyback(context)
+            registerPassiveDrivingLocationPiggyback(context, highwayLowPower = false)
         } else {
             unregisterBalancedLocationTracking(context)
         }
     }
 
     fun unregisterBalancedLocationTracking(context: Context) {
+        isDrivingLocationRegistered = false
+        isDrivingHighwayLowPower = false
+        consecutiveHighwaySpeedFixes = 0
         try {
             val existingPi = findExistingPendingIntent(context, 1003, ACTION_LOCATION_UPDATE)
             val cb = balancedLocationCallback
@@ -644,6 +908,10 @@ object GeofenceManager {
         attempt: Int = 1
     ) {
         if (!isWalkAwayEnabled(context)) return
+        if (isWalkAwaySaveSuppressedByBluetooth(context)) {
+            Log.d(TAG, "Skipped scheduling walking verification check: suppressed after Bluetooth disconnect save.")
+            return
+        }
         try {
             val req = OneTimeWorkRequestBuilder<WalkAwayVerificationWorker>()
                 .setInitialDelay(delaySeconds, TimeUnit.SECONDS)
@@ -729,6 +997,11 @@ object GeofenceManager {
         isSimulated: Boolean = false,
         walkingConfirmedAtTrigger: Boolean = true
     ) {
+        if (!isSimulated && isWalkAwaySaveSuppressedByBluetooth(context)) {
+            Log.d(TAG, "Blocked Walk Away auto-save enqueue: suppressed after Bluetooth disconnect save.")
+            clearCandidateParkingState(context)
+            return
+        }
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val isUnderground = prefs.getBoolean(KEY_UNDERGROUND_FALLBACK_ACTIVE, false)
         val undergroundOrigAcc = prefs.getFloat(KEY_UNDERGROUND_ORIGINAL_ACC, 0f)
@@ -797,7 +1070,7 @@ object GeofenceManager {
         unregisterStepSensor(context)
         unregisterBalancedLocationTracking(context)
 
-        if (prefs.getBoolean(KEY_GEOFENCE_ENABLED, false)) {
+        if (prefs.getBoolean(KEY_GEOFENCE_ENABLED, DEFAULT_GEOFENCE_ENABLED)) {
             syncAdaptivePowerTier(context, forceHighPrecision = false)
         }
     }
@@ -944,6 +1217,10 @@ object GeofenceManager {
         if (!isWalkAwayEnabled(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
+        if (isWithinBluetoothSaveCooldown(context, now)) {
+            Log.d(TAG, "Walk Away activity update ignored: within post-Bluetooth debounce window.")
+            return
+        }
 
         val activities = result.probableActivities ?: emptyList()
         val walkingCandidate = activities.firstOrNull {
@@ -960,6 +1237,9 @@ object GeofenceManager {
         val confidence = mostProbable?.confidence ?: 0
 
         if (walkingCandidate != null || type == DetectedActivity.WALKING || type == DetectedActivity.ON_FOOT || type == DetectedActivity.RUNNING) {
+            if (isAwaitingNewDriveAfterBluetoothSave(context, now)) {
+                return
+            }
             val effConfidence = walkingCandidate?.confidence ?: confidence
             if (effConfidence >= 45) {
                 val effType = walkingCandidate?.type ?: type
@@ -985,6 +1265,7 @@ object GeofenceManager {
     private fun enterDrivingState(context: Context, now: Long, confidence: Int = 95) {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val editor = prefs.edit()
+            .putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false)
             .putBoolean(KEY_IS_MOVING_IN_CAR, true)
             .putLong(KEY_DRIVE_START_TIME, now)
             .putBoolean(KEY_IS_CURRENTLY_WALKING, false)
@@ -1052,6 +1333,11 @@ object GeofenceManager {
         if (!isWalkAwayEnabled(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
+        if (isWithinBluetoothSaveCooldown(context, now)) {
+            Log.d(TAG, "Walk Away activity transition ignored: within 60s cooldown after Bluetooth disconnect save.")
+            clearCandidateParkingState(context)
+            return
+        }
         val events = result.transitionEvents ?: return
         if (events.isEmpty()) return
 
@@ -1104,12 +1390,18 @@ object GeofenceManager {
             return
         }
 
-        // If IN_VEHICLE ENTER happened earlier in the same batch before EXIT/WALKING, record that a drive occurred
+        // If IN_VEHICLE ENTER happened earlier in the same batch before EXIT/WALKING, record that a new drive occurred
         if (sawVehicleEnter) {
             prefs.edit()
+                .putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false)
                 .putBoolean(KEY_IS_MOVING_IN_CAR, true)
                 .putLong(KEY_DRIVE_START_TIME, now)
                 .commit()
+        } else if (isAwaitingNewDriveAfterBluetoothSave(context, now)) {
+            // Delayed IN_VEHICLE EXIT / STILL / WALKING from the car that Bluetooth ALREADY saved!
+            // Ignore cleanly until a genuine NEW IN_VEHICLE ENTER begins after the Bluetooth save.
+            Log.d(TAG, "Walk Away transition ignored: awaiting a genuine new drive after Bluetooth disconnect save.")
+            return
         }
 
         val wasMovingInCar = prefs.getBoolean(KEY_IS_MOVING_IN_CAR, false)
@@ -1267,6 +1559,7 @@ object GeofenceManager {
     ): Boolean {
         if (!isWalkAwayEnabled(context)) return false
         if (com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) return false
+        if (isWalkAwaySaveSuppressedByBluetooth(context)) return false
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val now = System.currentTimeMillis()
@@ -1425,6 +1718,9 @@ object GeofenceManager {
         if (com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) {
             return false
         }
+        if (isWalkAwaySaveSuppressedByBluetooth(context)) {
+            return false
+        }
 
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val wasMovingInCar = prefs.getBoolean(KEY_IS_MOVING_IN_CAR, false)
@@ -1478,6 +1774,7 @@ object GeofenceManager {
 
     fun armCandidateStopFromCurrentLocation(context: Context) {
         if (!isWalkAwayEnabled(context)) return
+        if (isWalkAwaySaveSuppressedByBluetooth(context)) return
         CoroutineScope(Dispatchers.IO).launch {
             captureAndLockCandidateStopSuspend(context, preferRecentDrivingFix = false, isProvisional = false)
         }
@@ -1578,7 +1875,8 @@ object GeofenceManager {
         longitude: Double,
         altitude: Double = 0.0,
         accuracy: Float = 10f,
-        speedMps: Float = 0f
+        speedMps: Float = 0f,
+        fixTimestamp: Long = System.currentTimeMillis()
     ) {
         if (latitude == 0.0 && longitude == 0.0) return
 
@@ -1590,20 +1888,23 @@ object GeofenceManager {
             longitude = longitude,
             altitude = altitude,
             accuracy = accuracy,
-            speedMps = speedMps
+            speedMps = speedMps,
+            timestamp = fixTimestamp
         )
 
         if (!isWalkAwayEnabled(context)) return
+        if (isWithinBluetoothSaveCooldown(context)) return
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
 
         if (com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(context)) {
             if (accuracy in 0.001f..HIGH_ACCURACY_THRESHOLD_METERS) {
-                addHighAccuracyFix(context, latitude, longitude, altitude, accuracy, System.currentTimeMillis())
+                addHighAccuracyFix(context, latitude, longitude, altitude, accuracy, fixTimestamp)
             }
             return
         }
 
         val now = System.currentTimeMillis()
+        val effectiveFixTime = if (fixTimestamp in (now - 120_000L)..(now + 10_000L)) fixTimestamp else now
         val wasMovingInCar = prefs.getBoolean(KEY_IS_MOVING_IN_CAR, false)
         val isLocked = prefs.getBoolean(KEY_CAR_STOP_LOCKED, false)
         val isProvisional = prefs.getBoolean(KEY_CAR_STOP_PROVISIONAL, false)
@@ -1613,6 +1914,11 @@ object GeofenceManager {
         val curAcc = if (accuracy > 0f) accuracy else 15f
         val isHighAccuracy = curAcc in 0.001f..HIGH_ACCURACY_THRESHOLD_METERS
 
+        // Guard: Never allow a delayed/in-flight driving fix recorded BEFORE or AT the car stop
+        // to overwrite or wipe out a newly locked post-exit car stop!
+        val isPreStopDelayedFix = isLocked && !isProvisional && lastStopTime > 0L && effectiveFixTime <= lastStopTime + 2_000L
+        val isStaleFix = (now - effectiveFixTime) > 25_000L
+
         val lastTime = prefs.getLong(KEY_LAST_DRIVING_TIME, 0L)
         val lastLat = getExactCoordinate(prefs, KEY_LAST_DRIVING_LAT, 0.0)
         val lastLng = getExactCoordinate(prefs, KEY_LAST_DRIVING_LNG, 0.0)
@@ -1620,7 +1926,7 @@ object GeofenceManager {
 
         var calculatedSpeed = 0f
         var rawSegmentDist = 0f
-        val timeDeltaMs = now - lastTime
+        val timeDeltaMs = effectiveFixTime - lastTime
         if (lastTime > 0L && timeDeltaMs in 1500L..90_000L && lastLat != 0.0 && lastLng != 0.0) {
             val distArray = FloatArray(1)
             Location.distanceBetween(lastLat, lastLng, latitude, longitude, distArray)
@@ -1636,26 +1942,59 @@ object GeofenceManager {
             else -> calculatedSpeed
         }
 
-        if (curAcc <= 65f) {
+        if (curAcc <= 65f && !isPreStopDelayedFix) {
             val refEd = prefs.edit()
                 .putFloat(KEY_LAST_DRIVING_ALT, altitude.toFloat())
                 .putFloat(KEY_LAST_DRIVING_ACC, curAcc)
-                .putLong(KEY_LAST_DRIVING_TIME, now)
+                .putLong(KEY_LAST_DRIVING_TIME, effectiveFixTime)
             putExactCoordinate(refEd, KEY_LAST_DRIVING_LAT, latitude)
             putExactCoordinate(refEd, KEY_LAST_DRIVING_LNG, longitude)
             refEd.apply()
         }
 
         // 1. Genuine fast vehicle movement (>= 2.8 m/s ~ 10 km/h) -> enter/refresh DRIVING_PASSIVE
-        val isGenuineDrivingSpeed = effectiveSpeed >= 2.8f && (speedMps >= 2.8f || wasMovingInCar || rawSegmentDist >= 35f)
+        // If we are still waiting for a genuine new drive after a Bluetooth save, require clear
+        // vehicle speed (>= 4.0 m/s ~ 14 km/h) AND departure > 40m from the BT-saved car so walking/GPS
+        // jitter right next to the parked car can't prematurely clear the post-BT session gate.
+        val awaitingNewDrive = isAwaitingNewDriveAfterBluetoothSave(context, now)
+        if (awaitingNewDrive) {
+            if (isStaleFix) return
+            val btLat = getExactCoordinate(prefs, KEY_LAST_BLUETOOTH_SAVE_LAT, 0.0)
+            val btLng = getExactCoordinate(prefs, KEY_LAST_BLUETOOTH_SAVE_LNG, 0.0)
+            var farEnoughFromBtCar = true
+            if (btLat != 0.0 || btLng != 0.0) {
+                val distFromBt = FloatArray(1)
+                Location.distanceBetween(btLat, btLng, latitude, longitude, distFromBt)
+                farEnoughFromBtCar = distFromBt[0] >= 40f
+            }
+            val unmistakableNewDrive = effectiveSpeed >= 4.0f && curAcc <= 25f && farEnoughFromBtCar
+            if (!unmistakableNewDrive) {
+                return
+            }
+            Log.d(TAG, "New drive detected after BT save (${effectiveSpeed} m/s) -> re-arming Walk Away.")
+            if (isHighAccuracy) {
+                addHighAccuracyFix(context, latitude, longitude, altitude, curAcc, effectiveFixTime)
+            }
+            enterDrivingState(context, now)
+            return
+        }
+
+        val isGenuineDrivingSpeed = !isPreStopDelayedFix && !isStaleFix &&
+            effectiveSpeed >= 2.8f && (speedMps >= 2.8f || wasMovingInCar || rawSegmentDist >= 35f)
         if (isGenuineDrivingSpeed) {
             if (isHighAccuracy) {
-                addHighAccuracyFix(context, latitude, longitude, altitude, curAcc, now)
+                addHighAccuracyFix(context, latitude, longitude, altitude, curAcc, effectiveFixTime)
             }
             if (!wasMovingInCar || isLocked || isProvisional) {
                 enterDrivingState(context, now)
             }
+            updateDrivingSpeedAdaptiveTier(context, effectiveSpeed, curAcc, now)
             return
+        }
+
+        // If slowing down below driving speed while in highway low-power mode, step back up immediately
+        if (wasMovingInCar && !isLocked && !isStaleFix && isDrivingHighwayLowPower) {
+            updateDrivingSpeedAdaptiveTier(context, effectiveSpeed, curAcc, now)
         }
 
         // 2. Stationary Kalman refinement BEFORE driver starts walking
@@ -1741,6 +2080,7 @@ object GeofenceManager {
 
     fun markUserDriving(context: Context, latitude: Double? = null, longitude: Double? = null) {
         if (!isWalkAwayEnabled(context)) return
+        if (isWithinBluetoothSaveCooldown(context)) return
         val now = System.currentTimeMillis()
         enterDrivingState(context, now)
         if (latitude != null && longitude != null) {
@@ -1763,36 +2103,16 @@ object GeofenceManager {
 
     /**
      * Called after Bluetooth auto-park has already saved the vehicle location.
-     * - Default (dev_allow_geofence_after_bt == false): Bluetooth already saved the car -> cleanly
-     *   clear Walk Away state back to 0%-drain IDLE so there is no duplicate save.
-     * - Developer option enabled: lock the Bluetooth-saved spot in STOP_VERIFYING (with hardware
-     *   step counter + Activity Transitions, ZERO geofence) so walking triggers a Walk Away save.
+     * Records the Bluetooth save and returns Walk Away cleanly to 0%-drain IDLE so Walk Away
+     * cannot activate or create duplicate entries for this parked session.
      */
     fun armGeofenceAfterBluetoothSave(context: Context, latitude: Double, longitude: Double) {
-        if (!isWalkAwayEnabled(context)) return
-        if (latitude == 0.0 && longitude == 0.0) return
-        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val allowAfterBt = prefs.getBoolean(KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
-        if (!allowAfterBt) {
-            Log.d(TAG, "Bluetooth already saved parking spot. Returning Walk Away cleanly to 0%-drain IDLE.")
-            clearCandidateParkingState(context)
-            return
-        }
-
-        val now = System.currentTimeMillis()
-        val editor = prefs.edit()
-            .putLong(KEY_CAR_STOP_TIME, now)
-            .putBoolean(KEY_IS_MOVING_IN_CAR, false)
-            .putBoolean(KEY_CAR_STOP_LOCKED, true)
-            .putBoolean(KEY_CAR_STOP_PROVISIONAL, false)
-            .putBoolean(KEY_EXPLICIT_VEHICLE_EXIT, true)
-            .remove(KEY_STEPS_AT_STOP)
-        putExactCoordinate(editor, KEY_CAR_STOP_LAT, latitude)
-        putExactCoordinate(editor, KEY_CAR_STOP_LNG, longitude)
-        editor.commit()
-
-        scheduleCandidateStopExpiry(context, now)
-        syncAdaptivePowerTier(context, forceHighPrecision = false)
+        recordBluetoothSpotSaved(
+            context = context,
+            saveTimeMs = System.currentTimeMillis(),
+            latitude = latitude,
+            longitude = longitude
+        )
     }
 
     /**

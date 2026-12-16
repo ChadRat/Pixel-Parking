@@ -46,6 +46,19 @@ object LocationHelper {
     @Volatile
     var lastKnownLocation: Location? = null
 
+    private data class CachedGeocodeEntry(val address: String, val timestampMs: Long)
+    private val geocodeCache = object : LinkedHashMap<String, CachedGeocodeEntry>(24, 0.75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedGeocodeEntry>?): Boolean = size > 24
+    }
+    private const val GEOCODE_CACHE_TTL_MS = 15 * 60 * 1000L
+
+    private fun geocodeCacheKey(lat: Double, lng: Double): String {
+        // ~25m grid resolution (0.00025 deg ≈ 27m) so nearby stationary lookups reuse cached street names with 0 network wakeups
+        val latBucket = kotlin.math.round(lat * 4000.0).toLong()
+        val lngBucket = kotlin.math.round(lng * 4000.0).toLong()
+        return "$latBucket,$lngBucket"
+    }
+
     fun warmUpLocation(context: Context) {
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
@@ -122,7 +135,7 @@ object LocationHelper {
             }
             if (fusedLast != null && (fusedLast.latitude != 0.0 || fusedLast.longitude != 0.0)) {
                 val age = now - fusedLast.time
-                val isRecent = age in 0..25_000L
+                val isRecent = age in 0..8_000L
                 val isStationary = !fusedLast.hasSpeed() || fusedLast.speed <= 2.2f
                 val isNewerThanOldSpot = oldSpotTimestamp == 0L || fusedLast.time > oldSpotTimestamp
                 if (isRecent && isStationary && isNewerThanOldSpot && fusedLast.accuracy <= 15f) {
@@ -241,11 +254,12 @@ object LocationHelper {
         maxWaitMs: Long = 4_000L,
         onBetterFix: suspend (Location) -> Unit
     ) = withContext(Dispatchers.IO) {
+        if (currentAccuracy in 0.001f..8f) return@withContext
         var bestAcc = if (currentAccuracy > 0f) currentAccuracy else 100f
-        val shouldStop = java.util.concurrent.atomic.AtomicBoolean(false)
+        val doneSignal = CompletableDeferred<Unit>()
         try {
             val fusedClient = try { LocationServices.getFusedLocationProviderClient(context) } catch (_: Throwable) { null }
-            val lm = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
+            val lm = try { context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager } catch (_: Throwable) { null }
 
             val fusedCallback = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
@@ -257,7 +271,7 @@ object LocationHelper {
                                 onBetterFix(loc)
                             }
                             if (bestAcc <= 8f) {
-                                shouldStop.set(true)
+                                doneSignal.complete(Unit)
                             }
                         }
                     }
@@ -273,7 +287,7 @@ object LocationHelper {
                             onBetterFix(loc)
                         }
                         if (bestAcc <= 8f) {
-                            shouldStop.set(true)
+                            doneSignal.complete(Unit)
                         }
                     }
                 }
@@ -283,34 +297,40 @@ object LocationHelper {
                 override fun onProviderDisabled(provider: String) {}
             }
 
-            if (fusedClient != null) {
+            fun startSystemGpsFallback() {
                 try {
-                    val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 300L)
-                        .setMinUpdateIntervalMillis(150L)
-                        .setMaxUpdates(15)
-                        .setDurationMillis(maxWaitMs)
-                        .build()
-                    fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
-                } catch (_: Throwable) {}
-            }
-
-            if (lm != null) {
-                try {
-                    if (lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 300L, 0f, sysListener, Looper.getMainLooper())
+                    if (lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, sysListener, Looper.getMainLooper())
                     }
                 } catch (_: Throwable) {}
             }
 
-            val startTime = System.currentTimeMillis()
-            while (!shouldStop.get() && (System.currentTimeMillis() - startTime) < maxWaitMs) {
-                delay(200L)
+            if (fusedClient != null) {
+                try {
+                    val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                        .setMinUpdateIntervalMillis(350L)
+                        .setMaxUpdates(10)
+                        .setDurationMillis(maxWaitMs)
+                        .build()
+                    fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
+                        .addOnFailureListener { startSystemGpsFallback() }
+                } catch (_: Throwable) {
+                    startSystemGpsFallback()
+                }
+            } else {
+                startSystemGpsFallback()
             }
 
             try {
-                if (fusedClient != null) fusedClient.removeLocationUpdates(fusedCallback)
-                lm?.removeUpdates(sysListener)
-            } catch (_: Throwable) {}
+                withTimeoutOrNull(maxWaitMs) {
+                    doneSignal.await()
+                }
+            } finally {
+                try {
+                    fusedClient?.removeLocationUpdates(fusedCallback)
+                    lm?.removeUpdates(sysListener)
+                } catch (_: Throwable) {}
+            }
         } catch (_: Throwable) {}
     }
 
@@ -358,8 +378,9 @@ object LocationHelper {
 
             candidates.add(fix)
 
-            // Pinpoint accuracy (<= 12m): Excellent fix at the exact spot. Complete immediately.
-            if (fix.accuracy <= 12f) {
+            // Pinpoint accuracy (<= 12m) AND genuinely fresh (<= 10s before trigger): Complete immediately.
+            // Older cached fixes stay in candidates as a fallback without short-circuiting fresh live GPS.
+            if (fix.accuracy <= 12f && ageBeforeTrigger <= 10_000L) {
                 completeWith(fix)
                 return
             }
@@ -390,66 +411,55 @@ object LocationHelper {
             override fun onProviderDisabled(provider: String) {}
         }
 
-        // 1. Request live streaming from Fused Location Provider Client
+        val sysFallbackStarted = java.util.concurrent.atomic.AtomicBoolean(false)
+        fun startSystemLocationFallback() {
+            if (!sysFallbackStarted.compareAndSet(false, true)) return
+            try {
+                if (locationManager != null) {
+                    if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.GPS_PROVIDER,
+                            500L,
+                            0f,
+                            sysListener,
+                            Looper.getMainLooper()
+                        )
+                    }
+                    if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
+                        locationManager.requestLocationUpdates(
+                            LocationManager.NETWORK_PROVIDER,
+                            500L,
+                            0f,
+                            sysListener,
+                            Looper.getMainLooper()
+                        )
+                    }
+                }
+            } catch (_: Throwable) {}
+        }
+
+        // 1. Request live streaming from Fused Location Provider Client (already fuses GPS + Network + Wi-Fi internally)
+        var usedFused = false
         try {
             if (fusedClient != null) {
-                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 250L)
-                    .setMinUpdateIntervalMillis(100L)
+                val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, 500L)
+                    .setMinUpdateIntervalMillis(300L)
                     .setMinUpdateDistanceMeters(0f)
-                    .setMaxUpdates(25)
+                    .setMaxUpdates(12)
                     .setDurationMillis(maxWaitMs)
                     .build()
                 fusedClient.requestLocationUpdates(req, fusedCallback, Looper.getMainLooper())
+                    .addOnFailureListener { startSystemLocationFallback() }
                 fusedClient.getCurrentLocation(Priority.PRIORITY_HIGH_ACCURACY, cts.token)
                     .addOnSuccessListener { loc -> onNewFix(loc) }
+                usedFused = true
             }
         } catch (_: Throwable) {}
 
-        // 2. Request live streaming from Android LocationManager (GPS, Network, Passive, Fused)
-        try {
-            if (locationManager != null) {
-                if (locationManager.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
-                        LocationManager.GPS_PROVIDER,
-                        300L,
-                        0f,
-                        sysListener,
-                        Looper.getMainLooper()
-                    )
-                }
-                if (locationManager.isProviderEnabled(LocationManager.NETWORK_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
-                        LocationManager.NETWORK_PROVIDER,
-                        300L,
-                        0f,
-                        sysListener,
-                        Looper.getMainLooper()
-                    )
-                }
-                if (locationManager.isProviderEnabled(LocationManager.PASSIVE_PROVIDER)) {
-                    locationManager.requestLocationUpdates(
-                        LocationManager.PASSIVE_PROVIDER,
-                        300L,
-                        0f,
-                        sysListener,
-                        Looper.getMainLooper()
-                    )
-                }
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                    try {
-                        if (locationManager.isProviderEnabled(LocationManager.FUSED_PROVIDER)) {
-                            locationManager.requestLocationUpdates(
-                                LocationManager.FUSED_PROVIDER,
-                                300L,
-                                0f,
-                                sysListener,
-                                Looper.getMainLooper()
-                            )
-                        }
-                    } catch (_: Throwable) {}
-                }
-            }
-        } catch (_: Throwable) {}
+        // 2. Fallback to Android LocationManager ONLY when Fused Location Provider is unavailable or fails
+        if (!usedFused) {
+            startSystemLocationFallback()
+        }
 
         // Supervisor coroutine with rapid convergence window:
         // At 800ms: If pinpoint/high accuracy fix (<= 16m) is present, finish immediately.
@@ -655,14 +665,21 @@ object LocationHelper {
     fun startContinuousLocationUpdates(
         context: Context,
         intervalMs: Long = 3000L,
+        priority: Int = Priority.PRIORITY_HIGH_ACCURACY,
+        minDistanceMeters: Float = 2f,
+        maxUpdateDelayMs: Long = 0L,
         onLocationChanged: (Location) -> Unit
     ): LocationCallback? {
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
-            val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-                .setMinUpdateIntervalMillis(intervalMs / 2)
-                .setMinUpdateDistanceMeters(2f)
-                .build()
+            val builder = LocationRequest.Builder(priority, intervalMs)
+                .setMinUpdateIntervalMillis((intervalMs / 2).coerceAtLeast(1000L))
+                .setMinUpdateDistanceMeters(minDistanceMeters)
+                .setWaitForAccurateLocation(false)
+            if (maxUpdateDelayMs > intervalMs) {
+                builder.setMaxUpdateDelayMillis(maxUpdateDelayMs)
+            }
+            val req = builder.build()
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
                     result.lastLocation?.let {
@@ -777,6 +794,17 @@ object LocationHelper {
     ): String = withContext(Dispatchers.IO) {
         if (lat == 0.0 && lng == 0.0) return@withContext formatCoordinates(lat, lng)
 
+        // 0. Check in-memory reverse-geocoding cache to avoid redundant network/radio wakeups
+        val cacheKey = geocodeCacheKey(lat, lng)
+        val nowMs = System.currentTimeMillis()
+        synchronized(geocodeCache) {
+            geocodeCache[cacheKey]?.let { entry ->
+                if ((nowMs - entry.timestampMs) <= GEOCODE_CACHE_TTL_MS) {
+                    return@withContext entry.address
+                }
+            }
+        }
+
         // 1. Try Android System Geocoder
         try {
             if (Geocoder.isPresent()) {
@@ -806,6 +834,9 @@ object LocationHelper {
                     }
                 }
                 if (!geocoderResult.isNullOrBlank()) {
+                    synchronized(geocodeCache) {
+                        geocodeCache[cacheKey] = CachedGeocodeEntry(geocoderResult, System.currentTimeMillis())
+                    }
                     return@withContext geocoderResult
                 }
             }
@@ -847,6 +878,9 @@ object LocationHelper {
                         "$streetWithNumber, $city"
                     } else {
                         streetWithNumber
+                    }
+                    synchronized(geocodeCache) {
+                        geocodeCache[cacheKey] = CachedGeocodeEntry(formatted, System.currentTimeMillis())
                     }
                     return@withContext formatted
                 }
