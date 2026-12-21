@@ -78,7 +78,7 @@ dependencies {
   implementation(libs.androidx.compose.ui.graphics)
   implementation(libs.androidx.compose.ui.tooling.preview)
   implementation(libs.androidx.compose.material.icons.core)
-  implementation(libs.androidx.compose.material.icons.extended)
+  // implementation(libs.androidx.compose.material.icons.extended)
   implementation(libs.androidx.compose.material3)
   implementation(libs.androidx.wear)
   implementation(libs.androidx.wear.compose.material)
@@ -91,47 +91,4 @@ dependencies {
   implementation(libs.kotlinx.coroutines.play.services)
 }
 
-val syncWearReleaseApkToRoot = tasks.register("syncWearReleaseApkToRoot") {
-  doLast {
-    val candidates = listOf(
-      file("build/outputs/apk/release/wear-release.apk"),
-      file("build/intermediates/apk/release/wear-release-unsigned.apk"),
-      file("build/intermediates/apk/release/wear-release.apk")
-    )
-    val src = candidates.firstOrNull { it.exists() && it.length() > 0 }
-    if (src != null) {
-      val buildOutputsDir = file("${rootDir}/.build-outputs")
-      if (buildOutputsDir.exists()) {
-        val destOut = file("${rootDir}/.build-outputs/wear-release.apk")
-        src.copyTo(destOut, overwrite = true)
-        destOut.setReadable(true, false)
-      }
-    }
-  }
-}
-
-val syncWearDebugApkToRoot = tasks.register("syncWearDebugApkToRoot") {
-  doLast {
-    val candidates = listOf(
-      file("build/outputs/apk/debug/wear-debug.apk"),
-      file("build/intermediates/apk/debug/wear-debug.apk")
-    )
-    val src = candidates.firstOrNull { it.exists() && it.length() > 0 }
-    if (src != null) {
-      val buildOutputsDir = file("${rootDir}/.build-outputs")
-      if (buildOutputsDir.exists()) {
-        val destOut = file("${rootDir}/.build-outputs/wear-debug.apk")
-        src.copyTo(destOut, overwrite = true)
-        destOut.setReadable(true, false)
-      }
-    }
-  }
-}
-
-tasks.matching { it.name == "assembleRelease" || it.name == "packageRelease" }.configureEach {
-  finalizedBy(syncWearReleaseApkToRoot)
-}
-
-tasks.matching { it.name == "assembleDebug" || it.name == "packageDebug" }.configureEach {
-  finalizedBy(syncWearDebugApkToRoot)
-}
+// Wear APK is bundled into the phone app via :app:copyWearReleaseApkToAssets.

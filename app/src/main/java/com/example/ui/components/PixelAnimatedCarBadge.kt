@@ -1,11 +1,15 @@
 package com.example.ui.components
 
+import android.content.Context
 import android.graphics.Matrix
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -17,15 +21,25 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.DirectionsCar
 import androidx.compose.material.icons.filled.Pets
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.platform.LocalContext
+import com.example.ui.i18n.LocalAppStrings
+import com.example.ui.model.VehicleType
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.input.pointer.pointerInput
 import com.example.ui.easteregg.CapyCarType
+import com.example.util.HapticHelper
+import kotlin.math.hypot
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.RoundRect
@@ -73,7 +87,7 @@ import kotlin.math.tan
  * of the active Material 3 dynamic color scheme when Dynamic Color Artwork is enabled,
  * and applies clock-style 3D luminance gradients & rich chroma when 3D Hue-Shifted Artwork Depth is enabled.
  */
-private class DynamicArtworkDrawScope(
+internal class DynamicArtworkDrawScope(
     private val delegate: DrawScope,
     private val scheme: ColorScheme,
     private val dynamicEnabled: Boolean,
@@ -85,6 +99,12 @@ private class DynamicArtworkDrawScope(
      * exact, crisp true palette without dynamic theme hue shifting or 3D gradient wash.
      */
     fun withoutDynamicColor(): DrawScope = delegate
+
+    /**
+     * Resolves an olive-sage base artwork color into the active Material 3 dynamic hue
+     * so custom gradient brushes harmonize identically with solid vector paths.
+     */
+    fun resolveColor(color: Color): Color = tint(color)
 
     /**
      * Harmonizes a Capy car badge backdrop gently with the active dynamic color scheme while
@@ -309,6 +329,7 @@ fun PixelAnimatedCarBadge(
     size: Dp = 168.dp,
     style: CarBadgeStyle = CarBadgeStyle.MATERIAL,
     capyVariant: CapyVariant = CapyVariant.BABY,
+    vehicleType: VehicleType = LocalAppStrings.current.vehicleType,
     badgeColor: Color = Color(0xFFB8D19F),
     satelliteColor: Color = Color(0xFFB4C8A2),
     dotColor: Color = Color(0xFFFAF2DC),
@@ -328,12 +349,99 @@ fun PixelAnimatedCarBadge(
         iconColor
     }
     val infiniteTransition = rememberInfiniteTransition(label = "scallopBadgeAnimation")
+    val context = LocalContext.current
+    val resources = context.resources
 
-    // All car badges render via custom vector Canvas drawing; avoid decoding unused density-scaled PNG bitmaps into RAM
-    val evo8Bitmap: ImageBitmap? = null
-    val rangeRoverBitmap: ImageBitmap? = null
-    val lamboBitmap: ImageBitmap? = null
-    val evoXBitmap: ImageBitmap? = null
+    // Persisted toggles for swapping Realistic badges on tap:
+    // Top-Right: Suzuki Swift <-> Black VW Polo;
+    // Bottom-Left: Toyota Auris <-> Toyota Corolla;
+    // Bottom-Right: Toyota Yaris <-> Blue Hyundai i20
+    val badgePrefs = remember(context) {
+        context.getSharedPreferences("pixel_parking_badge_prefs", Context.MODE_PRIVATE)
+    }
+    var usePoloTopRight by remember {
+        mutableStateOf(badgePrefs.getBoolean("realistic_top_right_polo", false))
+    }
+    var useCorollaBottomLeft by remember {
+        mutableStateOf(badgePrefs.getBoolean("realistic_bottom_left_corolla", false))
+    }
+    var useHyundaiBottomRight by remember {
+        mutableStateOf(badgePrefs.getBoolean("realistic_bottom_right_hyundai", false))
+    }
+    val trSwapScale = remember { Animatable(1f) }
+    var trSwapInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(usePoloTopRight) {
+        if (!trSwapInitialized) {
+            trSwapInitialized = true
+        } else {
+            trSwapScale.snapTo(0.84f)
+            trSwapScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+    val blSwapScale = remember { Animatable(1f) }
+    var blSwapInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(useCorollaBottomLeft) {
+        if (!blSwapInitialized) {
+            blSwapInitialized = true
+        } else {
+            blSwapScale.snapTo(0.84f)
+            blSwapScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+    val brSwapScale = remember { Animatable(1f) }
+    var brSwapInitialized by remember { mutableStateOf(false) }
+    LaunchedEffect(useHyundaiBottomRight) {
+        if (!brSwapInitialized) {
+            brSwapInitialized = true
+        } else {
+            brSwapScale.snapTo(0.84f)
+            brSwapScale.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMedium
+                )
+            )
+        }
+    }
+
+    // Load bitmaps only when REALISTIC style is active (zero wasted RAM in Material/Cinematic/Capy)
+    val evo8Bitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_colt) else null
+    }
+    val lamboBitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_auris) else null
+    }
+    val corollaBitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_7) else null
+    }
+    val rangeRoverBitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_swift) else null
+    }
+    val poloBitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_9) else null
+    }
+    val evoXBitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_yaris) else null
+    }
+    val hyundaiI20Bitmap: ImageBitmap? = remember(style, resources) {
+        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_8) else null
+    }
+    val vehicleBitmapColorFilter = remember(colorScheme.primary, dynamicArtworkEnabled) {
+        buildVehicleBitmapColorFilter(colorScheme, dynamicArtworkEnabled)
+    }
 
     // Ultra smooth 1-turn (0 -> 360 deg) clockwise, then 1-turn (360 -> 0 deg) counter-clockwise
     val mainRotationAnim = infiniteTransition.animateFloat(
@@ -383,20 +491,57 @@ fun PixelAnimatedCarBadge(
             .fillMaxWidth()
             .height(size)
             .pointerInput(onCarLongClick, style) {
-                if (onCarLongClick != null && style == CarBadgeStyle.CAPY) {
-                    detectTapGestures(
-                        onLongPress = { offset ->
-                            val cx = this.size.width / 2f
-                            val cy = this.size.height / 2f
-                            val car = when {
-                                offset.x < cx && offset.y < cy -> CapyCarType.HAPPY_CABRIO
-                                offset.x < cx && offset.y >= cy -> CapyCarType.COOL_SUPERCAR
-                                offset.x >= cx && offset.y < cy -> CapyCarType.LUXURY_SUV
-                                else -> CapyCarType.DRIFT_TUNER
+                when {
+                    style == CarBadgeStyle.REALISTIC -> {
+                        detectTapGestures(
+                            onTap = { offset ->
+                                val w = this.size.width.toFloat()
+                                val h = this.size.height.toFloat()
+                                val trX = w / 2f + w * 0.325f
+                                val trY = h / 2f - h * 0.31f
+                                val blX = w / 2f - w * 0.27f
+                                val blY = h / 2f + h * 0.32f
+                                val brX = w / 2f + w * 0.325f
+                                val brY = h / 2f + h * 0.32f
+                                val hitRadius = maxOf(h * 0.24f, 28.dp.toPx())
+                                when {
+                                    hypot(offset.x - trX, offset.y - trY) <= hitRadius -> {
+                                        val next = !usePoloTopRight
+                                        usePoloTopRight = next
+                                        badgePrefs.edit().putBoolean("realistic_top_right_polo", next).apply()
+                                        HapticHelper.performFloorButtonClick(context)
+                                    }
+                                    hypot(offset.x - blX, offset.y - blY) <= hitRadius -> {
+                                        val next = !useCorollaBottomLeft
+                                        useCorollaBottomLeft = next
+                                        badgePrefs.edit().putBoolean("realistic_bottom_left_corolla", next).apply()
+                                        HapticHelper.performFloorButtonClick(context)
+                                    }
+                                    hypot(offset.x - brX, offset.y - brY) <= hitRadius -> {
+                                        val next = !useHyundaiBottomRight
+                                        useHyundaiBottomRight = next
+                                        badgePrefs.edit().putBoolean("realistic_bottom_right_hyundai", next).apply()
+                                        HapticHelper.performFloorButtonClick(context)
+                                    }
+                                }
                             }
-                            onCarLongClick(car)
-                        }
-                    )
+                        )
+                    }
+                    onCarLongClick != null && style == CarBadgeStyle.CAPY -> {
+                        detectTapGestures(
+                            onLongPress = { offset ->
+                                val cx = this.size.width / 2f
+                                val cy = this.size.height / 2f
+                                val car = when {
+                                    offset.x < cx && offset.y < cy -> CapyCarType.HAPPY_CABRIO
+                                    offset.x < cx && offset.y >= cy -> CapyCarType.COOL_SUPERCAR
+                                    offset.x >= cx && offset.y < cy -> CapyCarType.LUXURY_SUV
+                                    else -> CapyCarType.DRIFT_TUNER
+                                }
+                                onCarLongClick(car)
+                            }
+                        )
+                    }
                 }
             },
         contentAlignment = Alignment.Center
@@ -424,27 +569,30 @@ fun PixelAnimatedCarBadge(
             // 6 COMPANION ICONS WITH IDENTICAL SHAPES ACROSS MATERIAL & CINEMATIC MODES
             // =========================================================================
 
-            // 1. Top-Left Squircle Badge: RED Mitsubishi Lancer Evolution VIII (Evo 8)
-            // Rotates 1 turn counter-clockwise, then 1 turn clockwise (car inside stays still)
+            // 1. Top-Left Squircle Badge
             val tlCenter = Offset(center.x - w * 0.325f, center.y - h * 0.31f)
             drawEvo8Badge(
                 center = tlCenter,
                 width = h * 0.35f,
                 height = h * 0.35f,
                 style = style,
+                vehicleType = vehicleType,
                 photoBitmap = evo8Bitmap,
+                bitmapColorFilter = vehicleBitmapColorFilter,
                 rotation = brTlShapeRotation
             )
 
-            // 2. Bottom-Left 8-Lobed Wavy Scallop Badge: Lamborghini (Low Wedge Supercar)
-            // Rotates 1 turn clockwise, then 1 turn counter-clockwise (car inside stays still)
+            // 2. Bottom-Left 8-Lobed Wavy Scallop Badge (tap in REALISTIC mode toggles Toyota Auris <-> Toyota Corolla)
             val blCenter = Offset(center.x - w * 0.27f, center.y + h * 0.32f)
             drawLamborghiniBadge(
                 center = blCenter,
                 radius = h * 0.185f,
                 style = style,
-                photoBitmap = lamboBitmap,
-                rotation = trBlShapeRotation
+                vehicleType = vehicleType,
+                photoBitmap = if (useCorollaBottomLeft) (corollaBitmap ?: lamboBitmap) else lamboBitmap,
+                bitmapColorFilter = vehicleBitmapColorFilter,
+                rotation = trBlShapeRotation,
+                swapScale = blSwapScale.value
             )
 
             // 3. Far-Left Rounded Star Polygon (15.dp corner radius on each point)
@@ -459,27 +607,33 @@ fun PixelAnimatedCarBadge(
                 rotation = -trBlShapeRotation * 1.3f
             )
 
-            // 4. Top-Right Organic Pebble Badge: Black Range Rover (Upright Luxury SUV)
-            // Rotates 1 turn clockwise, then 1 turn counter-clockwise (car inside stays still)
+            // 4. Top-Right Organic Pebble Badge (tap in REALISTIC mode toggles Suzuki Swift <-> VW Polo)
             val trCenter = Offset(center.x + w * 0.325f, center.y - h * 0.31f)
             drawRangeRoverBadge(
                 center = trCenter,
                 width = h * 0.35f,
                 height = h * 0.35f,
                 style = style,
-                photoBitmap = rangeRoverBitmap,
-                rotation = trBlShapeRotation
+                vehicleType = vehicleType,
+                photoBitmap = if (usePoloTopRight) (poloBitmap ?: rangeRoverBitmap) else rangeRoverBitmap,
+                bitmapColorFilter = vehicleBitmapColorFilter,
+                rotation = trBlShapeRotation,
+                isPolo = usePoloTopRight,
+                swapScale = trSwapScale.value
             )
 
-            // 5. Bottom-Right 4-Petal Clover Badge: BLUE Mitsubishi Lancer Evolution X (Evo X)
-            // Rotates 1 turn counter-clockwise, then 1 turn clockwise (car inside stays still)
+            // 5. Bottom-Right 4-Petal Clover Badge (tap in REALISTIC mode toggles Toyota Yaris <-> Blue Hyundai i20)
             val brCenter = Offset(center.x + w * 0.325f, center.y + h * 0.32f)
             drawEvoXBadge(
                 center = brCenter,
                 radius = h * 0.185f,
                 style = style,
-                photoBitmap = evoXBitmap,
-                rotation = brTlShapeRotation
+                vehicleType = vehicleType,
+                photoBitmap = if (useHyundaiBottomRight) (hyundaiI20Bitmap ?: evoXBitmap) else evoXBitmap,
+                bitmapColorFilter = vehicleBitmapColorFilter,
+                rotation = brTlShapeRotation,
+                isHyundai = useHyundaiBottomRight,
+                swapScale = brSwapScale.value
             )
 
             // 6. Far-Right Satellite Dot
@@ -557,8 +711,12 @@ fun PixelAnimatedCarBadge(
             }
         } else {
             Icon(
-                imageVector = Icons.Default.DirectionsCar,
-                contentDescription = "Car",
+                imageVector = if (vehicleType.isMotorcycleOnly) {
+                    Icons.Default.TwoWheeler
+                } else {
+                    Icons.Default.DirectionsCar
+                },
+                contentDescription = if (vehicleType.isMotorcycleOnly) "Motorcycle" else "Car",
                 tint = effectiveIconColor,
                 modifier = Modifier.size(size * 0.28f)
             )
@@ -1535,7 +1693,9 @@ private fun DrawScope.drawEvo8Badge(
     width: Float,
     height: Float,
     style: CarBadgeStyle,
+    vehicleType: VehicleType = VehicleType.CAR,
     photoBitmap: ImageBitmap?,
+    bitmapColorFilter: ColorFilter? = null,
     rotation: Float = 0f
 ) {
     val left = center.x - width / 2f
@@ -1555,17 +1715,46 @@ private fun DrawScope.drawEvo8Badge(
     }
     val squirclePath = baseSquircle.rotated(rotation, center)
 
-    if (style == CarBadgeStyle.CAPY) {
-        clipPath(squirclePath) {
-            drawCapyHappyCar(center, width, height, left, top, squirclePath)
-        }
-    } else if (style == CarBadgeStyle.CINEMATIC) {
-        clipPath(squirclePath) {
-            drawToyotaYarisCinematic(center, width, height, left, top, squirclePath)
-        }
-    } else {
-        clipPath(squirclePath) {
-            drawEvo8Material(center, width, height, left, top, squirclePath)
+    // Slot 0 (Top-Left): Car for CAR & BOTH, Motorcycle for MOTORCYCLE-only
+    val showMoto = vehicleType == VehicleType.MOTORCYCLE
+
+    if (style == CarBadgeStyle.REALISTIC && photoBitmap != null) {
+        drawBadgeVehicleBitmap(
+            center = center,
+            containerPath = squirclePath,
+            slot = 0,
+            bitmap = photoBitmap,
+            targetWidthPx = width * 0.90f,
+            verticalOffsetPx = height * 0.02f,
+            colorFilter = bitmapColorFilter,
+            clipToContainer = true
+        )
+        return
+    }
+
+    clipPath(squirclePath) {
+        when (style) {
+            CarBadgeStyle.CAPY -> {
+                if (showMoto) {
+                    drawCapyMotorcycleBadge(center, width, height, squirclePath, slot = 0)
+                } else {
+                    drawCapyHappyCar(center, width, height, left, top, squirclePath)
+                }
+            }
+            CarBadgeStyle.CINEMATIC -> {
+                if (showMoto) {
+                    drawCinematicMotorcycleBadge(center, width, height, squirclePath, slot = 0)
+                } else {
+                    drawToyotaYarisCinematic(center, width, height, left, top, squirclePath)
+                }
+            }
+            else -> {
+                if (showMoto) {
+                    drawMaterialMotorcycleBadge(center, width, height, squirclePath, slot = 0)
+                } else {
+                    drawMaterialSportsCoupeBadge(center, width, height, squirclePath)
+                }
+            }
         }
     }
 }
@@ -1962,8 +2151,11 @@ private fun DrawScope.drawLamborghiniBadge(
     center: Offset,
     radius: Float,
     style: CarBadgeStyle,
+    vehicleType: VehicleType = VehicleType.CAR,
     photoBitmap: ImageBitmap?,
-    rotation: Float = 0f
+    bitmapColorFilter: ColorFilter? = null,
+    rotation: Float = 0f,
+    swapScale: Float = 1f
 ) {
     val baseContainerPath = createScallopPath(
         center = center,
@@ -1973,17 +2165,47 @@ private fun DrawScope.drawLamborghiniBadge(
     )
     val containerPath = baseContainerPath.rotated(rotation, center)
 
-    if (style == CarBadgeStyle.CAPY) {
-        clipPath(containerPath) {
-            drawCapyCoolGlassesCar(center, radius, containerPath)
-        }
-    } else if (style == CarBadgeStyle.CINEMATIC) {
-        clipPath(containerPath) {
-            drawFerrariF40Cinematic(center, radius, containerPath)
-        }
-    } else {
-        clipPath(containerPath) {
-            drawLamborghiniMaterial(center, radius, containerPath)
+    // Slot 1 (Bottom-Left): Motorcycle for MOTORCYCLE & BOTH (50/50 mix), Car for CAR-only
+    val showMoto = vehicleType != VehicleType.CAR
+    val diameter = radius * 1.88f
+
+    if (style == CarBadgeStyle.REALISTIC && photoBitmap != null) {
+        drawBadgeVehicleBitmap(
+            center = center,
+            containerPath = containerPath,
+            slot = 1,
+            bitmap = photoBitmap,
+            targetWidthPx = radius * 1.56f * swapScale,
+            verticalOffsetPx = radius * 0.03f,
+            colorFilter = bitmapColorFilter,
+            clipToContainer = true
+        )
+        return
+    }
+
+    clipPath(containerPath) {
+        when (style) {
+            CarBadgeStyle.CAPY -> {
+                if (showMoto) {
+                    drawCapyMotorcycleBadge(center, diameter, diameter, containerPath, slot = 1, scaleMultiplier = 0.96f)
+                } else {
+                    drawCapyCoolGlassesCar(center, radius, containerPath)
+                }
+            }
+            CarBadgeStyle.CINEMATIC -> {
+                if (showMoto) {
+                    drawCinematicMotorcycleBadge(center, diameter, diameter, containerPath, slot = 1, scaleMultiplier = 0.96f)
+                } else {
+                    drawFerrariF40Cinematic(center, radius, containerPath)
+                }
+            }
+            else -> {
+                if (showMoto) {
+                    drawMaterialMotorcycleBadge(center, diameter, diameter, containerPath, slot = 1, scaleMultiplier = 0.96f)
+                } else {
+                    drawMaterialCityHatchBadge(center, radius, containerPath)
+                }
+            }
         }
     }
 }
@@ -2218,8 +2440,12 @@ private fun DrawScope.drawRangeRoverBadge(
     width: Float,
     height: Float,
     style: CarBadgeStyle,
+    vehicleType: VehicleType = VehicleType.CAR,
     photoBitmap: ImageBitmap?,
-    rotation: Float = 0f
+    bitmapColorFilter: ColorFilter? = null,
+    rotation: Float = 0f,
+    isPolo: Boolean = false,
+    swapScale: Float = 1f
 ) {
     val basePebblePath = Path().apply {
         val rx = width / 2f
@@ -2232,17 +2458,46 @@ private fun DrawScope.drawRangeRoverBadge(
     }
     val pebblePath = basePebblePath.rotated(rotation, center)
 
-    if (style == CarBadgeStyle.CAPY) {
-        clipPath(pebblePath) {
-            drawCapyTintedWindowSUV(center, width, height, pebblePath)
-        }
-    } else if (style == CarBadgeStyle.CINEMATIC) {
-        clipPath(pebblePath) {
-            drawSupraMK4Cinematic(center, width, height, pebblePath)
-        }
-    } else {
-        clipPath(pebblePath) {
-            drawRangeRoverMaterial(center, width, height, pebblePath)
+    // Slot 2 (Top-Right): Motorcycle for MOTORCYCLE & BOTH (50/50 mix), Car for CAR-only
+    val showMoto = vehicleType != VehicleType.CAR
+
+    if (style == CarBadgeStyle.REALISTIC && photoBitmap != null) {
+        drawBadgeVehicleBitmap(
+            center = center,
+            containerPath = pebblePath,
+            slot = 2,
+            bitmap = photoBitmap,
+            targetWidthPx = width * (if (isPolo) 0.80f else 0.80f) * swapScale,
+            verticalOffsetPx = height * (if (isPolo) -0.01f else 0.02f),
+            colorFilter = bitmapColorFilter,
+            clipToContainer = true
+        )
+        return
+    }
+
+    clipPath(pebblePath) {
+        when (style) {
+            CarBadgeStyle.CAPY -> {
+                if (showMoto) {
+                    drawCapyMotorcycleBadge(center, width, height, pebblePath, slot = 2)
+                } else {
+                    drawCapyTintedWindowSUV(center, width, height, pebblePath)
+                }
+            }
+            CarBadgeStyle.CINEMATIC -> {
+                if (showMoto) {
+                    drawCinematicMotorcycleBadge(center, width, height, pebblePath, slot = 2)
+                } else {
+                    drawSupraMK4Cinematic(center, width, height, pebblePath)
+                }
+            }
+            else -> {
+                if (showMoto) {
+                    drawMaterialMotorcycleBadge(center, width, height, pebblePath, slot = 2)
+                } else {
+                    drawMaterialOffroadSuvBadge(center, width, height, pebblePath)
+                }
+            }
         }
     }
 }
@@ -2469,8 +2724,12 @@ private fun DrawScope.drawEvoXBadge(
     center: Offset,
     radius: Float,
     style: CarBadgeStyle,
+    vehicleType: VehicleType = VehicleType.CAR,
     photoBitmap: ImageBitmap?,
-    rotation: Float = 0f
+    bitmapColorFilter: ColorFilter? = null,
+    rotation: Float = 0f,
+    isHyundai: Boolean = false,
+    swapScale: Float = 1f
 ) {
     val baseCloverPath = createScallopPath(
         center = center,
@@ -2480,17 +2739,47 @@ private fun DrawScope.drawEvoXBadge(
     )
     val cloverPath = baseCloverPath.rotated(rotation, center)
 
-    if (style == CarBadgeStyle.CAPY) {
-        clipPath(cloverPath) {
-            drawCapyDriftingCar(center, radius, cloverPath)
-        }
-    } else if (style == CarBadgeStyle.CINEMATIC) {
-        clipPath(cloverPath) {
-            drawSkylineR34Cinematic(center, radius, cloverPath)
-        }
-    } else {
-        clipPath(cloverPath) {
-            drawEvoXMaterial(center, radius, cloverPath)
+    // Slot 3 (Bottom-Right): Car for CAR & BOTH (50/50 mix), Motorcycle for MOTORCYCLE-only
+    val showMoto = vehicleType == VehicleType.MOTORCYCLE
+    val diameter = radius * 1.76f
+
+    if (style == CarBadgeStyle.REALISTIC && photoBitmap != null) {
+        drawBadgeVehicleBitmap(
+            center = center,
+            containerPath = cloverPath,
+            slot = 3,
+            bitmap = photoBitmap,
+            targetWidthPx = radius * (if (isHyundai) 1.56f else 1.52f) * swapScale,
+            verticalOffsetPx = radius * (if (isHyundai) -0.04f else 0.03f),
+            colorFilter = bitmapColorFilter,
+            clipToContainer = true
+        )
+        return
+    }
+
+    clipPath(cloverPath) {
+        when (style) {
+            CarBadgeStyle.CAPY -> {
+                if (showMoto) {
+                    drawCapyMotorcycleBadge(center, diameter, diameter, cloverPath, slot = 3, scaleMultiplier = 0.92f)
+                } else {
+                    drawCapyDriftingCar(center, radius, cloverPath)
+                }
+            }
+            CarBadgeStyle.CINEMATIC -> {
+                if (showMoto) {
+                    drawCinematicMotorcycleBadge(center, diameter, diameter, cloverPath, slot = 3, scaleMultiplier = 0.92f)
+                } else {
+                    drawSkylineR34Cinematic(center, radius, cloverPath)
+                }
+            }
+            else -> {
+                if (showMoto) {
+                    drawMaterialMotorcycleBadge(center, diameter, diameter, cloverPath, slot = 3, scaleMultiplier = 0.92f)
+                } else {
+                    drawMaterialHotHatchBadge(center, radius, cloverPath)
+                }
+            }
         }
     }
 }

@@ -980,6 +980,15 @@ fun SettingsScreen(
             }
         }
 
+        item {
+            WavyDivider(
+                color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.4f),
+                waveLength = 36f,
+                amplitude = 9f,
+                thickness = 6f
+            )
+        }
+
         // ==========================================
         // 3. CAR ARTWORK STYLE / ΣΤΙΛ ΓΡΑΦΙΚΩΝ ΑΥΤΟΚΙΝΗΤΩΝ
         // ==========================================
@@ -1010,7 +1019,11 @@ fun SettingsScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 Icon(
-                                    Icons.Default.DirectionsCar,
+                                    imageVector = if (currentVehicleType.isMotorcycleOnly) {
+                                        Icons.Default.TwoWheeler
+                                    } else {
+                                        Icons.Default.DirectionsCar
+                                    },
                                     contentDescription = null,
                                     tint = MaterialTheme.colorScheme.onSurface,
                                     modifier = Modifier.size(28.dp)
@@ -1035,33 +1048,58 @@ fun SettingsScreen(
 
                     Spacer(modifier = Modifier.height(14.dp))
 
-                    // Chip switcher: Material Style vs Cinematic vs Capy (if enabled in dev settings)
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        ThemeOptionChip(
-                            title = strings.carBadgeStyleMaterial,
-                            icon = Icons.Default.Palette,
-                            isSelected = currentCarBadgeStyle == CarBadgeStyle.MATERIAL,
-                            onClick = { viewModel.setCarBadgeStyle(CarBadgeStyle.MATERIAL) },
-                            modifier = Modifier.weight(1f)
-                        )
-                        ThemeOptionChip(
-                            title = strings.carBadgeStyleCinematic,
-                            icon = Icons.Default.AutoAwesome,
-                            isSelected = currentCarBadgeStyle == CarBadgeStyle.CINEMATIC,
-                            onClick = { viewModel.setCarBadgeStyle(CarBadgeStyle.CINEMATIC) },
-                            modifier = Modifier.weight(1f)
-                        )
+                    // Build active style options: Realistic is only shown when Car (or Both) is selected
+                    val styleOptions = buildList {
+                        add(Triple(CarBadgeStyle.MATERIAL, strings.carBadgeStyleMaterial, Icons.Default.Palette))
+                        add(Triple(CarBadgeStyle.CINEMATIC, strings.carBadgeStyleCinematic, Icons.Default.AutoAwesome))
+                        if (currentVehicleType.includesCar) {
+                            add(Triple(CarBadgeStyle.REALISTIC, strings.carBadgeStyleRealistic, Icons.Default.DirectionsCar))
+                        }
                         if (isDevCapyCarsEnabled) {
-                            ThemeOptionChip(
-                                title = strings.carBadgeStyleCapy,
-                                icon = Icons.Default.Pets,
-                                isSelected = currentCarBadgeStyle == CarBadgeStyle.CAPY,
-                                onClick = { viewModel.setCarBadgeStyle(CarBadgeStyle.CAPY) },
-                                modifier = Modifier.weight(1f)
-                            )
+                            add(Triple(CarBadgeStyle.CAPY, strings.carBadgeStyleCapy, Icons.Default.Pets))
+                        }
+                    }
+
+                    if (styleOptions.size == 4) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            styleOptions.chunked(2).forEach { rowItems ->
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                ) {
+                                    rowItems.forEach { (badgeStyle, label, iconVec) ->
+                                        ThemeOptionChip(
+                                            title = label,
+                                            icon = iconVec,
+                                            isSelected = currentCarBadgeStyle == badgeStyle,
+                                            onClick = { viewModel.setCarBadgeStyle(badgeStyle) },
+                                            modifier = Modifier
+                                                .weight(1f)
+                                                .testTag("car_style_${badgeStyle.name.lowercase()}")
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            styleOptions.forEach { (badgeStyle, label, iconVec) ->
+                                ThemeOptionChip(
+                                    title = label,
+                                    icon = iconVec,
+                                    isSelected = currentCarBadgeStyle == badgeStyle,
+                                    onClick = { viewModel.setCarBadgeStyle(badgeStyle) },
+                                    modifier = Modifier
+                                        .weight(1f)
+                                        .testTag("car_style_${badgeStyle.name.lowercase()}")
+                                )
+                            }
                         }
                     }
 
@@ -2031,7 +2069,9 @@ private fun ThemeOptionChip(
                 text = title,
                 fontSize = 12.sp,
                 fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
-                color = contentColor
+                color = contentColor,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
             )
         }
     }

@@ -892,12 +892,6 @@ fun PixelFloatingBottomNavBar(
                                     interactionSource = interactionSource,
                                     indication = ripple(bounded = true, color = if (isSelected) navSelectedContent else navSelectedBg)
                                 ) {
-                                    when (item.tab) {
-                                        AppTab.DASHBOARD -> animTriggerDashboard.intValue++
-                                        AppTab.COMPASS_RADAR -> animTriggerRadar.intValue++
-                                        AppTab.HISTORY -> animTriggerHistory.intValue++
-                                        else -> {}
-                                    }
                                     onSelectTab(item.tab)
                                 }
                                 .testTag(item.testTag)
@@ -986,7 +980,6 @@ fun PixelFloatingBottomNavBar(
                     .navBarRealisticShadow(isDark = isDark)
                     .size(48.dp)
                     .clickable {
-                        animTriggerSettings.intValue++
                         onSelectTab(AppTab.SETTINGS)
                     }
                     .testTag("nav_settings")

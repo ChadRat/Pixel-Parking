@@ -371,6 +371,7 @@ fun EmptyParkingStateCard(
                 size = 176.dp,
                 style = carBadgeStyle,
                 capyVariant = capyVariant,
+                vehicleType = strings.vehicleType,
                 onCarLongClick = if (carBadgeStyle == com.example.ui.components.CarBadgeStyle.CAPY) onCarLongClick else null
             )
 

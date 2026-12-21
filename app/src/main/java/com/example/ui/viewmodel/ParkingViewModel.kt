@@ -107,7 +107,13 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     private val _carBadgeStyle = MutableStateFlow(
         try {
-            CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
+            val saved = CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
+            val savedVehicleType = com.example.ui.model.VehicleTypePrefs.getVehicleType(application)
+            if (saved == CarBadgeStyle.REALISTIC && !savedVehicleType.includesCar) {
+                CarBadgeStyle.MATERIAL
+            } else {
+                saved
+            }
         } catch (_: Exception) {
             CarBadgeStyle.MATERIAL
         }
@@ -266,8 +272,15 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     )
     val isImageCompressionEnabled: StateFlow<Boolean> = _isImageCompressionEnabled.asStateFlow()
 
-    // Capy Cars Option in Developer Options (Default enabled)
-    private val _isDevCapyCarsEnabled = MutableStateFlow(prefs.getBoolean("dev_capy_cars_enabled", true))
+    // Capy Cars Option in Developer Options (Default disabled; preserved if user already manually enabled it)
+    private fun resolveDevCapyCarsEnabled(): Boolean {
+        if (prefs.contains("dev_capy_cars_enabled")) {
+            return prefs.getBoolean("dev_capy_cars_enabled", false)
+        }
+        return prefs.getString("car_badge_style", null) == CarBadgeStyle.CAPY.name
+    }
+
+    private val _isDevCapyCarsEnabled = MutableStateFlow(resolveDevCapyCarsEnabled())
     val isDevCapyCarsEnabled: StateFlow<Boolean> = _isDevCapyCarsEnabled.asStateFlow()
 
     // Capy Car Game Easter Egg Option in Developer Options (Default disabled)
@@ -495,6 +508,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         val changed = _vehicleType.value != type
         com.example.ui.model.VehicleTypePrefs.saveVehicleType(getApplication(), type)
         _vehicleType.value = type
+        if (!type.includesCar && _carBadgeStyle.value == CarBadgeStyle.REALISTIC) {
+            setCarBadgeStyle(CarBadgeStyle.MATERIAL)
+        }
         _isVehicleSelectionFirstTime.value = false
         _showVehicleSelection.value = false
         if (changed) {
@@ -980,8 +996,13 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
 
     fun setCarBadgeStyle(style: CarBadgeStyle) {
-        _carBadgeStyle.value = style
-        prefs.edit().putString("car_badge_style", style.name).apply()
+        val effectiveStyle = if (style == CarBadgeStyle.REALISTIC && !_vehicleType.value.includesCar) {
+            CarBadgeStyle.MATERIAL
+        } else {
+            style
+        }
+        _carBadgeStyle.value = effectiveStyle
+        prefs.edit().putString("car_badge_style", effectiveStyle.name).apply()
     }
 
     fun setCapyVariant(variant: CapyVariant) {
@@ -2485,7 +2506,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         updateDaytimeState()
         _dynamicColor.value = prefs.getBoolean("dynamic_color", true)
         _carBadgeStyle.value = try {
-            CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
+            val loaded = CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
+            if (loaded == CarBadgeStyle.REALISTIC && !_vehicleType.value.includesCar) {
+                CarBadgeStyle.MATERIAL
+            } else {
+                loaded
+            }
         } catch (_: Exception) {
             CarBadgeStyle.MATERIAL
         }
@@ -2538,7 +2564,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             com.example.util.SpotPhotoStorage.KEY_IMAGE_COMPRESSION_ENABLED,
             com.example.util.SpotPhotoStorage.DEFAULT_IMAGE_COMPRESSION_ENABLED
         )
-        _isDevCapyCarsEnabled.value = prefs.getBoolean("dev_capy_cars_enabled", true)
+        _isDevCapyCarsEnabled.value = resolveDevCapyCarsEnabled()
         _isDevCapyGameEnabled.value = prefs.getBoolean("dev_capy_game_enabled", false)
         _isDevGeofenceAfterBtEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_ALLOW_GEOFENCE_AFTER_BT, false)
         _isDevBtWalkAwayDedupEnabled.value = autoParkPrefs.getBoolean(com.example.geofence.GeofenceManager.KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED, false)

@@ -186,23 +186,6 @@ tasks.matching { (it.name.startsWith("merge") || it.name.startsWith("generate"))
   dependsOn(copyWearReleaseApkToAssets)
 }
 
-val syncAppReleaseApkToRoot = tasks.register("syncAppReleaseApkToRoot") {
-  doLast {
-    val candidates = listOf(
-      file("build/outputs/apk/release/app-release.apk"),
-      file("build/intermediates/apk/release/app-release.apk")
-    )
-    val src = candidates.firstOrNull { it.exists() && it.length() > 0 }
-    if (src != null) {
-      val buildOutputsDir = file("${rootDir}/.build-outputs")
-      if (buildOutputsDir.exists()) {
-        src.copyTo(file("${rootDir}/.build-outputs/app-release.apk"), overwrite = true)
-        src.copyTo(file("${rootDir}/.build-outputs/release.apk"), overwrite = true)
-      }
-    }
-  }
-}
-
 val syncAppDebugApkToRoot = tasks.register("syncAppDebugApkToRoot") {
   doLast {
     listOf(
@@ -216,6 +199,10 @@ val syncAppDebugApkToRoot = tasks.register("syncAppDebugApkToRoot") {
       val f = file("${rootDir}/$extraName")
       if (f.exists()) f.delete()
     }
+    val buildOutputsDir = file("${rootDir}/.build-outputs")
+    if (buildOutputsDir.exists()) {
+      buildOutputsDir.deleteRecursively()
+    }
     val candidates = listOf(
       file("build/outputs/apk/debug/app-debug.apk"),
       file("build/intermediates/apk/debug/app-debug.apk")
@@ -223,17 +210,8 @@ val syncAppDebugApkToRoot = tasks.register("syncAppDebugApkToRoot") {
     val src = candidates.firstOrNull { it.exists() && it.length() > 0 }
     if (src != null) {
       src.copyTo(file("${rootDir}/app-debug.apk"), overwrite = true)
-      val buildOutputsDir = file("${rootDir}/.build-outputs")
-      if (buildOutputsDir.exists()) {
-        src.copyTo(file("${rootDir}/.build-outputs/app-debug.apk"), overwrite = true)
-        src.copyTo(file("${rootDir}/.build-outputs/debug.apk"), overwrite = true)
-      }
     }
   }
-}
-
-tasks.matching { it.name == "assembleRelease" || it.name == "packageRelease" }.configureEach {
-  finalizedBy(syncAppReleaseApkToRoot)
 }
 
 tasks.matching { it.name == "assembleDebug" || it.name == "packageDebug" }.configureEach {

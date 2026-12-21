@@ -181,6 +181,7 @@ data class AppStrings(
     val carBadgeStyleSubtitle: String,
     val carBadgeStyleMaterial: String,
     val carBadgeStyleCinematic: String,
+    val carBadgeStyleRealistic: String = "Realistic",
     val carBadgeStyleCapy: String = "Capy",
     val capyVariantTitle: String = "Capybara Model",
     val capyVariantSubtitle: String = "Choose between the baby or adult capybara",
@@ -439,9 +440,9 @@ data class AppStrings(
     val vehicleSelectionPill: String get() = if (languageSection == "Γλώσσα") "Επιλογή Οχήματος" else "Vehicle Selection"
     val vehicleSelectionTitle: String get() = if (languageSection == "Γλώσσα") "Τι οδηγείτε σήμερα;" else "What do you drive today?"
     val vehicleSelectionSubtitle: String get() = if (languageSection == "Γλώσσα") {
-        "Επιλέξτε αν οδηγείτε αυτοκίνητο ή μοτοσυκλέτα για την καταγραφή της στάθμευσής σας."
+        "Επιλέξτε αν οδηγείτε αυτοκίνητο, μοτοσυκλέτα ή και τα δύο."
     } else {
-        "Choose whether you drive a car or a motorcycle for recording your parking."
+        "Choose whether you drive a car, a motorcycle or both."
     }
     val vehicleSelectionMultiSelectHint: String get() = if (languageSection == "Γλώσσα") {
         "Μπορείτε να επιλέξετε ένα ή και τα δύο"
@@ -758,6 +759,7 @@ val EnglishStrings = AppStrings(
     carBadgeStyleSubtitle = "Choose between minimalist flat vectors or dynamic cinematic illustrations",
     carBadgeStyleMaterial = "Material",
     carBadgeStyleCinematic = "Cinematic",
+    carBadgeStyleRealistic = "Realistic",
     carBadgeStyleCapy = "Capy",
     capyVariantTitle = "Capybara Model",
     capyVariantSubtitle = "Choose between the baby or adult capybara",
@@ -944,6 +946,7 @@ val GreekStrings = AppStrings(
     carBadgeStyleSubtitle = "Επιλέξτε ανάμεσα σε λιτά διανυσματικά γραφικά Material ή δυναμική κινηματογραφική απεικόνιση",
     carBadgeStyleMaterial = "Material",
     carBadgeStyleCinematic = "Κινηματογραφικό",
+    carBadgeStyleRealistic = "Ρεαλιστικό",
     carBadgeStyleCapy = "Capy",
     capyVariantTitle = "Εμφάνιση Capybara",
     capyVariantSubtitle = "Επιλέξτε ανάμεσα σε μωρό ή ενήλικο Capybara",
