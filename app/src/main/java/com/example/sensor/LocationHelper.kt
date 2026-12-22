@@ -40,6 +40,11 @@ object LocationHelper {
     private const val KEY_PERSISTED_LAT = "persisted_lat"
     private const val KEY_PERSISTED_LNG = "persisted_lng"
     private const val KEY_PERSISTED_ALT = "persisted_alt"
+    private const val KEY_PERSISTED_LAT_BITS = "persisted_lat_bits64"
+    private const val KEY_PERSISTED_LNG_BITS = "persisted_lng_bits64"
+    private const val KEY_PERSISTED_ALT_BITS = "persisted_alt_bits64"
+    private const val KEY_PERSISTED_LAT_FREF = "persisted_lat_fref"
+    private const val KEY_PERSISTED_LNG_FREF = "persisted_lng_fref"
     private const val KEY_PERSISTED_ACC = "persisted_acc"
     private const val KEY_PERSISTED_TIME = "persisted_time"
 
@@ -77,11 +82,18 @@ object LocationHelper {
         if (loc.latitude == 0.0 && loc.longitude == 0.0) return
         lastKnownLocation = loc
         try {
+            val latFloat = loc.latitude.toFloat()
+            val lngFloat = loc.longitude.toFloat()
             context.getSharedPreferences(PREFS_LOCATION, Context.MODE_PRIVATE)
                 .edit()
-                .putFloat(KEY_PERSISTED_LAT, loc.latitude.toFloat())
-                .putFloat(KEY_PERSISTED_LNG, loc.longitude.toFloat())
+                .putFloat(KEY_PERSISTED_LAT, latFloat)
+                .putFloat(KEY_PERSISTED_LNG, lngFloat)
                 .putFloat(KEY_PERSISTED_ALT, loc.altitude.toFloat())
+                .putLong(KEY_PERSISTED_LAT_BITS, java.lang.Double.doubleToRawLongBits(loc.latitude))
+                .putLong(KEY_PERSISTED_LNG_BITS, java.lang.Double.doubleToRawLongBits(loc.longitude))
+                .putLong(KEY_PERSISTED_ALT_BITS, java.lang.Double.doubleToRawLongBits(loc.altitude))
+                .putFloat(KEY_PERSISTED_LAT_FREF, latFloat)
+                .putFloat(KEY_PERSISTED_LNG_FREF, lngFloat)
                 .putFloat(KEY_PERSISTED_ACC, loc.accuracy)
                 .putLong(KEY_PERSISTED_TIME, if (loc.time > 0) loc.time else System.currentTimeMillis())
                 .apply()
@@ -91,13 +103,31 @@ object LocationHelper {
     fun getPersistedLocation(context: Context): Location? {
         return try {
             val prefs = context.getSharedPreferences(PREFS_LOCATION, Context.MODE_PRIVATE)
-            val lat = prefs.getFloat(KEY_PERSISTED_LAT, 0f).toDouble()
-            val lng = prefs.getFloat(KEY_PERSISTED_LNG, 0f).toDouble()
+            if (!prefs.contains(KEY_PERSISTED_LAT) && !prefs.contains(KEY_PERSISTED_LAT_BITS)) return null
+            val latFloat = prefs.getFloat(KEY_PERSISTED_LAT, 0f)
+            val lngFloat = prefs.getFloat(KEY_PERSISTED_LNG, 0f)
+            val latRef = prefs.getFloat(KEY_PERSISTED_LAT_FREF, Float.NaN)
+            val lngRef = prefs.getFloat(KEY_PERSISTED_LNG_FREF, Float.NaN)
+            val lat = if (!latRef.isNaN() && latFloat == latRef && prefs.contains(KEY_PERSISTED_LAT_BITS)) {
+                java.lang.Double.longBitsToDouble(prefs.getLong(KEY_PERSISTED_LAT_BITS, 0L))
+            } else {
+                latFloat.toDouble()
+            }
+            val lng = if (!lngRef.isNaN() && lngFloat == lngRef && prefs.contains(KEY_PERSISTED_LNG_BITS)) {
+                java.lang.Double.longBitsToDouble(prefs.getLong(KEY_PERSISTED_LNG_BITS, 0L))
+            } else {
+                lngFloat.toDouble()
+            }
+            val alt = if (prefs.contains(KEY_PERSISTED_ALT_BITS)) {
+                java.lang.Double.longBitsToDouble(prefs.getLong(KEY_PERSISTED_ALT_BITS, 0L))
+            } else {
+                prefs.getFloat(KEY_PERSISTED_ALT, 0f).toDouble()
+            }
             if (lat != 0.0 || lng != 0.0) {
                 Location("persisted_cache").apply {
                     latitude = lat
                     longitude = lng
-                    altitude = prefs.getFloat(KEY_PERSISTED_ALT, 0f).toDouble()
+                    altitude = alt
                     accuracy = prefs.getFloat(KEY_PERSISTED_ACC, 15f)
                     time = prefs.getLong(KEY_PERSISTED_TIME, System.currentTimeMillis())
                 }
@@ -123,7 +153,7 @@ object LocationHelper {
     ): Location? = withContext(Dispatchers.IO) {
         val now = System.currentTimeMillis()
 
-        // 1. Fast Check: If Fused Location Provider has an ultra-recent, accurate fix from driving (<= 25s, <= 15m), return immediately
+        // 1. Fast Check: If Fused Location Provider has an ultra-recent, accurate stationary fix (<= 8s, <= 15m), return immediately
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
             val fusedLast = withTimeoutOrNull(400L) {
@@ -135,10 +165,11 @@ object LocationHelper {
             }
             if (fusedLast != null && (fusedLast.latitude != 0.0 || fusedLast.longitude != 0.0)) {
                 val age = now - fusedLast.time
-                val isRecent = age in 0..8_000L
+                // Allow -5s tolerance for GNSS satellite UTC clock vs system wall-clock skew
+                val isRecent = age in -5_000L..8_000L
                 val isStationary = !fusedLast.hasSpeed() || fusedLast.speed <= 2.2f
                 val isNewerThanOldSpot = oldSpotTimestamp == 0L || fusedLast.time > oldSpotTimestamp
-                if (isRecent && isStationary && isNewerThanOldSpot && fusedLast.accuracy <= 15f) {
+                if (isRecent && isStationary && isNewerThanOldSpot && fusedLast.accuracy in 0.1f..15f) {
                     val isOldDuplicate = if (oldSpotLat != null && oldSpotLng != null && (oldSpotLat != 0.0 || oldSpotLng != 0.0)) {
                         val results = FloatArray(1)
                         Location.distanceBetween(oldSpotLat, oldSpotLng, fusedLast.latitude, fusedLast.longitude, results)
@@ -156,6 +187,12 @@ object LocationHelper {
         // 2. Actively stream live high-precision GPS fixes with rapid convergence (capped at 2.4s)
         val liveFix = fetchLiveLocationFix(context, triggerTime = triggerTime, maxWaitMs = 2_400L)
         if (liveFix != null && (liveFix.latitude != 0.0 || liveFix.longitude != 0.0)) {
+            val isPostTriggerInTransit = (liveFix.time - triggerTime) >= 300L && liveFix.hasSpeed() && liveFix.speed > 4.5f
+            if (isPostTriggerInTransit) {
+                // Vehicle is genuinely still moving post-trigger: return liveFix without overwriting stationary cache
+                // so callers' post-trigger motion safeguards can abort false in-transit triggers instead of falling back to old cache.
+                return@withContext liveFix
+            }
             val isOldSpotDuplicate = if (oldSpotLat != null && oldSpotLng != null && (oldSpotLat != 0.0 || oldSpotLng != 0.0)) {
                 val results = FloatArray(1)
                 Location.distanceBetween(oldSpotLat, oldSpotLng, liveFix.latitude, liveFix.longitude, results)
@@ -343,6 +380,7 @@ object LocationHelper {
         val deferred = CompletableDeferred<Location?>()
         val candidates = java.util.Collections.synchronizedList(mutableListOf<Location>())
         val hasCompleted = java.util.concurrent.atomic.AtomicBoolean(false)
+        val latestInTransitPostTriggerFix = java.util.concurrent.atomic.AtomicReference<Location?>(null)
 
         val fusedClient = try {
             LocationServices.getFusedLocationProviderClient(context)
@@ -365,22 +403,29 @@ object LocationHelper {
             if (fix == null || (fix.latitude == 0.0 && fix.longitude == 0.0)) return
             if (fix.accuracy <= 0f) return
 
-            // Moving fix filter: allow up to 4.5 m/s (~16 km/h) for parking lot maneuver
+            // Moving fix filter: allow up to 4.5 m/s (~16 km/h) for parking lot maneuver.
+            // If a genuinely post-trigger live fix shows active road speed (> 4.5 m/s), remember it
+            // so we don't mask active driving by falling back to an old stationary persisted fix.
             if (fix.hasSpeed() && fix.speed > 4.5f) {
+                if ((fix.time - triggerTime) >= 300L && fix.accuracy <= 28f) {
+                    latestInTransitPostTriggerFix.set(fix)
+                }
                 return
             }
 
-            // Freshness validation: accept fixes within 120s of disconnect trigger
+            // Freshness validation: accept fixes within 120s of disconnect trigger (with clock-skew tolerance)
             val ageBeforeTrigger = triggerTime - fix.time
-            if (ageBeforeTrigger > 120_000L) {
+            if (ageBeforeTrigger > 120_000L || ageBeforeTrigger < -30_000L) {
                 return
             }
 
             candidates.add(fix)
 
-            // Pinpoint accuracy (<= 12m) AND genuinely fresh (<= 10s before trigger): Complete immediately.
-            // Older cached fixes stay in candidates as a fallback without short-circuiting fresh live GPS.
-            if (fix.accuracy <= 12f && ageBeforeTrigger <= 10_000L) {
+            // Pinpoint accuracy (<= 12m) AND genuinely fresh (<= 10s before trigger) AND stationary (or post-trigger):
+            // Complete immediately. Pre-trigger fixes that still had rolling speed stay in candidates as a fallback
+            // without short-circuiting fresh post-stop live GPS.
+            val isStationaryOrPostTrigger = !fix.hasSpeed() || fix.speed <= 2.2f || fix.time >= triggerTime
+            if (fix.accuracy <= 12f && ageBeforeTrigger <= 10_000L && isStationaryOrPostTrigger) {
                 completeWith(fix)
                 return
             }
@@ -495,7 +540,7 @@ object LocationHelper {
             if (!hasCompleted.get()) {
                 val best = synchronized(candidates) {
                     candidates.minByOrNull { it.accuracy }
-                }
+                } ?: latestInTransitPostTriggerFix.get()
                 completeWith(best)
             }
         }

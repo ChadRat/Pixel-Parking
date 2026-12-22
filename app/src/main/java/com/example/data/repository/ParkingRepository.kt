@@ -34,9 +34,9 @@ class ParkingRepository(
             spot
         }
         val mostRecent = parkingSpotDao.getMostRecentSpotDirect()
-        val now = System.currentTimeMillis()
+        val refTimestamp = if (sanitizedSpot.timestamp > 0L) sanitizedSpot.timestamp else System.currentTimeMillis()
         if (mostRecent != null) {
-            val timeDiffMs = Math.abs(now - mostRecent.timestamp)
+            val timeDiffMs = kotlin.math.abs(refTimestamp - mostRecent.timestamp)
             val distMeters = try {
                 com.example.sensor.LocationHelper.calculateDistanceMeters(
                     mostRecent.latitude, mostRecent.longitude,
@@ -56,7 +56,9 @@ class ParkingRepository(
             // Bluetooth disconnect provides hardware-level vehicle certainty -> supersedes/upgrades recent Walk Away spot
             val isSameBtSpot = distMeters < com.example.geofence.GeofenceManager.SAME_PARKED_CAR_RADIUS_METERS ||
                 (mostRecent.latitude == sanitizedSpot.latitude && mostRecent.longitude == sanitizedSpot.longitude)
-            val withinBtCooldown = timeDiffMs < com.example.geofence.GeofenceManager.BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS
+            // Bound 30s GPS-drift cooldown to <= 350m so genuinely distinct locations (e.g. far-away saves or separate vehicles) are never merged
+            val withinBtCooldown = timeDiffMs < com.example.geofence.GeofenceManager.BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS &&
+                (distMeters <= 350f || isSameBtSpot)
             if (enableBtWalkAwayDedup && sanitizedSpot.isBluetoothEntry && mostRecent.isGeofenceEntry &&
                 timeDiffMs < 2 * 60 * 1000L && (isSameBtSpot || withinBtCooldown)
             ) {
@@ -82,7 +84,7 @@ class ParkingRepository(
             }
 
             // Case B: Walk Away save arrives after a Bluetooth disconnect event already saved the spot
-            // Within 30s debounce (any GPS drift) OR same parked spot (< 45m, < 3 mins): Bluetooth spot takes precedence
+            // Within 30s debounce (plausible GPS/indoor drift <= 350m) OR same parked spot (< 45m, < 3 mins): Bluetooth spot takes precedence
             if (enableBtWalkAwayDedup && sanitizedSpot.isGeofenceEntry && mostRecent.isBluetoothEntry &&
                 (withinBtCooldown || (isSameBtSpot && timeDiffMs < com.example.geofence.GeofenceManager.BLUETOOTH_SESSION_SUPPRESSION_MAX_MS))
             ) {

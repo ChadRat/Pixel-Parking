@@ -72,7 +72,8 @@ class GeofenceTransitionsReceiver : BroadcastReceiver() {
                     altitude = loc.altitude,
                     accuracy = loc.accuracy,
                     speedMps = if (loc.hasSpeed()) loc.speed else 0f,
-                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis()
+                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis(),
+                    feedUndergroundTracker = false
                 )
             }
             return

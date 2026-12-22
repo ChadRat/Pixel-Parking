@@ -122,13 +122,21 @@ class WalkAwayVerificationWorker(
         var carAcc = prefs.getFloat(GeofenceManager.KEY_CAR_STOP_ACC, 10f)
 
         // Perform ONE bounded single-shot check (<= 3s) to verify the user is NOT at driving speed
+        val verifyStartMs = System.currentTimeMillis()
         val currentFix = withTimeoutOrNull(3_000L) {
-            LocationHelper.getLocationForAutoPark(context, triggerTime = now)
+            LocationHelper.getLocationForAutoPark(context, triggerTime = verifyStartMs)
                 ?: LocationHelper.getCurrentLocation(context)
         } ?: LocationHelper.getBestAvailableInstantFix(context)
 
-        if (currentFix != null && currentFix.hasSpeed() && currentFix.speed >= 2.8f) {
-            Log.w(TAG, "VerifyWalking: Single-shot fix shows vehicle speed (${currentFix.speed} m/s). Aborting false trigger and resetting to DRIVING.")
+        val currentFixAgeMs = if (currentFix != null && currentFix.time > 0L) (System.currentTimeMillis() - currentFix.time) else Long.MAX_VALUE
+        val isFreshPostStopLiveFix = currentFix != null &&
+            currentFix.provider != "persisted_cache" &&
+            currentFix.time > maxOf(stopTime, verifyStartMs - 12_000L) &&
+            currentFixAgeMs in -5_000L..12_000L &&
+            currentFix.accuracy in 0.1f..28f
+
+        if (isFreshPostStopLiveFix && currentFix.hasSpeed() && currentFix.speed >= 2.8f) {
+            Log.w(TAG, "VerifyWalking: Fresh post-stop fix shows vehicle speed (${currentFix.speed} m/s). Aborting false trigger and resetting to DRIVING.")
             GeofenceManager.markUserDriving(context)
             return Result.success()
         }

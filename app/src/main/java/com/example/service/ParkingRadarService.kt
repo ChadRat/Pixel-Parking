@@ -1,13 +1,19 @@
 package com.example.service
 
+import android.Manifest
 import android.app.Notification
-import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.ServiceInfo
+import android.os.Build
 import android.os.IBinder
+import android.util.Log
 import androidx.core.app.NotificationCompat
+import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import com.example.MainActivity
 import com.example.notification.ParkingNotificationHelper
 import com.example.ui.i18n.getAppStrings
@@ -20,7 +26,17 @@ class ParkingRadarService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP_RADAR) {
-            stopForeground(STOP_FOREGROUND_REMOVE)
+            isRunning = false
+            try {
+                stopForeground(STOP_FOREGROUND_REMOVE)
+            } catch (_: Throwable) {}
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        if (!hasLocationPermission(this)) {
+            Log.w(TAG, "ParkingRadarService started without location permissions; stopping service cleanly.")
+            isRunning = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -30,9 +46,34 @@ class ParkingRadarService : Service() {
         val spotName = intent?.getStringExtra("spot_name") ?: strings.parkedVehicle
 
         val notification = buildForegroundNotification(spotName, distanceText)
-        startForeground(ParkingNotificationHelper.NOTIFICATION_ID_SERVICE, notification)
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                ServiceCompat.startForeground(
+                    this,
+                    ParkingNotificationHelper.NOTIFICATION_ID_SERVICE,
+                    notification,
+                    ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
+                )
+            } else {
+                startForeground(ParkingNotificationHelper.NOTIFICATION_ID_SERVICE, notification)
+            }
+            isRunning = true
+        } catch (e: Throwable) {
+            Log.w(TAG, "Failed to promote ParkingRadarService to foreground: ${e.message}")
+            isRunning = false
+            stopSelf()
+            return START_NOT_STICKY
+        }
 
         return START_STICKY
+    }
+
+    override fun onDestroy() {
+        isRunning = false
+        try {
+            stopForeground(STOP_FOREGROUND_REMOVE)
+        } catch (_: Throwable) {}
+        super.onDestroy()
     }
 
     private fun buildForegroundNotification(spotName: String, distanceText: String): Notification {
@@ -71,27 +112,49 @@ class ParkingRadarService : Service() {
     }
 
     companion object {
+        private const val TAG = "ParkingRadarService"
         const val ACTION_START_RADAR = "com.example.autopark.START_RADAR"
         const val ACTION_STOP_RADAR = "com.example.autopark.STOP_RADAR"
 
+        @Volatile
+        var isRunning: Boolean = false
+            private set
+
+        private fun hasLocationPermission(context: Context): Boolean {
+            return ContextCompat.checkSelfPermission(
+                context,
+                Manifest.permission.ACCESS_FINE_LOCATION
+            ) == PackageManager.PERMISSION_GRANTED ||
+                ContextCompat.checkSelfPermission(
+                    context,
+                    Manifest.permission.ACCESS_COARSE_LOCATION
+                ) == PackageManager.PERMISSION_GRANTED
+        }
+
         fun start(context: Context, spotName: String, distanceText: String) {
+            if (!hasLocationPermission(context)) {
+                Log.w(TAG, "Skipping ParkingRadarService.start: location permission not granted.")
+                return
+            }
             val intent = Intent(context, ParkingRadarService::class.java).apply {
                 action = ACTION_START_RADAR
                 putExtra("spot_name", spotName)
                 putExtra("distance_text", distanceText)
             }
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                context.startForegroundService(intent)
-            } else {
-                context.startService(intent)
+            try {
+                ContextCompat.startForegroundService(context, intent)
+            } catch (e: Throwable) {
+                Log.w(TAG, "Could not start ParkingRadarService: ${e.message}")
             }
         }
 
         fun stop(context: Context) {
-            val intent = Intent(context, ParkingRadarService::class.java).apply {
-                action = ACTION_STOP_RADAR
+            isRunning = false
+            try {
+                context.stopService(Intent(context, ParkingRadarService::class.java))
+            } catch (e: Throwable) {
+                Log.d(TAG, "ParkingRadarService stop ignored: ${e.message}")
             }
-            context.startService(intent)
         }
     }
 }

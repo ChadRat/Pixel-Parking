@@ -1090,7 +1090,7 @@ object GeofenceManager {
             return false
         }
 
-        val isWalkingFresh = (now - lastWalkingTime) in 0L..120_000L && lastWalkingTime > 0L
+        val isWalkingFresh = (now - lastWalkingTime) in -5_000L..120_000L && lastWalkingTime > 0L
         return isCurrentlyWalking || isWalkingFresh
     }
 
@@ -1300,7 +1300,7 @@ object GeofenceManager {
             fusedClient.lastLocation.addOnSuccessListener { loc ->
                 if (loc != null && (loc.latitude != 0.0 || loc.longitude != 0.0)) {
                     val age = now - loc.time
-                    if (age in 0L..120_000L && loc.accuracy in 0.1f..HIGH_ACCURACY_THRESHOLD_METERS) {
+                    if (age in -5_000L..120_000L && loc.accuracy in 0.1f..HIGH_ACCURACY_THRESHOLD_METERS) {
                         addHighAccuracyFix(context, loc.latitude, loc.longitude, loc.altitude, loc.accuracy, loc.time)
                     }
                 }
@@ -1478,10 +1478,18 @@ object GeofenceManager {
                 )
             }
 
-            // Vehicular speed sanity check: if a fresh (<25s) fix shows driving speed >= 2.8 m/s, reject false trigger
+            // Vehicular speed sanity check: only reject if a fresh POST-stop live fix shows driving speed >= 2.8 m/s
+            val lockedStopTime = prefs.getLong(KEY_CAR_STOP_TIME, 0L)
             val recentLoc = com.example.sensor.LocationHelper.lastKnownLocation
-            if (recentLoc != null && (now - recentLoc.time) in 0L..25_000L && recentLoc.hasSpeed() && recentLoc.speed >= 2.8f) {
-                Log.w(TAG, "WALKING ENTER rejected: fresh fix shows driving speed (${recentLoc.speed} m/s).")
+            val isFreshPostStopMovingFix = recentLoc != null &&
+                recentLoc.provider != "persisted_cache" &&
+                (lockedStopTime <= 0L || recentLoc.time > lockedStopTime + 1_000L) &&
+                (now - recentLoc.time) in -5_000L..15_000L &&
+                recentLoc.accuracy in 0.1f..28f &&
+                recentLoc.hasSpeed() &&
+                recentLoc.speed >= 2.8f
+            if (isFreshPostStopMovingFix) {
+                Log.w(TAG, "WALKING ENTER rejected: fresh post-stop fix shows driving speed (${recentLoc.speed} m/s).")
                 enterDrivingState(context, now)
                 return
             }
@@ -1544,7 +1552,7 @@ object GeofenceManager {
         val lat = getExactCoordinate(prefs, KEY_CAR_STOP_LAT, 0.0)
         val lng = getExactCoordinate(prefs, KEY_CAR_STOP_LNG, 0.0)
         val stopTime = prefs.getLong(KEY_CAR_STOP_TIME, 0L)
-        return (lat != 0.0 || lng != 0.0) && stopTime > 0L && (now - stopTime) in 0L..windowMs
+        return (lat != 0.0 || lng != 0.0) && stopTime > 0L && (now - stopTime) in -5_000L..windowMs
     }
 
     /**
@@ -1598,7 +1606,7 @@ object GeofenceManager {
                 )
                 return true
             }
-            val recentPassive = getLastReliableFix(context)?.takeIf { (now - it.timestamp) in 0L..45_000L }
+            val recentPassive = getLastReliableFix(context)?.takeIf { (now - it.timestamp) in -5_000L..45_000L }
             if (recentPassive != null) {
                 lockStopCoordinates(
                     context = context,
@@ -1742,7 +1750,14 @@ object GeofenceManager {
         }
 
         val curLoc = com.example.sensor.LocationHelper.lastKnownLocation
-        if (curLoc != null && (now - curLoc.time) in 0L..25_000L && curLoc.hasSpeed() && curLoc.speed >= 2.8f) {
+        val isFreshPostStopMovingFix = curLoc != null &&
+            curLoc.provider != "persisted_cache" &&
+            (stopTime <= 0L || curLoc.time > stopTime + 1_000L) &&
+            (now - curLoc.time) in -5_000L..15_000L &&
+            curLoc.accuracy in 0.1f..28f &&
+            curLoc.hasSpeed() &&
+            curLoc.speed >= 2.8f
+        if (isFreshPostStopMovingFix) {
             return false
         }
 
@@ -1853,7 +1868,7 @@ object GeofenceManager {
         val now = System.currentTimeMillis()
         return list.lastOrNull {
             it.accuracy in 0.001f..HIGH_ACCURACY_THRESHOLD_METERS &&
-            (now - it.timestamp) < 15 * 60 * 1000L
+            (now - it.timestamp) in -5_000L..(15 * 60 * 1000L)
         }
     }
 
@@ -1876,21 +1891,24 @@ object GeofenceManager {
         altitude: Double = 0.0,
         accuracy: Float = 10f,
         speedMps: Float = 0f,
-        fixTimestamp: Long = System.currentTimeMillis()
+        fixTimestamp: Long = System.currentTimeMillis(),
+        feedUndergroundTracker: Boolean = true
     ) {
         if (latitude == 0.0 && longitude == 0.0) return
 
-        // Always feed passive/foreground fixes to UndergroundEntranceTracker so probable underground
-        // entry is detected and held temporarily for BOTH Bluetooth Disconnect and Walk Away!
-        UndergroundEntranceTracker.onLocationSample(
-            context = context,
-            latitude = latitude,
-            longitude = longitude,
-            altitude = altitude,
-            accuracy = accuracy,
-            speedMps = speedMps,
-            timestamp = fixTimestamp
-        )
+        // Feed passive/foreground fixes to UndergroundEntranceTracker unless the caller already
+        // forwarded the full Location object (with bearing, provider, and satellite count intact).
+        if (feedUndergroundTracker) {
+            UndergroundEntranceTracker.onLocationSample(
+                context = context,
+                latitude = latitude,
+                longitude = longitude,
+                altitude = altitude,
+                accuracy = accuracy,
+                speedMps = speedMps,
+                timestamp = fixTimestamp
+            )
+        }
 
         if (!isWalkAwayEnabled(context)) return
         if (isWithinBluetoothSaveCooldown(context)) return
@@ -2048,8 +2066,15 @@ object GeofenceManager {
         }
 
         val curLoc = com.example.sensor.LocationHelper.lastKnownLocation
-        if (curLoc != null && (now - curLoc.time) in 0L..25_000L && curLoc.hasSpeed() && curLoc.speed >= 2.8f) {
-            Log.w(TAG, "Safeguard: Fresh fix shows driving speed (${curLoc.speed} m/s). Rejecting.")
+        val isFreshPostStopMovingFix = curLoc != null &&
+            curLoc.provider != "persisted_cache" &&
+            (stopTime <= 0L || curLoc.time > stopTime + 1_000L) &&
+            (now - curLoc.time) in -5_000L..15_000L &&
+            curLoc.accuracy in 0.1f..28f &&
+            curLoc.hasSpeed() &&
+            curLoc.speed >= 2.8f
+        if (isFreshPostStopMovingFix) {
+            Log.w(TAG, "Safeguard: Fresh post-stop fix shows driving speed (${curLoc.speed} m/s). Rejecting.")
             return false
         }
 

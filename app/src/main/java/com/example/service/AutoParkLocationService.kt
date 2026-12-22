@@ -212,7 +212,7 @@ class AutoParkLocationService : Service() {
         }
     }
 
-    private fun startForegroundWithTypes(notificationId: Int, notification: Notification) {
+    private fun startForegroundWithTypes(notificationId: Int, notification: Notification): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
                 this,
@@ -231,7 +231,7 @@ class AutoParkLocationService : Service() {
                         notification,
                         android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION
                     )
-                    return
+                    return true
                 } catch (e: SecurityException) {
                     Log.w(TAG, "SecurityException starting foreground with location type", e)
                 } catch (e: Throwable) {
@@ -243,10 +243,15 @@ class AutoParkLocationService : Service() {
         } else {
             try {
                 startForeground(notificationId, notification)
+                return true
             } catch (e: Throwable) {
                 Log.w(TAG, "Cannot start legacy foreground service", e)
             }
         }
+        isMonitoring = false
+        isWatching = false
+        stopSelf()
+        return false
     }
 
     private suspend fun handleDisconnectSave(intent: Intent) {
@@ -624,11 +629,13 @@ class AutoParkLocationService : Service() {
         }
 
         fun stopMonitoring(context: Context) {
+            isMonitoring = false
+            isWatching = false
             try {
-                val intent = Intent(context, AutoParkLocationService::class.java).apply {
-                    action = ACTION_STOP_MONITORING
-                }
-                context.startService(intent)
+                UndergroundEntranceTracker.stopDrivingMonitor(context)
+            } catch (_: Throwable) {}
+            try {
+                context.stopService(Intent(context, AutoParkLocationService::class.java))
             } catch (_: Throwable) {}
         }
 
@@ -654,12 +661,29 @@ class AutoParkLocationService : Service() {
         }
 
         fun stopWatching(context: Context) {
+            val wasRunning = isWatching || isMonitoring
+            isWatching = false
             try {
-                val intent = Intent(context, AutoParkLocationService::class.java).apply {
-                    action = ACTION_STOP_WATCHING
-                }
-                context.startService(intent)
+                UndergroundEntranceTracker.stopDrivingMonitor(context)
             } catch (_: Throwable) {}
+            try {
+                if (isMonitoringEnabled(context)) {
+                    if (wasRunning) {
+                        val intent = Intent(context, AutoParkLocationService::class.java).apply {
+                            action = ACTION_STOP_WATCHING
+                        }
+                        context.startService(intent)
+                    }
+                } else {
+                    context.stopService(Intent(context, AutoParkLocationService::class.java))
+                }
+            } catch (_: Throwable) {
+                if (!isMonitoringEnabled(context)) {
+                    try {
+                        context.stopService(Intent(context, AutoParkLocationService::class.java))
+                    } catch (_: Throwable) {}
+                }
+            }
         }
 
         fun startDisconnectSave(

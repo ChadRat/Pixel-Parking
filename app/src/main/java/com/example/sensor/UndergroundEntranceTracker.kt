@@ -657,7 +657,7 @@ object UndergroundEntranceTracker {
         degradedAccuracy: Float,
         reason: String
     ) {
-        val recent = breadcrumbs.filter { (detectionTimeMs - it.timestamp) in 0L..BREADCRUMB_MAX_AGE_MS }
+        val recent = breadcrumbs.filter { (detectionTimeMs - it.timestamp) in -5_000L..BREADCRUMB_MAX_AGE_MS }
         if (recent.isEmpty()) return
 
         // 1. Walk backwards to pick the latest uncorrupted outdoor fix (rejecting multipath spikes)
@@ -736,7 +736,7 @@ object UndergroundEntranceTracker {
         val appCtx = context.applicationContext
         val now = System.currentTimeMillis()
         val pending = getPendingEntrance(appCtx)?.takeIf {
-            (now - it.capturedTimestamp) in 0L..PENDING_EXPIRY_MS &&
+            (now - it.capturedTimestamp) in -5_000L..PENDING_EXPIRY_MS &&
                 (referenceSpotTimestamp == 0L || it.capturedTimestamp >= referenceSpotTimestamp - 15_000L)
         }
 
@@ -889,7 +889,7 @@ object UndergroundEntranceTracker {
         val breadcrumbs = getOutdoorBreadcrumbs(appCtx)
         val latestTrackerFix = breadcrumbs.lastOrNull {
             it.accuracy in 0.001f..OUTDOOR_ACCURACY_MAX_M &&
-                (now - it.timestamp) in 0L..BREADCRUMB_MAX_AGE_MS &&
+                (now - it.timestamp) in -5_000L..BREADCRUMB_MAX_AGE_MS &&
                 (minTimestamp == 0L || it.timestamp >= minTimestamp - 15_000L) &&
                 (currentLoc == null || distanceMeters(it.latitude, it.longitude, currentLoc.latitude, currentLoc.longitude) <= 400.0)
         }

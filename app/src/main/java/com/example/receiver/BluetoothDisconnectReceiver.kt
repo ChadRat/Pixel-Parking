@@ -31,8 +31,10 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
     companion object {
         private const val TAG = "BluetoothReceiver"
         private const val DEBOUNCE_WINDOW_MS = 4_000L // Fast 4 seconds window for hardware disconnects
+        private const val CONNECT_DEBOUNCE_WINDOW_MS = 2_500L
 
         private val processLock = Any()
+        private val connectLock = Any()
 
         @Volatile
         private var isDisconnectProcessing: Boolean = false
@@ -45,6 +47,15 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
 
         @Volatile
         private var lastSavedAddress: String? = null
+
+        @Volatile
+        private var isConnectProcessing: Boolean = false
+
+        @Volatile
+        private var lastConnectHandledTime: Long = 0L
+
+        @Volatile
+        private var lastConnectedAddress: String? = null
 
         fun resetProcessingState() {
             synchronized(processLock) {
@@ -194,6 +205,28 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
 
         // 4. Handle connection events: refresh last-connected timestamp and register vehicle if new
         if (isConnectedEvent) {
+            val connKey = rawAddress?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                ?: rawName?.trim()?.uppercase()?.takeIf { it.isNotBlank() }
+                ?: "UNKNOWN"
+            val nowConnect = System.currentTimeMillis()
+            val shouldHandleConnect = synchronized(connectLock) {
+                val duplicateRecent = connKey == lastConnectedAddress &&
+                    lastConnectHandledTime > 0L &&
+                    (nowConnect - lastConnectHandledTime) < CONNECT_DEBOUNCE_WINDOW_MS
+                if ((isConnectProcessing && duplicateRecent) || duplicateRecent) {
+                    false
+                } else {
+                    isConnectProcessing = true
+                    lastConnectHandledTime = nowConnect
+                    lastConnectedAddress = connKey
+                    true
+                }
+            }
+            if (!shouldHandleConnect) {
+                safeReleaseWakeLock(wakeLock)
+                return
+            }
+
             val pendingResult = goAsync()
             CoroutineScope(Dispatchers.IO).launch {
                 try {
@@ -275,6 +308,9 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                 } catch (e: Throwable) {
                     Log.e(TAG, "Error updating connected device", e)
                 } finally {
+                    synchronized(connectLock) {
+                        isConnectProcessing = false
+                    }
                     try {
                         if (wakeLock?.isHeld == true) wakeLock.release()
                     } catch (_: Throwable) {}
@@ -397,24 +433,30 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     isMonitoredCar = true
                 )
 
-                // Strict process synchronization: drops concurrent or rapid duplicate broadcasts for this car
+                // Strict process synchronization: drops concurrent or rapid post-save duplicate broadcasts for this car.
+                // Note: lastDisconnectHandledTime is ONLY committed once a parking spot is actually saved,
+                // so an early sub-profile disconnect (e.g. A2DP dropping 1-2s before HFP/ACL) that aborts
+                // because ACL is still tearing down will NEVER block the real ACL_DISCONNECTED broadcast!
                 val entryTime = System.currentTimeMillis()
+                val candidateKey = targetVehicle.address.trim().uppercase().ifBlank { targetVehicle.name.trim().uppercase() }
                 val shouldProceed = synchronized(processLock) {
                     val now = System.currentTimeMillis()
                     if (isDisconnectProcessing && (now - disconnectProcessingStartTime) > 30_000L) {
                         isDisconnectProcessing = false
                     }
                     val debounce = if (isSimulatedDisconnect) 3_000L else DEBOUNCE_WINDOW_MS
+                    val sameAsLastSaved = lastSavedAddress == null ||
+                        candidateKey.isBlank() ||
+                        candidateKey.equals(lastSavedAddress, ignoreCase = true)
                     if (isDisconnectProcessing) {
                         Log.d(TAG, "Dropping disconnect broadcast: another disconnect event is currently being processed")
                         false
-                    } else if ((entryTime - lastDisconnectHandledTime) < debounce) {
-                        Log.d(TAG, "Dropping duplicate disconnect broadcast received within debounce window ($debounce ms)")
+                    } else if (sameAsLastSaved && lastDisconnectHandledTime > 0L && (now - lastDisconnectHandledTime) < debounce) {
+                        Log.d(TAG, "Dropping duplicate disconnect broadcast received within post-save debounce window ($debounce ms)")
                         false
                     } else {
                         isDisconnectProcessing = true
-                        disconnectProcessingStartTime = entryTime
-                        lastDisconnectHandledTime = entryTime
+                        disconnectProcessingStartTime = now
                         true
                     }
                 }
@@ -467,18 +509,31 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                     }
 
                     // In-Transit Motion Safeguard:
-                    // If vehicle is moving at driving speed (>= 2.5 m/s ~ 9 km/h), user is actively driving.
-                    if (!isSimulatedDisconnect && location != null && location.hasSpeed() && location.speed >= 2.5f) {
-                        Log.w(TAG, "Aborting auto-park: vehicle is moving at driving speed (${location.speed} m/s).")
+                    // Only abort if a genuinely FRESH post-disconnect live GPS fix proves the vehicle is still
+                    // moving in transit (>= 3.5 m/s ~ 12.6 km/h). Never abort on pre-disconnect or cached fixes
+                    // (e.g. pulling into a parking spot right before ignition-off, or last outdoor ramp fix before an underground blackout).
+                    val locAgeFromNow = if (location != null && location.time > 0L) (System.currentTimeMillis() - location.time) else Long.MAX_VALUE
+                    val isFreshPostDisconnectLiveFix = location != null &&
+                        location.provider != "persisted_cache" &&
+                        (location.time - entryTime) >= 300L &&
+                        locAgeFromNow in -5_000L..10_000L &&
+                        location.accuracy in 0.1f..28f
+                    if (!isSimulatedDisconnect && isFreshPostDisconnectLiveFix && location.hasSpeed() && location.speed >= 3.5f) {
+                        Log.w(TAG, "Aborting auto-park: fresh post-disconnect fix shows vehicle moving in transit (${location.speed} m/s).")
                         return@withTimeoutOrNull
                     }
 
                     // Red-Light & Profile-Pause Connection Safeguard:
                     // If the car device is STILL connected to Bluetooth after location acquisition delay,
-                    // abort auto-save. This happens when an audio sub-profile (e.g. A2DP/Headset) temporarily pauses
-                    // or resets at a red light / during engine auto start-stop while the phone remains connected.
+                    // abort auto-save. When an audio sub-profile (A2DP/Headset) drops 0.5-1.5s ahead of ACL on ignition-off,
+                    // re-check once after a brief 1.2s settle delay before treating it as a red-light pause.
                     if (!isSimulatedDisconnect && effectiveDeviceAddress.isNotBlank() && !effectiveDeviceAddress.startsWith("AA:BB:CC")) {
-                        if (BluetoothDeviceHelper.isDeviceConnected(context, effectiveDeviceAddress)) {
+                        var stillConnected = BluetoothDeviceHelper.isDeviceConnected(context, effectiveDeviceAddress)
+                        if (stillConnected && action != BluetoothDevice.ACTION_ACL_DISCONNECTED && !isBtTurningOff) {
+                            kotlinx.coroutines.delay(1_200L)
+                            stillConnected = BluetoothDeviceHelper.isDeviceConnected(context, effectiveDeviceAddress)
+                        }
+                        if (stillConnected) {
                             Log.w(
                                 TAG,
                                 "Aborting auto-park: vehicle '$effectiveDeviceAddress' is still connected to Bluetooth. Likely audio profile pause or start-stop at a red light."
@@ -567,6 +622,10 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         enableBtWalkAwayDedup = com.example.geofence.GeofenceManager.isBluetoothWalkAwayDedupEnabled(context)
                     )
                     val savedSpot = spot.copy(id = newId)
+                    synchronized(processLock) {
+                        lastDisconnectHandledTime = System.currentTimeMillis()
+                        lastSavedAddress = effectiveDeviceAddress.trim().uppercase()
+                    }
 
                     // Clear temporary underground entrance & suppress Walk Away for this parked session
                     UndergroundEntranceTracker.clearPendingEntrance(context)

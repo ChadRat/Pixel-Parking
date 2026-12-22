@@ -206,4 +206,112 @@ class ExampleRobolectricTest {
     assertEquals(40.6335, resolved.latitude, 0.0005)
     assertEquals(22.9555, resolved.longitude, 0.0005)
   }
+
+  @Test
+  fun `test persisted location preserves exact 64-bit double precision`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val exactLat = 40.63223456789
+    val exactLng = -122.41941234567
+    val exactAlt = 54.321
+    val loc = android.location.Location("gps").apply {
+      latitude = exactLat
+      longitude = exactLng
+      altitude = exactAlt
+      accuracy = 4.5f
+      time = System.currentTimeMillis()
+    }
+    try {
+      com.example.sensor.LocationHelper.persistLocation(context, loc)
+      val restored = com.example.sensor.LocationHelper.getPersistedLocation(context)
+      org.junit.Assert.assertNotNull(restored)
+      assertEquals(exactLat, restored!!.latitude, 1e-10)
+      assertEquals(exactLng, restored.longitude, 1e-10)
+      assertEquals(exactAlt, restored.altitude, 1e-6)
+    } finally {
+      com.example.sensor.LocationHelper.lastKnownLocation = null
+    }
+  }
+
+  @Test
+  fun `test walk away safeguard ignores pre-stop driving speed but rejects fresh post-stop driving speed`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val prefs = context.getSharedPreferences(com.example.geofence.GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
+    val now = System.currentTimeMillis()
+    val stopTime = now - 5_000L
+    val carLat = 40.6322
+    val carLng = 22.9548
+
+    val ed = prefs.edit()
+      .putLong(com.example.geofence.GeofenceManager.KEY_CAR_STOP_TIME, stopTime)
+      .putBoolean(com.example.geofence.GeofenceManager.KEY_IS_CURRENTLY_WALKING, true)
+      .putLong(com.example.geofence.GeofenceManager.KEY_LAST_WALKING_ACTIVITY_TIME, now)
+      .putInt(com.example.geofence.GeofenceManager.KEY_LAST_DETECTED_ACTIVITY_TYPE, com.google.android.gms.location.DetectedActivity.WALKING)
+    com.example.geofence.GeofenceManager.putExactCoordinate(ed, com.example.geofence.GeofenceManager.KEY_CAR_STOP_LAT, carLat)
+    com.example.geofence.GeofenceManager.putExactCoordinate(ed, com.example.geofence.GeofenceManager.KEY_CAR_STOP_LNG, carLng)
+    ed.commit()
+
+    try {
+      // 1. Pre-stop fix (recorded 3s BEFORE stop while pulling into spot at 6.0 m/s) MUST NOT reject walk-away
+      com.example.sensor.LocationHelper.lastKnownLocation = android.location.Location("gps").apply {
+        latitude = carLat
+        longitude = carLng
+        accuracy = 8f
+        speed = 6.0f
+        time = stopTime - 3_000L
+      }
+      org.junit.Assert.assertTrue(
+        "Pre-stop driving fix must not reject a confirmed walk-away after stopping",
+        com.example.geofence.GeofenceManager.verifyPassengerDropOffSafeguard(
+          context = context,
+          resolvedLat = carLat,
+          resolvedLng = carLng,
+          walkingConfirmedAtTrigger = true
+        )
+      )
+
+      // 2. Fresh post-stop live fix (recorded 3s AFTER stop at 6.0 m/s) MUST reject false trigger
+      com.example.sensor.LocationHelper.lastKnownLocation = android.location.Location("gps").apply {
+        latitude = carLat
+        longitude = carLng
+        accuracy = 8f
+        speed = 6.0f
+        time = stopTime + 3_000L
+      }
+      org.junit.Assert.assertFalse(
+        "Fresh post-stop live driving fix must reject false trigger",
+        com.example.geofence.GeofenceManager.verifyPassengerDropOffSafeguard(
+          context = context,
+          resolvedLat = carLat,
+          resolvedLng = carLng,
+          walkingConfirmedAtTrigger = true
+        )
+      )
+    } finally {
+      com.example.sensor.LocationHelper.lastKnownLocation = null
+    }
+  }
+
+  @Test
+  fun `test underground entrance tracker tolerates gnss clock skew`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    com.example.sensor.UndergroundEntranceTracker.clearAllSessionData(context)
+    val now = System.currentTimeMillis()
+
+    // GNSS UTC timestamp 2 seconds ahead of system wall clock
+    com.example.sensor.UndergroundEntranceTracker.onLocationSample(
+      context = context,
+      latitude = 37.9838,
+      longitude = 23.7275,
+      altitude = 70.0,
+      accuracy = 6.5f,
+      speedMps = 3.5f,
+      bearingDeg = 180f,
+      timestamp = now + 2_000L
+    )
+
+    val best = com.example.sensor.UndergroundEntranceTracker.getBestEntranceFix(context)
+    org.junit.Assert.assertNotNull("GNSS fix slightly ahead of wall clock must not be dropped", best)
+    assertEquals(37.9838, best!!.latitude, 0.0005)
+    assertEquals(23.7275, best.longitude, 0.0005)
+  }
 }

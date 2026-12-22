@@ -812,7 +812,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             (entranceAlt - currentLoc.altitude) >= 3.0
 
         val isUnderground = trackerResolution.isUnderground ||
-            entranceIsNearby ||
             hasAltitudeDrop ||
             isBasementFloorSelected ||
             (isGpsProviderEnabled && (isNonGpsCoarseFallback || hasZeroSatellites))
@@ -910,7 +909,8 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     altitude = loc.altitude,
                     accuracy = loc.accuracy,
                     speedMps = if (loc.hasSpeed()) loc.speed else 0f,
-                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis()
+                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis(),
+                    feedUndergroundTracker = false
                 )
             }
             val nowMs = System.currentTimeMillis()
