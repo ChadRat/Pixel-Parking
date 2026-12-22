@@ -52,11 +52,15 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -162,10 +166,20 @@ fun WearSideloadContent(
     val strings = LocalAppStrings.current
     val isGreek = strings.languageSection == "Γλώσσα"
     val scrollState = rememberScrollState()
+    val coroutineScope = rememberCoroutineScope()
 
     var showGuide by remember { mutableStateOf(false) }
-    val apkSize = remember { WearApkManager.getApkSizeString(context) }
-    val wearVersion = remember { WearApkManager.getWearAppVersion(context) }
+    var apkSize by remember { mutableStateOf("...") }
+    var wearVersion by remember { mutableStateOf(WearApkManager.DEFAULT_WEAR_APP_VERSION) }
+    var isApkBusy by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        val (sizeStr, verStr) = withContext(Dispatchers.IO) {
+            WearApkManager.getApkSizeString(context) to WearApkManager.getWearAppVersion(context)
+        }
+        apkSize = sizeStr
+        wearVersion = verStr
+    }
 
     val scheme = MaterialTheme.colorScheme
     val isDark = scheme.background.luminance() < 0.5f
@@ -342,11 +356,21 @@ fun WearSideloadContent(
                 iconBoxBg = iconBoxBg,
                 iconTint = iconBoxTint,
                 onClick = {
-                    val (success, message) = WearApkManager.exportApkToDownloads(context)
-                    if (success) {
-                        Toast.makeText(context, message, Toast.LENGTH_LONG).show()
-                    } else {
-                        Toast.makeText(context, "Error: $message", Toast.LENGTH_SHORT).show()
+                    if (isApkBusy) return@WearSegmentedRowCard
+                    isApkBusy = true
+                    coroutineScope.launch {
+                        try {
+                            val (success, message) = withContext(Dispatchers.IO) {
+                                WearApkManager.exportApkToDownloads(context)
+                            }
+                            if (success) {
+                                Toast.makeText(context, message, Toast.LENGTH_LONG).show()
+                            } else {
+                                Toast.makeText(context, "Error: $message", Toast.LENGTH_SHORT).show()
+                            }
+                        } finally {
+                            isApkBusy = false
+                        }
                     }
                 },
                 testTag = "wear_sideload_download_card"
@@ -371,7 +395,20 @@ fun WearSideloadContent(
                 iconBoxBg = iconBoxBg,
                 iconTint = iconBoxTint,
                 onClick = {
-                    WearApkManager.shareApkForSideload(context)
+                    if (isApkBusy) return@WearSegmentedRowCard
+                    isApkBusy = true
+                    coroutineScope.launch {
+                        try {
+                            val chooser = withContext(Dispatchers.IO) {
+                                WearApkManager.prepareShareChooserIntent(context)
+                            }
+                            context.startActivity(chooser)
+                        } catch (e: Exception) {
+                            Toast.makeText(context, "Error sharing APK: ${e.localizedMessage}", Toast.LENGTH_LONG).show()
+                        } finally {
+                            isApkBusy = false
+                        }
+                    }
                 },
                 testTag = "wear_sideload_share_card"
             )

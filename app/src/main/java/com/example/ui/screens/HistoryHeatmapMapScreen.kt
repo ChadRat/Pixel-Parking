@@ -69,6 +69,7 @@ import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PhotoCamera
 import androidx.compose.material.icons.filled.Place
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -2251,18 +2252,17 @@ fun HistoryHeatmapMapScreen(
         ) {
             Box(contentAlignment = Alignment.Center) {
                 MapButton3dHueAndLensBackdrop(myLocBtnLensBuffer, isCapsule = false, showOutline = false)
-                val scaleVal = myLocationScaleAnim.value
-                val rotVal = myLocationSpinAnim.value
                 Icon(
                     imageVector = Icons.Default.MyLocation,
                     contentDescription = "My Location",
                     tint = activeControlIconColor,
                     modifier = Modifier
-                        .size((23f * scaleVal).dp)
-                        .let { mod ->
-                            if (rotVal > 0.1f && rotVal < 359.9f) {
-                                mod.then(Modifier)
-                            } else mod
+                        .size(23.dp)
+                        .graphicsLayer {
+                            val scaleVal = myLocationScaleAnim.value
+                            scaleX = scaleVal
+                            scaleY = scaleVal
+                            rotationZ = myLocationSpinAnim.value
                         }
                 )
             }
@@ -3081,6 +3081,7 @@ private fun HistoryMapSpotSheetCard(
                         scaleY = s
                         translationX = -(1f - p) * 14f
                     }
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = openSide == 1) {
                         if (currentOffsetXState.floatValue > maxRightSwipePx * 0.4f) {
                             animateOffsetTo(0f)
@@ -3120,6 +3121,7 @@ private fun HistoryMapSpotSheetCard(
                         scaleY = s
                         translationX = (1f - p) * 16f
                     }
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = openSide == -1) {
                         if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
                             animateOffsetTo(0f)
@@ -3151,7 +3153,13 @@ private fun HistoryMapSpotSheetCard(
         ) {
             // Left Action Button: Waypoint Radar
             Surface(
-                onClick = onNavigateWaypoint,
+                onClick = {
+                    if (kotlin.math.abs(currentOffsetXState.floatValue) > 8f) {
+                        animateOffsetTo(0f)
+                    } else {
+                        onNavigateWaypoint()
+                    }
+                },
                 shape = flankingButtonShape,
                 color = tonalBtnBg,
                 modifier = Modifier
@@ -3231,7 +3239,7 @@ private fun HistoryMapSpotSheetCard(
                                 )
                             } else {
                                 Icon(
-                                    imageVector = Icons.Default.DirectionsCar,
+                                    imageVector = if (strings.vehicleType.isMotorcycleOnly) Icons.Default.TwoWheeler else Icons.Default.DirectionsCar,
                                     contentDescription = null,
                                     tint = iconTint,
                                     modifier = Modifier.size(20.dp)
@@ -3281,7 +3289,13 @@ private fun HistoryMapSpotSheetCard(
 
             // Right Action Button: Google Maps
             Surface(
-                onClick = onOpenGoogleMaps,
+                onClick = {
+                    if (kotlin.math.abs(currentOffsetXState.floatValue) > 8f) {
+                        animateOffsetTo(0f)
+                    } else {
+                        onOpenGoogleMaps()
+                    }
+                },
                 shape = flankingButtonShape,
                 color = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66),
                 modifier = Modifier

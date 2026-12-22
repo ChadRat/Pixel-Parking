@@ -39,7 +39,7 @@ internal data class BadgePalette(
 )
 
 internal fun DrawScope.badgePaletteForSlot(slot: Int): BadgePalette {
-    val isDynamic = this is DynamicArtworkDrawScope
+    val isDynamic = (this as? DynamicArtworkDrawScope)?.dynamicEnabled == true
     return when (slot) {
         // Slot 0: Top-Left Squircle (Soft sage green)
         0 -> BadgePalette(

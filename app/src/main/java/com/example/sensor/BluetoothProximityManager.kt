@@ -38,10 +38,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.abs
 import kotlin.math.atan2
 import kotlin.math.cos
@@ -164,16 +166,20 @@ class BluetoothProximityManager(
 
     private val nearbyMap = ConcurrentHashMap<String, NearbyBtDevice>()
 
+    private val sessionCounter = AtomicLong(0L)
+    @Volatile private var activeSessionId = 0L
+    private val classicReceiverLock = Any()
+
     private var activeJob: Job? = null
     private var gattRssiPollJob: Job? = null
     private var classicFallbackJob: Job? = null
     private var nearbyRefreshJob: Job? = null
-    private var bluetoothGatt: BluetoothGatt? = null
+    @Volatile private var bluetoothGatt: BluetoothGatt? = null
     private var gattRetryCount = 0
-    private var isBleScannerRunning = false
+    @Volatile private var isBleScannerRunning = false
     private var currentBleScanMode = -1
-    private var isClassicReceiverRegistered = false
-    private var isClassicDiscoveryModeActive = false
+    @Volatile private var isClassicReceiverRegistered = false
+    @Volatile private var isClassicDiscoveryModeActive = false
     private var classicDiscoveryRestartCount = 0
     private var classicRestartJob: Job? = null
 
@@ -291,12 +297,15 @@ class BluetoothProximityManager(
                     }
                 }
                 BluetoothAdapter.ACTION_DISCOVERY_FINISHED -> {
+                    val scheduledSession = activeSessionId
                     if (_proximityState.value.isSearching && isClassicDiscoveryModeActive) {
                         // Only loop classic discovery if BLE/GATT hasn't taken over
                         val now = System.currentTimeMillis()
                         if (now - lastBleOrGattPacketMs > 5000L) {
                             mainHandler.postDelayed({
-                                restartClassicDiscoveryIfNeeded()
+                                if (activeSessionId == scheduledSession) {
+                                    restartClassicDiscoveryIfNeeded()
+                                }
                             }, 650L)
                         } else {
                             isClassicDiscoveryModeActive = false
@@ -371,7 +380,7 @@ class BluetoothProximityManager(
     private val gattCallback = object : BluetoothGattCallback() {
         @SuppressLint("MissingPermission")
         override fun onConnectionStateChange(gatt: BluetoothGatt, status: Int, newState: Int) {
-            if (!_proximityState.value.isSearching) {
+            if (!_proximityState.value.isSearching || gatt !== bluetoothGatt) {
                 try {
                     gatt.close()
                 } catch (_: Exception) {}
@@ -388,11 +397,11 @@ class BluetoothProximityManager(
                 if (!_isNearbyScanning.value) {
                     stopBleScannerOnly()
                 }
-                _proximityState.value = _proximityState.value.copy(isConnected = true)
+                _proximityState.update { cur -> if (!cur.isSearching) cur else cur.copy(isConnected = true) }
                 startGattRssiPolling()
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 gattRssiPollJob?.cancel()
-                _proximityState.value = _proximityState.value.copy(isConnected = false)
+                _proximityState.update { cur -> if (!cur.isSearching) cur else cur.copy(isConnected = false) }
                 try {
                     gatt.close()
                 } catch (_: Exception) {}
@@ -406,13 +415,14 @@ class BluetoothProximityManager(
                     }
                 }
                 // Retry GATT cleanly with backoff (max 2 retries) without blocking BLE scan
+                val retrySession = activeSessionId
                 if (_proximityState.value.isSearching && gattRetryCount < 2) {
                     gattRetryCount++
                     val retryDelay = 1600L * gattRetryCount
                     val addr = targetAddress
                     if (addr != null) {
                         mainHandler.postDelayed({
-                            if (_proximityState.value.isSearching && bluetoothGatt == null) {
+                            if (activeSessionId == retrySession && _proximityState.value.isSearching && bluetoothGatt == null) {
                                 attemptGattConnect(addr)
                             }
                         }, retryDelay)
@@ -422,6 +432,7 @@ class BluetoothProximityManager(
         }
 
         override fun onReadRemoteRssi(gatt: BluetoothGatt, rssi: Int, status: Int) {
+            if (gatt !== bluetoothGatt || !_proximityState.value.isSearching) return
             if (status == BluetoothGatt.GATT_SUCCESS && rssi in -115..-10) {
                 lastBleOrGattPacketMs = System.currentTimeMillis()
                 onRssiReceived(
@@ -494,28 +505,55 @@ class BluetoothProximityManager(
         return null
     }
 
+    private fun isSyntheticResolvedName(name: String): Boolean {
+        return name.startsWith("Bluetooth Device (") ||
+            name.startsWith("Apple Device (") ||
+            name.startsWith("Google / Fast Pair (") ||
+            name.startsWith("Samsung Device (") ||
+            name.startsWith("Microsoft Device (") ||
+            name.startsWith("Sony Audio (") ||
+            name.startsWith("Bose Audio (") ||
+            name.startsWith("Harman / JBL (") ||
+            name.startsWith("Garmin Device (") ||
+            name.startsWith("Anhui Huami / Amazfit (") ||
+            name.startsWith("Xiaomi Device (") ||
+            name.startsWith("Huawei Device (") ||
+            name.startsWith("Tile / Tracker (")
+    }
+
     private fun matchesTarget(address: String?, name: String?): Boolean {
         val targetAddr = targetAddress ?: return false
         if (address != null && address.equals(targetAddr, ignoreCase = true)) {
             return true
         }
-        // Dual-mode BT Classic / BLE MAC offset matching (same 5-octet prefix + non-empty name match)
-        val tName = targetName?.trim()
-        val cName = name?.trim()
-        if (!tName.isNullOrBlank() && !cName.isNullOrBlank() && !cName.startsWith("Bluetooth Device (")) {
-            val namesMatch = cName.equals(tName, ignoreCase = true) ||
-                (tName.length >= 4 && cName.contains(tName, ignoreCase = true)) ||
-                (cName.length >= 4 && tName.contains(cName, ignoreCase = true))
-            if (namesMatch) return true
-        }
+        // Dual-mode BT Classic / BLE MAC offset matching (same 5-octet prefix, last octet within ±3)
         if (address != null && targetAddr.length == 17 && address.length == 17) {
-            // Check OUI + 2 bytes match (first 14 chars "AA:BB:CC:DD:EE") when device is dual-mode
             if (address.substring(0, 14).equals(targetAddr.substring(0, 14), ignoreCase = true)) {
                 val lastTarget = targetAddr.substring(15, 17).toIntOrNull(16)
                 val lastCand = address.substring(15, 17).toIntOrNull(16)
                 if (lastTarget != null && lastCand != null && abs(lastTarget - lastCand) <= 3) {
                     return true
                 }
+            }
+        }
+        // Exact non-synthetic device name fallback (prevents unrelated 4-char substring collisions like "Audi" vs "Audio")
+        val tName = targetName?.trim()
+        val cName = name?.trim()
+        if (!tName.isNullOrBlank() && !cName.isNullOrBlank() &&
+            !isSyntheticResolvedName(tName) && !isSyntheticResolvedName(cName)
+        ) {
+            if (cName.equals(tName, ignoreCase = true)) {
+                return true
+            }
+            // Allow substring match ONLY when the 3-octet vendor OUI matches as well
+            val sameOui = address != null && targetAddr.length >= 8 && address.length >= 8 &&
+                address.substring(0, 8).equals(targetAddr.substring(0, 8), ignoreCase = true)
+            if (sameOui && (
+                    (tName.length >= 4 && cName.contains(tName, ignoreCase = true)) ||
+                    (cName.length >= 4 && tName.contains(cName, ignoreCase = true))
+                )
+            ) {
+                return true
             }
         }
         return false
@@ -655,25 +693,30 @@ class BluetoothProximityManager(
         }
 
         val sparkSnapshot = synchronized(rssiSparkline) { rssiSparkline.toList() }
-        val count = _proximityState.value.packetCount + 1
-        _proximityState.value = _proximityState.value.copy(
-            rawRssi = rawRssi,
-            smoothedRssi = smoothed.toInt(),
-            distanceMeters = distance,
-            signalStrengthPercent = pct,
-            signalTier = tier,
-            lastPacketTimestamp = now,
-            packetCount = count,
-            isConnected = isGatt || _proximityState.value.isConnected,
-            statusText = status,
-            trend = trend,
-            trendDeltaDbm = trendDelta,
-            signalSource = sourceLabel,
-            txPowerAt1m = calibratedTxPower1m,
-            rssiHistory = sparkSnapshot,
-            isWalking = isWalkingNow,
-            hasSignalLock = true
-        )
+        _proximityState.update { cur ->
+            if (!cur.isSearching) {
+                cur
+            } else {
+                cur.copy(
+                    rawRssi = rawRssi,
+                    smoothedRssi = smoothed.toInt(),
+                    distanceMeters = distance,
+                    signalStrengthPercent = pct,
+                    signalTier = tier,
+                    lastPacketTimestamp = now,
+                    packetCount = cur.packetCount + 1,
+                    isConnected = isGatt || cur.isConnected,
+                    statusText = status,
+                    trend = trend,
+                    trendDeltaDbm = trendDelta,
+                    signalSource = sourceLabel,
+                    txPowerAt1m = calibratedTxPower1m,
+                    rssiHistory = sparkSnapshot,
+                    isWalking = isWalkingNow,
+                    hasSignalLock = true
+                )
+            }
+        }
     }
 
     private fun evaluateWalkingGradient(now: Long, currentAzimuth: Float): Pair<BtProximityTrend, Float> {
@@ -868,7 +911,7 @@ class BluetoothProximityManager(
         }
 
         val polarConfidence = when {
-            activeSectorCount < 2 -> 0f
+            activeSectorCount < 2 || polarBearing.isNaN() -> 0f
             else -> {
                 val coverageScore = (activeSectorCount / 6f).coerceIn(0f, 1f)
                 val spreadScore = (polarSpreadDbm / 7.5f).coerceIn(0f, 1f)
@@ -898,7 +941,7 @@ class BluetoothProximityManager(
                 if (totalW > 0.2) {
                     val walkBearing = normalizeAngle(Math.toDegrees(atan2(sinSum, cosSum)).toFloat())
                     walkingConfidence = (totalW.toFloat() / 3.2f).coerceIn(0.25f, 0.92f)
-                    btBearing = if (polarConfidence > 0.25f) {
+                    btBearing = if (!polarBearing.isNaN() && polarConfidence > 0.25f) {
                         blendAngles(polarBearing, walkBearing, walkingConfidence / (walkingConfidence + polarConfidence))
                     } else {
                         walkBearing
@@ -929,10 +972,12 @@ class BluetoothProximityManager(
         }
 
         // Smooth bearing circularly so the compass arrow glides smoothly without jitter
-        smoothedTargetBearing = if (smoothedTargetBearing.isNaN()) {
-            fusedBearing
-        } else {
+        smoothedTargetBearing = if (smoothedTargetBearing.isNaN() || !smoothedTargetBearing.isFinite()) {
+            if (fusedBearing.isFinite()) fusedBearing else currentAzimuth
+        } else if (fusedBearing.isFinite()) {
             blendAngles(smoothedTargetBearing, fusedBearing, 0.28f)
+        } else {
+            smoothedTargetBearing
         }
 
         val combinedConfidence = maxOf(
@@ -992,16 +1037,22 @@ class BluetoothProximityManager(
             activeSignalSource
         }
 
-        _proximityState.value = _proximityState.value.copy(
-            relativeAngle = relativeAngle,
-            targetBearing = smoothedTargetBearing,
-            isAligned = isAligned,
-            directionConfidence = combinedConfidence,
-            sectorStrengths = normalizedSectors,
-            isWalking = (now - lastMotionBurstMs) < 1600L,
-            guidanceHint = hint,
-            signalSource = effectiveSource
-        )
+        _proximityState.update { cur ->
+            if (!cur.isSearching) {
+                cur
+            } else {
+                cur.copy(
+                    relativeAngle = relativeAngle,
+                    targetBearing = smoothedTargetBearing,
+                    isAligned = isAligned,
+                    directionConfidence = combinedConfidence,
+                    sectorStrengths = normalizedSectors,
+                    isWalking = (now - lastMotionBurstMs) < 1600L,
+                    guidanceHint = hint,
+                    signalSource = effectiveSource
+                )
+            }
+        }
     }
 
     private fun simulateRealisticSignal(spotLat: Double?, spotLng: Double?) {
@@ -1203,9 +1254,18 @@ class BluetoothProximityManager(
 
     @SuppressLint("MissingPermission")
     private fun attemptGattConnect(address: String) {
+        if (!_proximityState.value.isSearching) return
         try {
             val adapter = getBluetoothAdapter() ?: return
             val remoteDevice = adapter.getRemoteDevice(address) ?: return
+            val oldGatt = bluetoothGatt
+            bluetoothGatt = null
+            if (oldGatt != null) {
+                try {
+                    oldGatt.disconnect()
+                    oldGatt.close()
+                } catch (_: Exception) {}
+            }
             bluetoothGatt = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
                 remoteDevice.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE)
             } else {
@@ -1218,27 +1278,30 @@ class BluetoothProximityManager(
 
     @SuppressLint("MissingPermission")
     private fun startClassicDiscoveryFallback(adapter: BluetoothAdapter) {
-        if (!_proximityState.value.isSearching) return
-        try {
-            val filter = IntentFilter().apply {
-                addAction(BluetoothDevice.ACTION_FOUND)
-                addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+        val session = activeSessionId
+        synchronized(classicReceiverLock) {
+            if (activeSessionId != session || !_proximityState.value.isSearching) return
+            try {
+                val filter = IntentFilter().apply {
+                    addAction(BluetoothDevice.ACTION_FOUND)
+                    addAction(BluetoothAdapter.ACTION_DISCOVERY_FINISHED)
+                }
+                if (!isClassicReceiverRegistered) {
+                    ContextCompat.registerReceiver(
+                        context,
+                        classicDiscoveryReceiver,
+                        filter,
+                        ContextCompat.RECEIVER_EXPORTED
+                    )
+                    isClassicReceiverRegistered = true
+                }
+                isClassicDiscoveryModeActive = true
+                if (!adapter.isDiscovering) {
+                    adapter.startDiscovery()
+                }
+            } catch (e: Exception) {
+                Log.e(TAG, "Failed to start Classic BT Discovery fallback", e)
             }
-            if (!isClassicReceiverRegistered) {
-                ContextCompat.registerReceiver(
-                    context,
-                    classicDiscoveryReceiver,
-                    filter,
-                    ContextCompat.RECEIVER_EXPORTED
-                )
-                isClassicReceiverRegistered = true
-            }
-            isClassicDiscoveryModeActive = true
-            if (!adapter.isDiscovering) {
-                adapter.startDiscovery()
-            }
-        } catch (e: Exception) {
-            Log.e(TAG, "Failed to start Classic BT Discovery fallback", e)
         }
     }
 
@@ -1287,10 +1350,11 @@ class BluetoothProximityManager(
             return
         }
         classicDiscoveryRestartCount++
+        val session = activeSessionId
         classicRestartJob?.cancel()
         classicRestartJob = scope.launch {
             delay(3_000L)
-            if (!isActive || !_proximityState.value.isSearching || !isClassicDiscoveryModeActive) return@launch
+            if (!isActive || activeSessionId != session || !_proximityState.value.isSearching || !isClassicDiscoveryModeActive) return@launch
             try {
                 val adapter = getBluetoothAdapter()
                 if (adapter != null && adapter.isEnabled && !adapter.isDiscovering) {
@@ -1351,6 +1415,10 @@ class BluetoothProximityManager(
 
     @SuppressLint("MissingPermission")
     fun stopProximityFinder() {
+        activeSessionId = sessionCounter.incrementAndGet()
+        mainHandler.removeCallbacksAndMessages(null)
+        _proximityState.value = BtProximityState(isSearching = false)
+
         activeJob?.cancel()
         activeJob = null
         gattRssiPollJob?.cancel()
@@ -1365,17 +1433,20 @@ class BluetoothProximityManager(
             stopBleScannerOnly()
         }
 
-        if (isClassicReceiverRegistered) {
-            try {
-                context.unregisterReceiver(classicDiscoveryReceiver)
-            } catch (_: Exception) {}
-            isClassicReceiverRegistered = false
+        synchronized(classicReceiverLock) {
+            if (isClassicReceiverRegistered) {
+                try {
+                    context.unregisterReceiver(classicDiscoveryReceiver)
+                } catch (_: Exception) {}
+                isClassicReceiverRegistered = false
+            }
         }
 
+        val oldGatt = bluetoothGatt
+        bluetoothGatt = null
         try {
-            bluetoothGatt?.disconnect()
-            bluetoothGatt?.close()
-            bluetoothGatt = null
+            oldGatt?.disconnect()
+            oldGatt?.close()
         } catch (_: Exception) {}
 
         targetAddress = null
@@ -1384,8 +1455,6 @@ class BluetoothProximityManager(
         targetGpsLng = null
         liveLocationProvider = null
         resetFilterState()
-
-        _proximityState.value = BtProximityState(isSearching = false)
     }
 
     private fun getBluetoothAdapter(): BluetoothAdapter? {
@@ -1405,6 +1474,7 @@ class BluetoothProximityManager(
     }
 
     private fun normalizeAngle(deg: Float): Float {
+        if (!deg.isFinite()) return 0f
         val mod = deg % 360f
         return if (mod < 0f) mod + 360f else mod
     }
@@ -1415,7 +1485,10 @@ class BluetoothProximityManager(
     }
 
     private fun blendAngles(angleA: Float, angleB: Float, weightB: Float): Float {
-        val wB = weightB.coerceIn(0f, 1f)
+        if (!angleA.isFinite() && !angleB.isFinite()) return 0f
+        if (!angleA.isFinite()) return normalizeAngle(angleB)
+        if (!angleB.isFinite()) return normalizeAngle(angleA)
+        val wB = if (weightB.isFinite()) weightB.coerceIn(0f, 1f) else 0f
         val wA = 1f - wB
         val radA = Math.toRadians(angleA.toDouble())
         val radB = Math.toRadians(angleB.toDouble())

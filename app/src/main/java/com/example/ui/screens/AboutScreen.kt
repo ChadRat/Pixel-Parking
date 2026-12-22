@@ -1323,14 +1323,18 @@ private fun BackupRestoreSubPageContent(
     var statusBannerText by remember { mutableStateOf<String?>(null) }
     var statusIsError by remember { mutableStateOf(false) }
 
+    var pendingDriveAction by remember { mutableStateOf(com.example.util.GoogleDriveAuthAction.CONNECT) }
     var pendingDriveReauthLauncher: ((android.app.PendingIntent) -> Unit)? = null
 
     val driveAuthLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartIntentSenderForResult()
     ) { activityResult ->
+        val actionToResume = pendingDriveAction
         viewModel.handleGoogleDriveAuthResult(
             context = context,
             resultIntent = activityResult.data,
+            pendingAction = actionToResume,
+            mergeHistory = mergeHistory,
             onNeedsResolution = { pendingIntent ->
                 pendingDriveReauthLauncher?.invoke(pendingIntent)
             },
@@ -1346,6 +1350,12 @@ private fun BackupRestoreSubPageContent(
                         } else {
                             "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Backed up ${uploadSummary.spotsCount} spots & ${uploadSummary.photosCount} photos"
                         }
+                    } else if (status.lastBackupTimestamp > 0L) {
+                        if (isGreek) {
+                            "Συνδέθηκε το Google Drive (${status.accountEmail.ifBlank { "OK" }}) • Βρέθηκε υπάρχον αντίγραφο cloud (πατήστε Επαναφορά)"
+                        } else {
+                            "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Existing cloud backup found (tap Restore)"
+                        }
                     } else {
                         if (isGreek) {
                             "Συνδέθηκε το Google Drive (καμία πρόσβαση πέρα από εγγραφή)"
@@ -1353,6 +1363,19 @@ private fun BackupRestoreSubPageContent(
                             "Google Drive connected (no access beyond writing)"
                         }
                     }
+                }
+                Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
+            },
+            onRestored = { result ->
+                statusIsError = !result.success
+                statusBannerText = if (result.success) {
+                    if (isGreek) {
+                        "Επαναφέρθηκαν από Drive: ${result.spotsRestored} θέσεις (${result.photosRestored} φωτογραφίες) & ${result.settingsRestored} ρυθμίσεις"
+                    } else {
+                        "Restored from Drive: ${result.spotsRestored} spots (${result.photosRestored} full photos) & ${result.settingsRestored} settings"
+                    }
+                } else {
+                    result.message
                 }
                 Toast.makeText(context, statusBannerText, Toast.LENGTH_LONG).show()
             },
@@ -1798,6 +1821,7 @@ private fun BackupRestoreSubPageContent(
                         .clip(RoundedCornerShape(22.dp))
                         .clickable(enabled = !isGoogleDriveBusy) {
                             HapticHelper.performFloorButtonClick(context)
+                            pendingDriveAction = com.example.util.GoogleDriveAuthAction.CONNECT
                             viewModel.startGoogleDriveConnect(
                                 context = context,
                                 onNeedsResolution = { pendingIntent ->
@@ -1821,6 +1845,12 @@ private fun BackupRestoreSubPageContent(
                                                 "Συνδέθηκε το Google Drive (${status.accountEmail.ifBlank { "OK" }}) • Ανέβηκαν ${uploadSummary.spotsCount} θέσεις & ${uploadSummary.photosCount} φωτογραφίες"
                                             } else {
                                                 "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Backed up ${uploadSummary.spotsCount} spots & ${uploadSummary.photosCount} photos"
+                                            }
+                                        } else if (status.lastBackupTimestamp > 0L) {
+                                            if (isGreek) {
+                                                "Συνδέθηκε το Google Drive (${status.accountEmail.ifBlank { "OK" }}) • Βρέθηκε υπάρχον αντίγραφο cloud (πατήστε Επαναφορά)"
+                                            } else {
+                                                "Google Drive connected (${status.accountEmail.ifBlank { "OK" }}) • Existing cloud backup found (tap Restore)"
                                             }
                                         } else {
                                             if (isGreek) {
@@ -2034,6 +2064,7 @@ private fun BackupRestoreSubPageContent(
                         iconTint = iconBoxTint,
                         onClick = {
                             if (!isGoogleDriveBusy) {
+                                pendingDriveAction = com.example.util.GoogleDriveAuthAction.BACKUP
                                 viewModel.backupNowToGoogleDrive(
                                     context = context,
                                     onNeedsResolution = { pendingIntent ->
@@ -2077,6 +2108,7 @@ private fun BackupRestoreSubPageContent(
                         iconTint = iconBoxTint,
                         onClick = {
                             if (!isGoogleDriveBusy) {
+                                pendingDriveAction = com.example.util.GoogleDriveAuthAction.RESTORE
                                 viewModel.restoreFromGoogleDrive(
                                     context = context,
                                     mergeHistory = mergeHistory,

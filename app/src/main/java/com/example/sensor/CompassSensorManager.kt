@@ -1,10 +1,16 @@
 package com.example.sensor
 
 import android.content.Context
+import android.hardware.GeomagneticField
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.location.Location
+import android.os.Build
+import android.view.Display
+import android.view.Surface
+import android.view.WindowManager
 import com.example.util.HapticHelper
 import com.example.util.HapticProfile
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -13,7 +19,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlin.math.abs
 
 data class CompassState(
-    val azimuthDegrees: Float = 0f, // 0..360 where 0 is North
+    val azimuthDegrees: Float = 0f, // 0..360 where 0 is True North (when location known)
     val pitchDegrees: Float = 0f,
     val rollDegrees: Float = 0f,
     val accuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH,
@@ -51,6 +57,8 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
 
     private var targetBearing: Float? = null
     private var lastVibratedTimestamp = 0L
+    @Volatile
+    private var magneticDeclinationDeg: Float = 0f
 
     private val rotationMatrix = FloatArray(9)
     private val remappedMatrix = FloatArray(9)
@@ -71,9 +79,52 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     private var hasGeomagnetic = false
 
     private var hasRotationVector = false
+    private var hasMagnetometer = false
+    private var magAccuracy: Int = SensorManager.SENSOR_STATUS_ACCURACY_HIGH
     private var currentMagInterference = false
     @Volatile
     private var isListening = false
+
+    /**
+     * Updates True North magnetic declination using Android's GeomagneticField model for the latest GPS fix.
+     */
+    fun updateLocation(location: Location?) {
+        if (location == null || !location.latitude.isFinite() || !location.longitude.isFinite()) return
+        if (location.latitude == 0.0 && location.longitude == 0.0) return
+        try {
+            val field = GeomagneticField(
+                location.latitude.toFloat(),
+                location.longitude.toFloat(),
+                location.altitude.toFloat(),
+                System.currentTimeMillis()
+            )
+            val dec = field.declination
+            if (dec.isFinite()) {
+                magneticDeclinationDeg = dec
+            }
+        } catch (_: Exception) {}
+    }
+
+    @Suppress("DEPRECATION")
+    private fun getDisplayRotationOffsetDegrees(): Float {
+        return try {
+            val display: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                context.display
+                    ?: (context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager)
+                        ?.getDisplay(Display.DEFAULT_DISPLAY)
+            } else {
+                (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
+            }
+            when (display?.rotation) {
+                Surface.ROTATION_90 -> 90f
+                Surface.ROTATION_180 -> 180f
+                Surface.ROTATION_270 -> 270f
+                else -> 0f
+            }
+        } catch (_: Exception) {
+            0f
+        }
+    }
 
     fun triggerManualCalibration() {
         isUserDismissedCalibration = false
@@ -116,6 +167,7 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
         val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
         hasRotationVector = rotationVectorSensor != null
+        hasMagnetometer = magSensor != null
 
         if (rotationVectorSensor != null) {
             mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
@@ -150,19 +202,23 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         if (event == null) return
 
         if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+            if (!hasMagnetometer) {
+                magAccuracy = event.accuracy
+            }
             SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-            processRotationMatrix(event.accuracy)
+            processRotationMatrix(magAccuracy)
         } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
             System.arraycopy(event.values, 0, gravityValues, 0, 3)
             hasGravity = true
             if (!hasRotationVector && hasGeomagnetic) {
                 if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
-                    processRotationMatrix(event.accuracy)
+                    processRotationMatrix(magAccuracy)
                 }
             }
         } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
             System.arraycopy(event.values, 0, geomagneticValues, 0, 3)
             hasGeomagnetic = true
+            magAccuracy = event.accuracy
 
             // Detect magnetic interference (Earth's magnetic field is ~25 to 65 microteslas)
             val vx = event.values[0]
@@ -173,7 +229,7 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
 
             if (!hasRotationVector && hasGravity) {
                 if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
-                    processRotationMatrix(event.accuracy)
+                    processRotationMatrix(magAccuracy)
                 }
             }
         }
@@ -193,28 +249,39 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         var rawAzimuth = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
 
         if (cameraUp < yUp) {
-            // Camera is more horizontal than Top. Remap to track Camera (-Z) forward.
-            // We manually remap instead of using SensorManager.remapCoordinateSystem because
-            // the Android API has a bug where it produces a left-handed coordinate system
-            // for this specific axis mapping, causing the azimuth to be exactly 180 degrees off.
-            // Mapping: New X = Original X, New Y = -Original Z, New Z = Original Y
+            // Camera axis is more horizontal than Top. Preserve right-handed frame and avoid
+            // a 180° flip when the phone top is tilted downward past 45° (rotationMatrix[7] < 0).
             remappedMatrix[0] = rotationMatrix[0]
             remappedMatrix[3] = rotationMatrix[3]
             remappedMatrix[6] = rotationMatrix[6]
 
-            remappedMatrix[1] = -rotationMatrix[2]
-            remappedMatrix[4] = -rotationMatrix[5]
-            remappedMatrix[7] = -rotationMatrix[8]
+            if (rotationMatrix[7] >= 0f) {
+                // Top pitched up: New X = X, New Y = -Z (back camera), New Z = Y
+                remappedMatrix[1] = -rotationMatrix[2]
+                remappedMatrix[4] = -rotationMatrix[5]
+                remappedMatrix[7] = -rotationMatrix[8]
 
-            remappedMatrix[2] = rotationMatrix[1]
-            remappedMatrix[5] = rotationMatrix[4]
-            remappedMatrix[8] = rotationMatrix[7]
+                remappedMatrix[2] = rotationMatrix[1]
+                remappedMatrix[5] = rotationMatrix[4]
+                remappedMatrix[8] = rotationMatrix[7]
+            } else {
+                // Top pitched down: New X = X, New Y = +Z (screen normal), New Z = -Y
+                remappedMatrix[1] = rotationMatrix[2]
+                remappedMatrix[4] = rotationMatrix[5]
+                remappedMatrix[7] = rotationMatrix[8]
+
+                remappedMatrix[2] = -rotationMatrix[1]
+                remappedMatrix[5] = -rotationMatrix[4]
+                remappedMatrix[8] = -rotationMatrix[7]
+            }
 
             SensorManager.getOrientation(remappedMatrix, remappedAngles)
             rawAzimuth = Math.toDegrees(remappedAngles[0].toDouble()).toFloat()
         }
 
-        val normalizedAzimuth = (rawAzimuth + 360f) % 360f
+        // Convert Magnetic North -> True North and compensate for current screen rotation (portrait/landscape)
+        val displayOffset = getDisplayRotationOffsetDegrees()
+        val normalizedAzimuth = (((rawAzimuth + magneticDeclinationDeg + displayOffset) % 360f) + 360f) % 360f
 
         // Always use original physical pitch and roll for UI consistency
         val pitch = originalPitch
@@ -291,14 +358,21 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     }
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {
+        val sensorType = sensor?.type
+        if (sensorType == Sensor.TYPE_MAGNETIC_FIELD || (!hasMagnetometer && sensorType == Sensor.TYPE_ROTATION_VECTOR)) {
+            magAccuracy = accuracy
+        } else {
+            // Ignore accelerometer / unrelated sensor accuracy callbacks so they don't thrash mag calibration state
+            return
+        }
         val lowAcc = accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE
-        
+
         if (isManualCalibrationActive && !lowAcc && !currentMagInterference) {
             isManualCalibrationActive = false
             isUserDismissedCalibration = true
         }
-        
-        val shouldCal = isManualCalibrationActive || (lowAcc && !isUserDismissedCalibration)
+
+        val shouldCal = isManualCalibrationActive || (lowAcc && targetBearing != null && !isUserDismissedCalibration)
         val effectiveInterference = currentMagInterference && !isUserDismissedInterference
         _compassState.value = _compassState.value.copy(
             accuracy = accuracy,

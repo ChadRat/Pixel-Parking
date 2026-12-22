@@ -18,6 +18,9 @@ import com.example.MainActivity
 import com.example.notification.ParkingNotificationHelper
 import com.example.ui.i18n.getAppStrings
 import com.example.ui.i18n.localizeSpotName
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 class ParkingRadarService : Service() {
 
@@ -26,7 +29,7 @@ class ParkingRadarService : Service() {
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val action = intent?.action
         if (action == ACTION_STOP_RADAR) {
-            isRunning = false
+            setRunning(false)
             try {
                 stopForeground(STOP_FOREGROUND_REMOVE)
             } catch (_: Throwable) {}
@@ -36,7 +39,7 @@ class ParkingRadarService : Service() {
 
         if (!hasLocationPermission(this)) {
             Log.w(TAG, "ParkingRadarService started without location permissions; stopping service cleanly.")
-            isRunning = false
+            setRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -57,10 +60,10 @@ class ParkingRadarService : Service() {
             } else {
                 startForeground(ParkingNotificationHelper.NOTIFICATION_ID_SERVICE, notification)
             }
-            isRunning = true
+            setRunning(true)
         } catch (e: Throwable) {
             Log.w(TAG, "Failed to promote ParkingRadarService to foreground: ${e.message}")
-            isRunning = false
+            setRunning(false)
             stopSelf()
             return START_NOT_STICKY
         }
@@ -69,7 +72,7 @@ class ParkingRadarService : Service() {
     }
 
     override fun onDestroy() {
-        isRunning = false
+        setRunning(false)
         try {
             stopForeground(STOP_FOREGROUND_REMOVE)
         } catch (_: Throwable) {}
@@ -116,9 +119,17 @@ class ParkingRadarService : Service() {
         const val ACTION_START_RADAR = "com.example.autopark.START_RADAR"
         const val ACTION_STOP_RADAR = "com.example.autopark.STOP_RADAR"
 
+        private val _isRunningFlow = MutableStateFlow(false)
+        val isRunningFlow: StateFlow<Boolean> = _isRunningFlow.asStateFlow()
+
         @Volatile
         var isRunning: Boolean = false
             private set
+
+        private fun setRunning(running: Boolean) {
+            isRunning = running
+            _isRunningFlow.value = running
+        }
 
         private fun hasLocationPermission(context: Context): Boolean {
             return ContextCompat.checkSelfPermission(
@@ -131,25 +142,29 @@ class ParkingRadarService : Service() {
                 ) == PackageManager.PERMISSION_GRANTED
         }
 
-        fun start(context: Context, spotName: String, distanceText: String) {
+        fun start(context: Context, spotName: String, distanceText: String): Boolean {
             if (!hasLocationPermission(context)) {
                 Log.w(TAG, "Skipping ParkingRadarService.start: location permission not granted.")
-                return
+                setRunning(false)
+                return false
             }
             val intent = Intent(context, ParkingRadarService::class.java).apply {
                 action = ACTION_START_RADAR
                 putExtra("spot_name", spotName)
                 putExtra("distance_text", distanceText)
             }
-            try {
+            return try {
                 ContextCompat.startForegroundService(context, intent)
+                true
             } catch (e: Throwable) {
                 Log.w(TAG, "Could not start ParkingRadarService: ${e.message}")
+                setRunning(false)
+                false
             }
         }
 
         fun stop(context: Context) {
-            isRunning = false
+            setRunning(false)
             try {
                 context.stopService(Intent(context, ParkingRadarService::class.java))
             } catch (e: Throwable) {

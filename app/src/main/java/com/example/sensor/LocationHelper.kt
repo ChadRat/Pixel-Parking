@@ -1028,10 +1028,11 @@ object LocationHelper {
             val r = 6371000.0 // Earth radius in meters
             val dLat = Math.toRadians(lat2 - lat1)
             val dLng = Math.toRadians(lng2 - lng1)
-            val a = sin(dLat / 2) * sin(dLat / 2) +
+            val rawA = sin(dLat / 2) * sin(dLat / 2) +
                     cos(Math.toRadians(lat1)) * cos(Math.toRadians(lat2)) *
                     sin(dLng / 2) * sin(dLng / 2)
-            val c = 2 * atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1 - a))
+            val a = rawA.coerceIn(0.0, 1.0)
+            val c = 2 * atan2(kotlin.math.sqrt(a), kotlin.math.sqrt(1.0 - a))
             return (r * c).toFloat()
         }
     }

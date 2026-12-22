@@ -229,8 +229,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private val _isGpsRefreshing = MutableStateFlow(false)
     val isGpsRefreshing: StateFlow<Boolean> = _isGpsRefreshing.asStateFlow()
 
-    private val _isRadarServiceRunning = MutableStateFlow(false)
-    val isRadarServiceRunning: StateFlow<Boolean> = _isRadarServiceRunning.asStateFlow()
+    val isRadarServiceRunning: StateFlow<Boolean> = ParkingRadarService.isRunningFlow
 
     // Developer Options State
     private val _isDeveloperUnlocked = MutableStateFlow(prefs.getBoolean("dev_mode_unlocked", false))
@@ -430,12 +429,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private val _timerIsStopped = MutableStateFlow(false)
     val timerIsStopped: StateFlow<Boolean> = _timerIsStopped.asStateFlow()
 
-    // Up to 3 reminder alerts before end of timer (e.g. 60, 30, 15 mins)
+    // Up to 3 reminder alerts before end of timer (e.g. 60, 30, 15 mins; 0 = Off)
     private val _timerRemindersMinutes = MutableStateFlow(
         prefs.getString("parking_timer_reminders", "60,30,15")
             ?.split(",")
             ?.mapNotNull { it.trim().toIntOrNull() }
-            ?.filter { it > 0 }
+            ?.filter { it in 0..180 }
             ?.take(3)
             ?.ifEmpty { listOf(60, 30, 15) }
             ?: listOf(60, 30, 15)
@@ -534,28 +533,42 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     // Derived Navigation Telemetry: Distance & Relative Arrow Angle
     val navigationTelemetry = combine(
-        combine(activeSpot, currentLocation) { spot, loc -> Pair(spot, loc) },
+        combine(activeSpot, currentLocation, _selectedTab, btProximityState) { spot, loc, tab, bt ->
+            Quad(spot, loc, tab, bt.isSearching)
+        },
         compassState,
         _distanceUnit,
         _appLanguage,
         _devSimulatedProgress
-    ) { (spot, loc), compass, unit, lang, devProgress ->
-        if (spot == null || !spot.isActive) {
+    ) { (spot, loc, selectedTab, isBtSearching), compass, unit, lang, devProgress ->
+        val effectiveUnit = if (lang == AppLanguage.ENGLISH) unit else DistanceUnit.METRIC
+        val hasRealFix = spot != null && spot.isActive && loc != null
+        if (!hasRealFix && devProgress == null) {
             compassSensorManager.setTargetBearing(null)
-            val effectiveProgress = devProgress ?: 0f
-            val hasSim = devProgress != null
-            val effectiveDist = if (hasSim) (100f * (1f - effectiveProgress) + 2.5f * effectiveProgress) else 0f
             NavigationTelemetry(
-                distanceMeters = effectiveDist,
-                formattedDistance = if (hasSim) LocationHelper.formatDistanceWithUnit(effectiveDist, if (lang == AppLanguage.ENGLISH) unit else DistanceUnit.METRIC) else "No GPS Fix",
+                distanceMeters = 0f,
+                formattedDistance = "No GPS Fix",
                 targetBearing = 0f,
                 relativeArrowAngle = 0f,
                 altitudeDifference = 0.0,
-                hasActiveTarget = hasSim,
+                hasActiveTarget = false,
+                distanceCoveredProgress = 0f
+            )
+        } else if (spot == null || !spot.isActive) {
+            compassSensorManager.setTargetBearing(null)
+            val effectiveProgress = devProgress ?: 0f
+            val effectiveDist = 100f * (1f - effectiveProgress) + 2.5f * effectiveProgress
+            NavigationTelemetry(
+                distanceMeters = effectiveDist,
+                formattedDistance = LocationHelper.formatDistanceWithUnit(effectiveDist, effectiveUnit),
+                targetBearing = 0f,
+                relativeArrowAngle = 0f,
+                altitudeDifference = 0.0,
+                hasActiveTarget = true,
                 distanceCoveredProgress = effectiveProgress
             )
         } else {
-            val dist = if (loc != null) {
+            val rawDist = if (loc != null) {
                 LocationHelper.calculateDistanceMeters(
                     loc.latitude,
                     loc.longitude,
@@ -563,9 +576,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     spot.longitude
                 )
             } else {
-                100f
+                val maxRef = maxOf(prefs.getFloat("max_dist_spot_${spot.id}", 100f), 100f)
+                maxRef * (1f - (devProgress ?: 0f)) + 2.5f * (devProgress ?: 0f)
             }
-            val bearing = if (loc != null) {
+            val dist = if (rawDist.isFinite()) rawDist.coerceAtLeast(0f) else 0f
+            val rawBearing = if (loc != null) {
                 LocationHelper.calculateBearingDegrees(
                     loc.latitude,
                     loc.longitude,
@@ -575,21 +590,23 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             } else {
                 0f
             }
-            val relativeAngle = (bearing - compass.azimuthDegrees + 360f) % 360f
+            val bearing = if (rawBearing.isFinite()) rawBearing else 0f
+            val rawRelative = (bearing - compass.azimuthDegrees + 360f) % 360f
+            val relativeAngle = if (rawRelative.isFinite()) rawRelative else 0f
             val altDiff = if (loc != null) {
                 spot.altitude - (loc.altitude.takeIf { it != 0.0 } ?: spot.altitude)
             } else {
                 0.0
             }
 
-            if (dist <= 3.0f) {
+            if (dist <= 3.0f || isBtSearching || selectedTab != AppTab.COMPASS_RADAR) {
                 compassSensorManager.setTargetBearing(null)
             } else {
                 compassSensorManager.setTargetBearing(bearing)
             }
 
             val isAligned = kotlin.math.abs(relativeAngle) < 15f || relativeAngle > 345f
-            val realProgress = getDistanceCoveredProgress(spot.id, dist, isBtMode = false)
+            val realProgress = if (loc != null) getDistanceCoveredProgress(spot.id, dist, isBtMode = false) else 0f
             val effectiveProgress = devProgress ?: realProgress
             val effectiveDist = if (devProgress != null) {
                 val maxRef = maxOf(prefs.getFloat("max_dist_spot_${spot.id}", 100f), 100f)
@@ -598,7 +615,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 dist
             }
 
-            if (spot.isActive) {
+            if (spot.isActive && (loc != null || devProgress != null)) {
                 wearDataLayerBridge.syncLiveTelemetry(
                     distanceMeters = effectiveDist,
                     targetBearing = bearing,
@@ -608,7 +625,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
 
-            val effectiveUnit = if (lang == AppLanguage.ENGLISH) unit else DistanceUnit.METRIC
             NavigationTelemetry(
                 distanceMeters = effectiveDist,
                 formattedDistance = LocationHelper.formatDistanceWithUnit(effectiveDist, effectiveUnit),
@@ -627,10 +643,13 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     private val timerActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
-            if (intent?.action == com.example.receiver.ParkingTimerActionReceiver.ACTION_RESUME_TIMER) {
-                com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
-                if (_timerRemainingSeconds.value > 0) {
-                    startParkingTimer()
+            when (intent?.action) {
+                com.example.receiver.ParkingTimerActionReceiver.ACTION_INTERNAL_RESUME_TIMER -> {
+                    com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
+                    syncTimerStateFromPrefs()
+                }
+                com.example.receiver.ParkingTimerAlarmReceiver.ACTION_INTERNAL_TIMER_EXPIRED -> {
+                    syncTimerStateFromPrefs()
                 }
             }
         }
@@ -638,35 +657,33 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     init {
         compassSensorManager.hapticProfile = _hapticProfile.value
+        compassSensorManager.waypointHapticMode = _waypointHapticMode.value
         // Seed initial location from zero-power cache; active location starts in MainActivity.onStart()
         LocationHelper.getBestAvailableInstantFix(application)?.let { cached ->
             _currentLocation.value = cached
+            compassSensorManager.updateLocation(cached)
         }
         syncSystemPairedDevices()
         updateDaytimeState()
 
-        // Clean initial state: when no timer is active or stopped, ensure strictly 00:00
-        if (!_timerIsRunning.value && !_timerIsStopped.value && !_timerIsPaused.value) {
-            _timerRemainingSeconds.value = 0L
-            _timerTotalSeconds.value = 0L
-            prefs.edit().putLong("parking_timer_total_seconds", 0L)
-                .putLong("parking_timer_remaining_seconds", 0L).apply()
-        }
+        // Restore any persisted running, paused, stopped, or ringing parking timer across process restarts
+        syncTimerStateFromPrefs()
 
-        val filter = IntentFilter(com.example.receiver.ParkingTimerActionReceiver.ACTION_RESUME_TIMER)
+        val filter = IntentFilter().apply {
+            addAction(com.example.receiver.ParkingTimerActionReceiver.ACTION_INTERNAL_RESUME_TIMER)
+            addAction(com.example.receiver.ParkingTimerAlarmReceiver.ACTION_INTERNAL_TIMER_EXPIRED)
+        }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             application.registerReceiver(timerActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
         } else {
             application.registerReceiver(timerActionReceiver, filter)
         }
 
-        var previousActiveSpotId: Long? = null
-        var isInitialCollection = true
+        // Collect repository.activeSpot directly (not StateFlow initialValue = null) so cold launch
+        // never wipes a saved parking spot from the paired Wear OS watch before Room emits!
         viewModelScope.launch {
-            activeSpot.collect { spot ->
+            repository.activeSpot.collect { spot ->
                 wearDataLayerBridge.syncParkingSpot(spot)
-                isInitialCollection = false
-                previousActiveSpotId = spot?.id
                 syncForegroundLocationTier()
             }
         }
@@ -836,6 +853,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppForegrounded() {
         isAppInForeground = true
+        syncTimerStateFromPrefs()
         if (_autoSunTheme.value) {
             updateDaytimeState()
         }
@@ -897,6 +915,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             maxUpdateDelayMs = maxDelayMs
         ) { loc ->
             _currentLocation.value = loc
+            compassSensorManager.updateLocation(loc)
             recordReliableOutdoorFix(loc)
             if (_autoSunTheme.value) {
                 updateDaytimeState()
@@ -1064,6 +1083,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 startCompass()
             } else if (current == AppTab.COMPASS_RADAR) {
                 stopCompass()
+                if (btProximityState.value.isSearching) {
+                    stopBtProximityFinder()
+                }
             }
             syncForegroundLocationTier()
         }
@@ -1123,6 +1145,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             if (loc != null) {
                 LocationHelper.persistLocation(getApplication(), loc)
                 _currentLocation.value = loc
+                compassSensorManager.updateLocation(loc)
                 recordReliableOutdoorFix(loc)
                 updateDaytimeState()
                 val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
@@ -1367,11 +1390,16 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setParkingMeter(minutes: Int) {
+        if (minutes <= 0) return
         viewModelScope.launch {
-            val current = activeSpot.value ?: return@launch
+            val current = activeSpot.value
             val expiry = System.currentTimeMillis() + (minutes * 60 * 1000L)
-            repository.updateParkingSpot(current.copy(meterExpiryTimestamp = expiry))
+            if (current != null) {
+                repository.updateParkingSpot(current.copy(meterExpiryTimestamp = expiry))
+            }
             withContext(Dispatchers.Main) {
+                setTimerDuration(minutes * 60L)
+                startParkingTimer()
                 com.example.notification.ParkingNotificationHelper.showSystemNotification(
                     getApplication(),
                     currentStrings.appName,
@@ -1385,6 +1413,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         if (_devSimulatedProgress.value != null) {
             return _devSimulatedProgress.value!!
         }
+        if (!currentDistance.isFinite()) return 0f
         if (isBtMode) {
             val state = btProximityState.value
             if (!state.hasSignalLock) return 0.05f
@@ -1427,6 +1456,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             }
             compassSensorManager.setTargetBearing(null)
             compassSensorManager.cancelVibration()
+            stopBtProximityFinder()
             stopRadarService()
             HapticHelper.performConfirmationHaptic(getApplication(), _hapticProfile.value)
         }
@@ -1749,9 +1779,8 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun toggleRadarService() {
         val current = activeSpot.value ?: return
-        if (_isRadarServiceRunning.value) {
+        if (isRadarServiceRunning.value) {
             ParkingRadarService.stop(getApplication())
-            _isRadarServiceRunning.value = false
         } else {
             val dist = navigationTelemetry.value.formattedDistance
             val displaySpot = localizeSpotName(current.spotName, currentStrings)
@@ -1763,15 +1792,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 dist
             }
             ParkingRadarService.start(getApplication(), displaySpot, subtitle)
-            _isRadarServiceRunning.value = true
         }
     }
 
     fun stopRadarService() {
-        if (_isRadarServiceRunning.value) {
-            ParkingRadarService.stop(getApplication())
-            _isRadarServiceRunning.value = false
-        }
+        ParkingRadarService.stop(getApplication())
     }
 
 
@@ -2098,6 +2123,182 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     // --- Parking & Charging Timer Methods ---
 
+    private fun persistTimerState() {
+        val R = com.example.receiver.ParkingTimerAlarmReceiver
+        prefs.edit()
+            .putLong(R.KEY_TIMER_TOTAL_SECONDS, _timerTotalSeconds.value)
+            .putLong(R.KEY_TIMER_REMAINING_SECONDS, _timerRemainingSeconds.value)
+            .putLong(R.KEY_TIMER_END_TIMESTAMP, _timerEndTimestamp.value ?: 0L)
+            .putBoolean(R.KEY_TIMER_IS_RUNNING, _timerIsRunning.value)
+            .putBoolean(R.KEY_TIMER_IS_PAUSED, _timerIsPaused.value)
+            .putBoolean(R.KEY_TIMER_IS_STOPPED, _timerIsStopped.value)
+            .putBoolean(R.KEY_TIMER_ALARM_ACTIVE, _isAlarmActive.value)
+            .putString(R.KEY_TIMER_TRIGGERED_ALERTS, _timerAlertsTriggered.value.sorted().joinToString(","))
+            .apply()
+    }
+
+    private fun recomputeTriggeredAlerts(remainingSeconds: Long) {
+        val triggered = _timerRemindersMinutes.value
+            .filter { it > 0 && remainingSeconds <= it * 60L }
+            .toSet()
+        _timerAlertsTriggered.value = triggered
+        com.example.receiver.ParkingTimerAlarmReceiver.saveTriggeredAlertMinutes(getApplication(), triggered)
+    }
+
+    private fun rescheduleTimerAlarmsIfRunning() {
+        val app = getApplication<Application>()
+        val endTs = _timerEndTimestamp.value
+        if (_timerIsRunning.value && endTs != null && endTs > System.currentTimeMillis()) {
+            com.example.receiver.ParkingTimerAlarmReceiver.scheduleAlarms(
+                context = app,
+                endTimestampMs = endTs,
+                reminderMinutes = _timerRemindersMinutes.value,
+                alreadyTriggeredMinutes = _timerAlertsTriggered.value
+            )
+        } else {
+            com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(app)
+        }
+    }
+
+    fun syncTimerStateFromPrefs() {
+        val app = getApplication<Application>()
+        val R = com.example.receiver.ParkingTimerAlarmReceiver
+        val savedRunning = prefs.getBoolean(R.KEY_TIMER_IS_RUNNING, false)
+        val savedPaused = prefs.getBoolean(R.KEY_TIMER_IS_PAUSED, false)
+        val savedStopped = prefs.getBoolean(R.KEY_TIMER_IS_STOPPED, false)
+        val savedAlarmActive = prefs.getBoolean(R.KEY_TIMER_ALARM_ACTIVE, false) || com.example.util.AlarmSoundHelper.isAlarmActive()
+        val savedEndTs = prefs.getLong(R.KEY_TIMER_END_TIMESTAMP, 0L)
+        val savedTotal = prefs.getLong(R.KEY_TIMER_TOTAL_SECONDS, 0L).coerceIn(0L, 24 * 3600L)
+        val savedRemaining = prefs.getLong(R.KEY_TIMER_REMAINING_SECONDS, 0L).coerceIn(0L, 24 * 3600L)
+
+        if (savedAlarmActive) {
+            timerJob?.cancel()
+            _timerIsRunning.value = false
+            _timerIsPaused.value = false
+            _timerIsStopped.value = false
+            _timerEndTimestamp.value = null
+            _timerRemainingSeconds.value = 0L
+            _timerTotalSeconds.value = 0L
+            _isAlarmActive.value = true
+            return
+        }
+
+        if (savedRunning && savedEndTs > 0L) {
+            val now = System.currentTimeMillis()
+            val remaining = ((savedEndTs - now + 500L) / 1000L).coerceAtLeast(0L)
+            if (remaining > 0L) {
+                _timerTotalSeconds.value = maxOf(savedTotal, remaining).coerceIn(0L, 24 * 3600L)
+                _timerRemainingSeconds.value = remaining
+                _timerEndTimestamp.value = savedEndTs
+                _timerIsRunning.value = true
+                _timerIsPaused.value = false
+                _timerIsStopped.value = false
+                _isAlarmActive.value = false
+                _timerAlertsTriggered.value = R.getTriggeredAlertMinutes(app)
+                startTimerTickerLoop()
+                rescheduleTimerAlarmsIfRunning()
+            } else {
+                // Timer expired while app was dead or backgrounded
+                R.triggerTimerExpiration(app)
+                timerJob?.cancel()
+                _timerIsRunning.value = false
+                _timerIsPaused.value = false
+                _timerIsStopped.value = false
+                _timerEndTimestamp.value = null
+                _timerRemainingSeconds.value = 0L
+                _timerTotalSeconds.value = 0L
+                _isAlarmActive.value = true
+            }
+            return
+        }
+
+        if ((savedPaused || savedStopped) && savedRemaining > 0L) {
+            timerJob?.cancel()
+            _timerTotalSeconds.value = maxOf(savedTotal, savedRemaining).coerceIn(0L, 24 * 3600L)
+            _timerRemainingSeconds.value = savedRemaining
+            _timerEndTimestamp.value = null
+            _timerIsRunning.value = false
+            _timerIsPaused.value = savedPaused
+            _timerIsStopped.value = savedStopped
+            _isAlarmActive.value = false
+            return
+        }
+
+        // Clean zero state when no timer is active, paused, stopped, or ringing
+        if (!_timerIsRunning.value && !_timerIsPaused.value && !_timerIsStopped.value && !_isAlarmActive.value) {
+            _timerRemainingSeconds.value = 0L
+            _timerTotalSeconds.value = 0L
+            _timerEndTimestamp.value = null
+        }
+    }
+
+    private fun startTimerTickerLoop() {
+        timerJob?.cancel()
+        timerJob = viewModelScope.launch {
+            var lastNotifiedRemaining = _timerRemainingSeconds.value
+            while (_timerIsRunning.value && _timerRemainingSeconds.value > 0L) {
+                kotlinx.coroutines.delay(1000L)
+                if (!_timerIsRunning.value) break
+                val endTs = _timerEndTimestamp.value
+                val remaining = if (endTs != null) {
+                    ((endTs - System.currentTimeMillis() + 500L) / 1000L).coerceAtLeast(0L)
+                } else {
+                    (_timerRemainingSeconds.value - 1L).coerceAtLeast(0L)
+                }
+                _timerRemainingSeconds.value = remaining
+
+                // Throttle ongoing notification IPC updates (every 15s when > 60s, every 5s in final minute)
+                val notifIntervalSec = if (remaining <= 60L) 5L else 15L
+                if (remaining > 0L && (lastNotifiedRemaining - remaining) >= notifIntervalSec) {
+                    lastNotifiedRemaining = remaining
+                    com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), remaining)
+                }
+
+                // Threshold-based early reminder check (resilient to tick jitter & Doze skips; deduped with AlarmManager)
+                if (remaining > 0L) {
+                    val triggeredMutable = _timerAlertsTriggered.value.toMutableSet()
+                    var triggeredChanged = false
+                    for (alertMin in _timerRemindersMinutes.value) {
+                        if (alertMin > 0 && remaining <= alertMin * 60L && !triggeredMutable.contains(alertMin)) {
+                            triggeredMutable.add(alertMin)
+                            triggeredChanged = true
+                            if (com.example.receiver.ParkingTimerAlarmReceiver.markAlertTriggeredIfNew(getApplication(), alertMin)) {
+                                com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                                    getApplication(),
+                                    currentStrings.notificationTimerAlertTitle,
+                                    String.format(currentStrings.notificationTimerAlertBody, alertMin)
+                                )
+                                HapticHelper.getVibrator(getApplication())?.let { v ->
+                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                        v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 300, 200, 300), -1))
+                                    } else {
+                                        @Suppress("DEPRECATION")
+                                        v.vibrate(longArrayOf(0, 300, 200, 300), -1)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    if (triggeredChanged) {
+                        _timerAlertsTriggered.value = triggeredMutable
+                    }
+                }
+
+                if (remaining <= 0L) {
+                    com.example.receiver.ParkingTimerAlarmReceiver.triggerTimerExpiration(getApplication())
+                    _timerIsRunning.value = false
+                    _timerIsPaused.value = false
+                    _timerIsStopped.value = false
+                    _isAlarmActive.value = true
+                    _timerRemainingSeconds.value = 0L
+                    _timerTotalSeconds.value = 0L
+                    _timerEndTimestamp.value = null
+                    break
+                }
+            }
+        }
+    }
+
     fun openParkingTimer() {
         _showTimerDialog.value = true
     }
@@ -2118,11 +2319,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             resetTimerToZero()
             return false
         }
+        val endTs = System.currentTimeMillis() + (_timerRemainingSeconds.value * 1000L)
         _timerIsRunning.value = true
         _timerIsPaused.value = false
         _timerIsStopped.value = false
         _isAlarmActive.value = false
-        _timerEndTimestamp.value = System.currentTimeMillis() + (_timerRemainingSeconds.value * 1000L)
+        _timerEndTimestamp.value = endTs
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerExpiredNotification(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
@@ -2130,105 +2332,43 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
         // Sync with active spot if present
         activeSpot.value?.let { spot ->
-            val expiryMs = System.currentTimeMillis() + (_timerRemainingSeconds.value * 1000L)
             viewModelScope.launch {
-                repository.updateParkingSpot(spot.copy(meterExpiryTimestamp = expiryMs))
+                repository.updateParkingSpot(spot.copy(meterExpiryTimestamp = endTs))
             }
         }
 
-        // Initialize already triggered alerts so we never fire reminders for intervals greater than the timer duration
-        val initialRemainingMinutes = (_timerRemainingSeconds.value / 60).toInt()
-        _timerAlertsTriggered.value = _timerRemindersMinutes.value.filter { it >= initialRemainingMinutes }.toSet()
-
-        timerJob?.cancel()
-        timerJob = viewModelScope.launch {
-            var lastNotifiedRemaining = _timerRemainingSeconds.value
-            while (_timerIsRunning.value && _timerRemainingSeconds.value > 0) {
-                kotlinx.coroutines.delay(1000L)
-                val endTs = _timerEndTimestamp.value
-                val remaining = if (endTs != null) {
-                    ((endTs - System.currentTimeMillis() + 500L) / 1000L).coerceAtLeast(0L)
-                } else {
-                    (_timerRemainingSeconds.value - 1L).coerceAtLeast(0L)
-                }
-                _timerRemainingSeconds.value = remaining
-
-                // Throttle ongoing notification IPC updates (every 15s when > 60s, every 5s in final minute)
-                val notifIntervalSec = if (remaining <= 60L) 5L else 15L
-                if (remaining > 0L && (lastNotifiedRemaining - remaining) >= notifIntervalSec) {
-                    lastNotifiedRemaining = remaining
-                    com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), remaining)
-                }
-
-                // Check early notification reminders at exact minute mark
-                val remainingMinutes = (remaining / 60).toInt()
-                val secondsInMinute = (remaining % 60).toInt()
-                val triggered = _timerAlertsTriggered.value
-                val reminders = _timerRemindersMinutes.value
-
-                for (alertMin in reminders) {
-                    if (alertMin > 0 && remainingMinutes == alertMin && secondsInMinute == 0 && !triggered.contains(alertMin)) {
-                        _timerAlertsTriggered.value = triggered + alertMin
-                        com.example.notification.ParkingNotificationHelper.showSystemNotification(
-                            getApplication(),
-                            currentStrings.notificationTimerAlertTitle,
-                            String.format(currentStrings.notificationTimerAlertBody, alertMin)
-                        )
-                        HapticHelper.getVibrator(getApplication())?.let { v ->
-                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 300, 200, 300), -1))
-                            } else {
-                                @Suppress("DEPRECATION")
-                                v.vibrate(longArrayOf(0, 300, 200, 300), -1)
-                            }
-                        }
-                    }
-                }
-
-                if (remaining <= 0) {
-                    _timerIsRunning.value = false
-                    _timerIsPaused.value = false
-                    _timerIsStopped.value = false
-                    _isAlarmActive.value = true
-                    _timerRemainingSeconds.value = 0L
-                    _timerTotalSeconds.value = 0L
-                    _timerEndTimestamp.value = null
-                    prefs.edit().putLong("parking_timer_total_seconds", 0L)
-                        .putLong("parking_timer_remaining_seconds", 0L).apply()
-
-                    com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
-                    com.example.util.AlarmSoundHelper.playAlarm(getApplication())
-                    com.example.notification.ParkingNotificationHelper.showTimerExpiredNotification(
-                        getApplication(),
-                        currentStrings.alarmExpiredTitle,
-                        currentStrings.alarmExpiredMessage
-                    )
-                    break
-                }
-            }
-        }
+        // Mark alerts >= remaining duration as already triggered so we never fire past reminders
+        recomputeTriggeredAlerts(_timerRemainingSeconds.value)
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
+        startTimerTickerLoop()
         return true
     }
 
     fun pauseParkingTimer() {
         _timerIsRunning.value = false
         _timerIsPaused.value = true
+        _timerIsStopped.value = false
         _timerEndTimestamp.value = null
         timerJob?.cancel()
+        com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
+        persistTimerState()
     }
 
     fun stopParkingTimerWithNotification() {
         val hadRunning = _timerIsRunning.value || _timerRemainingSeconds.value > 0
         _timerIsRunning.value = false
         _timerIsPaused.value = false
-        _timerIsStopped.value = true
+        _timerIsStopped.value = hadRunning
         _timerEndTimestamp.value = null
         _isAlarmActive.value = false
         timerJob?.cancel()
+        com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(getApplication())
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerExpiredNotification(getApplication())
+        persistTimerState()
         if (hadRunning) {
             com.example.notification.ParkingNotificationHelper.showTimerStoppedNotification(getApplication())
         }
@@ -2242,13 +2382,14 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         timerJob?.cancel()
         _timerRemainingSeconds.value = 0L
         _timerTotalSeconds.value = 0L
-        prefs.edit().putLong("parking_timer_total_seconds", 0L)
-            .putLong("parking_timer_remaining_seconds", 0L).apply()
         _timerAlertsTriggered.value = emptySet()
         _isAlarmActive.value = false
+        com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
+        com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerExpiredNotification(getApplication())
+        persistTimerState()
     }
 
     fun resetTimerToZero() {
@@ -2259,13 +2400,14 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         timerJob?.cancel()
         _timerTotalSeconds.value = 0L
         _timerRemainingSeconds.value = 0L
-        prefs.edit().putLong("parking_timer_total_seconds", 0L).apply()
         _timerAlertsTriggered.value = emptySet()
         _isAlarmActive.value = false
+        com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerExpiredNotification(getApplication())
+        persistTimerState()
         activeSpot.value?.let { spot ->
             viewModelScope.launch {
                 repository.updateParkingSpot(spot.copy(meterExpiryTimestamp = null))
@@ -2284,14 +2426,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun adjustTimerHours(deltaHours: Int) {
+        val wasRunning = _timerIsRunning.value
+        val wasPausedOrStopped = _timerIsPaused.value || _timerIsStopped.value
         _timerIsStopped.value = false
-        val currentSeconds = if (_timerIsRunning.value) _timerRemainingSeconds.value else _timerTotalSeconds.value
+        if (wasPausedOrStopped) {
+            com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
+        }
+        val currentSeconds = if (wasRunning || wasPausedOrStopped) _timerRemainingSeconds.value else _timerTotalSeconds.value
         val curHours = (currentSeconds / 3600).toInt()
         val curMins = ((currentSeconds % 3600) / 60).toInt()
-        val newHours = (curHours + deltaHours).coerceIn(0, 99)
-        val newTotal = (newHours * 3600L) + (curMins * 60L)
-        _timerTotalSeconds.value = newTotal
-        prefs.edit().putLong("parking_timer_total_seconds", newTotal).apply()
+        val newHours = (curHours + deltaHours).coerceIn(0, 24)
+        val newTotal = ((newHours * 3600L) + (curMins * 60L)).coerceIn(0L, 24 * 3600L)
+        _timerTotalSeconds.value = if (wasRunning) maxOf(_timerTotalSeconds.value, newTotal) else newTotal
         _timerRemainingSeconds.value = newTotal
         _isAlarmActive.value = false
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
@@ -2299,24 +2445,36 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
         if (newTotal == 0L) {
             _timerIsRunning.value = false
+            _timerIsPaused.value = false
             timerJob?.cancel()
             _timerEndTimestamp.value = null
+            _timerTotalSeconds.value = 0L
+            _timerAlertsTriggered.value = emptySet()
             com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
-        } else if (_timerIsRunning.value) {
+        } else if (wasRunning) {
             _timerEndTimestamp.value = System.currentTimeMillis() + (newTotal * 1000L)
+            recomputeTriggeredAlerts(newTotal)
             com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), newTotal)
+        } else {
+            _timerAlertsTriggered.value = emptySet()
         }
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
     }
 
     fun adjustTimerMinutes(deltaMinutes: Int) {
+        val wasRunning = _timerIsRunning.value
+        val wasPausedOrStopped = _timerIsPaused.value || _timerIsStopped.value
         _timerIsStopped.value = false
-        val currentSeconds = if (_timerIsRunning.value) _timerRemainingSeconds.value else _timerTotalSeconds.value
+        if (wasPausedOrStopped) {
+            com.example.notification.ParkingNotificationHelper.dismissTimerStoppedNotification(getApplication())
+        }
+        val currentSeconds = if (wasRunning || wasPausedOrStopped) _timerRemainingSeconds.value else _timerTotalSeconds.value
         val curHours = (currentSeconds / 3600).toInt()
         val curMins = ((currentSeconds % 3600) / 60).toInt()
         val newMins = (curMins + deltaMinutes).coerceIn(0, 59)
-        val newTotal = (curHours * 3600L) + (newMins * 60L)
-        _timerTotalSeconds.value = newTotal
-        prefs.edit().putLong("parking_timer_total_seconds", newTotal).apply()
+        val newTotal = ((curHours * 3600L) + (newMins * 60L)).coerceIn(0L, 24 * 3600L)
+        _timerTotalSeconds.value = if (wasRunning) maxOf(_timerTotalSeconds.value, newTotal) else newTotal
         _timerRemainingSeconds.value = newTotal
         _isAlarmActive.value = false
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
@@ -2324,67 +2482,89 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
         if (newTotal == 0L) {
             _timerIsRunning.value = false
+            _timerIsPaused.value = false
             timerJob?.cancel()
             _timerEndTimestamp.value = null
+            _timerTotalSeconds.value = 0L
+            _timerAlertsTriggered.value = emptySet()
             com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
-        } else if (_timerIsRunning.value) {
+        } else if (wasRunning) {
             _timerEndTimestamp.value = System.currentTimeMillis() + (newTotal * 1000L)
+            recomputeTriggeredAlerts(newTotal)
             com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), newTotal)
+        } else {
+            _timerAlertsTriggered.value = emptySet()
         }
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
     }
 
     fun addTimerMinutes(minutes: Int) {
         val newTotal = (_timerTotalSeconds.value + (minutes * 60L)).coerceIn(0L, 24 * 3600L)
-        _timerTotalSeconds.value = newTotal
-        prefs.edit().putLong("parking_timer_total_seconds", newTotal).apply()
         val newRemaining = (_timerRemainingSeconds.value + (minutes * 60L)).coerceIn(0L, 24 * 3600L)
+        _timerTotalSeconds.value = maxOf(newTotal, newRemaining)
         _timerRemainingSeconds.value = newRemaining
         if (_timerIsRunning.value) {
-            _timerEndTimestamp.value = System.currentTimeMillis() + (newRemaining * 1000L)
+            if (newRemaining == 0L) {
+                _timerIsRunning.value = false
+                timerJob?.cancel()
+                _timerEndTimestamp.value = null
+                com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
+            } else {
+                _timerEndTimestamp.value = System.currentTimeMillis() + (newRemaining * 1000L)
+                recomputeTriggeredAlerts(newRemaining)
+                com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), newRemaining)
+            }
         }
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
     }
 
     fun setTimerDuration(seconds: Long) {
         val clamped = seconds.coerceIn(0L, 24 * 3600L)
         _timerTotalSeconds.value = clamped
-        prefs.edit().putLong("parking_timer_total_seconds", clamped).apply()
-        if (!_timerIsRunning.value) {
-            _timerRemainingSeconds.value = clamped
+        _timerRemainingSeconds.value = clamped
+        if (clamped == 0L) {
+            _timerIsRunning.value = false
+            _timerIsPaused.value = false
+            _timerIsStopped.value = false
+            timerJob?.cancel()
+            _timerEndTimestamp.value = null
+            _timerAlertsTriggered.value = emptySet()
+            com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
+        } else if (!_timerIsRunning.value) {
             _timerAlertsTriggered.value = emptySet()
         } else {
-            _timerRemainingSeconds.value = clamped
             _timerEndTimestamp.value = System.currentTimeMillis() + (clamped * 1000L)
+            recomputeTriggeredAlerts(clamped)
+            com.example.notification.ParkingNotificationHelper.showOngoingTimerNotification(getApplication(), clamped)
         }
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
     }
 
     fun adjustTimerByDrag(isClockwise: Boolean) {
-        if (isClockwise) {
-            // Clockwise: add minutes (+1 min)
-            val current = _timerTotalSeconds.value
-            val newTotal = (current + 60L).coerceIn(0L, 24 * 3600L)
-            _timerTotalSeconds.value = newTotal
-            prefs.edit().putLong("parking_timer_total_seconds", newTotal).apply()
-            if (!_timerIsRunning.value) {
-                _timerRemainingSeconds.value = newTotal
-            } else {
-                val newRem = (_timerRemainingSeconds.value + 60L).coerceIn(0L, 24 * 3600L)
-                _timerRemainingSeconds.value = newRem
-                _timerEndTimestamp.value = System.currentTimeMillis() + (newRem * 1000L)
-            }
+        val delta = if (isClockwise) 60L else -60L
+        val newTotal = (_timerTotalSeconds.value + delta).coerceIn(0L, 24 * 3600L)
+        _timerTotalSeconds.value = newTotal
+        if (!_timerIsRunning.value) {
+            _timerRemainingSeconds.value = newTotal
+            _timerAlertsTriggered.value = emptySet()
         } else {
-            // Counter-clockwise: subtract minutes (-1 min) down to 0
-            val current = _timerTotalSeconds.value
-            val newTotal = (current - 60L).coerceAtLeast(0L)
-            _timerTotalSeconds.value = newTotal
-            prefs.edit().putLong("parking_timer_total_seconds", newTotal).apply()
-            if (!_timerIsRunning.value) {
-                _timerRemainingSeconds.value = newTotal
+            val newRem = (_timerRemainingSeconds.value + delta).coerceIn(0L, 24 * 3600L)
+            _timerRemainingSeconds.value = newRem
+            if (newRem == 0L) {
+                _timerIsRunning.value = false
+                timerJob?.cancel()
+                _timerEndTimestamp.value = null
+                com.example.notification.ParkingNotificationHelper.dismissOngoingTimerNotification(getApplication())
             } else {
-                val newRem = (_timerRemainingSeconds.value - 60L).coerceAtLeast(0L)
-                _timerRemainingSeconds.value = newRem
                 _timerEndTimestamp.value = System.currentTimeMillis() + (newRem * 1000L)
+                recomputeTriggeredAlerts(newRem)
             }
         }
+        persistTimerState()
+        rescheduleTimerAlarmsIfRunning()
     }
 
     fun adjustReminderMinutes(index: Int, delta: Int): Boolean {
@@ -2399,6 +2579,10 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 currentList[index] = newVal
                 _timerRemindersMinutes.value = currentList
                 prefs.edit().putString("parking_timer_reminders", currentList.joinToString(",")).apply()
+                if (_timerIsRunning.value) {
+                    recomputeTriggeredAlerts(_timerRemainingSeconds.value)
+                    rescheduleTimerAlarmsIfRunning()
+                }
                 return true
             }
         }
@@ -2410,19 +2594,29 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun setTimerReminders(reminders: List<Int>) {
-        val valid = reminders.filter { it > 0 }.take(3).distinct().sortedDescending()
+        val valid = reminders.filter { it in 0..180 }.take(3)
         _timerRemindersMinutes.value = valid
         prefs.edit().putString("parking_timer_reminders", valid.joinToString(",")).apply()
+        if (_timerIsRunning.value) {
+            recomputeTriggeredAlerts(_timerRemainingSeconds.value)
+            rescheduleTimerAlarmsIfRunning()
+        }
     }
 
     fun dismissTimerAlarm() {
         _isAlarmActive.value = false
+        _timerIsRunning.value = false
+        _timerIsPaused.value = false
+        _timerIsStopped.value = false
+        _timerEndTimestamp.value = null
         _timerRemainingSeconds.value = 0L
         _timerTotalSeconds.value = 0L
-        prefs.edit().putLong("parking_timer_total_seconds", 0L)
-            .putLong("parking_timer_remaining_seconds", 0L).apply()
+        timerJob?.cancel()
+        com.example.receiver.ParkingTimerAlarmReceiver.cancelAllAlarms(getApplication())
+        com.example.receiver.ParkingTimerAlarmReceiver.clearAlarmActiveFlag(getApplication())
         com.example.util.AlarmSoundHelper.stopAlarm(getApplication())
         com.example.notification.ParkingNotificationHelper.dismissTimerExpiredNotification(getApplication())
+        persistTimerState()
     }
 
     fun snoozeTimerAlarm(minutes: Int = 5) {
@@ -2505,9 +2699,15 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _autoSunTheme.value = prefs.getBoolean("auto_sun_theme", false)
         updateDaytimeState()
         _dynamicColor.value = prefs.getBoolean("dynamic_color", true)
+        val reloadedVehicleType = com.example.ui.model.VehicleTypePrefs.getVehicleType(app)
+        val vehicleTypeChanged = _vehicleType.value != reloadedVehicleType
+        _vehicleType.value = reloadedVehicleType
+        if (vehicleTypeChanged) {
+            com.example.ui.components.CarBluetoothBannerSession.resetSession()
+        }
         _carBadgeStyle.value = try {
             val loaded = CarBadgeStyle.valueOf(prefs.getString("car_badge_style", CarBadgeStyle.MATERIAL.name) ?: CarBadgeStyle.MATERIAL.name)
-            if (loaded == CarBadgeStyle.REALISTIC && !_vehicleType.value.includesCar) {
+            if (loaded == CarBadgeStyle.REALISTIC && !reloadedVehicleType.includesCar) {
                 CarBadgeStyle.MATERIAL
             } else {
                 loaded
@@ -2592,10 +2792,23 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         _timerRemindersMinutes.value = prefs.getString("parking_timer_reminders", "60,30,15")
             ?.split(",")
             ?.mapNotNull { it.trim().toIntOrNull() }
-            ?.filter { it > 0 }
+            ?.filter { it in 0..180 }
             ?.take(3)
             ?.ifEmpty { listOf(60, 30, 15) }
             ?: listOf(60, 30, 15)
+        syncTimerStateFromPrefs()
+
+        // Re-apply Walk Away & persistent Bluetooth monitor states to match restored preferences
+        if (_isGeofenceAutoParkEnabled.value) {
+            com.example.geofence.GeofenceManager.startGeofenceWalkingAutoPark(app)
+        } else {
+            com.example.geofence.GeofenceManager.stopGeofenceWalkingAutoPark(app)
+        }
+        if (com.example.service.AutoParkLocationService.isMonitoringEnabled(app)) {
+            com.example.service.AutoParkLocationService.startMonitoring(app)
+        } else {
+            com.example.service.AutoParkLocationService.stopMonitoring(app)
+        }
 
         _alarmSoundTitle.value = com.example.util.AlarmSoundHelper.getAlarmTitle(app)
         _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(app, currentStrings)
@@ -2732,11 +2945,17 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                             _autoBackupFrequency.value = com.example.util.AutoBackupFrequency.DAILY
                         }
                     }
-                    val uploadSummary = com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
-                        context = app,
-                        repository = repository,
-                        accessTokenOverride = outcome.accessToken
-                    )
+                    // Never overwrite an existing cloud backup when connecting from a fresh install with 0 local spots
+                    val localSpotCount = repository.getAllSpotsDirect().size
+                    val uploadSummary = if (outcome.hasExistingCloudBackup && localSpotCount == 0) {
+                        null
+                    } else {
+                        com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
+                            context = app,
+                            repository = repository,
+                            accessTokenOverride = outcome.accessToken
+                        )
+                    }
                     val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(app)
                     withContext(Dispatchers.Main) {
                         _googleDriveStatus.value = updatedStatus
@@ -2757,8 +2976,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun handleGoogleDriveAuthResult(
         context: Context,
         resultIntent: android.content.Intent?,
+        pendingAction: com.example.util.GoogleDriveAuthAction = com.example.util.GoogleDriveAuthAction.CONNECT,
+        mergeHistory: Boolean = false,
         onNeedsResolution: ((android.app.PendingIntent) -> Unit)? = null,
         onConnected: (com.example.util.GoogleDriveBackupStatus, com.example.util.BackupExportSummary?) -> Unit,
+        onRestored: ((com.example.util.BackupRestoreSummary) -> Unit)? = null,
         onError: (String) -> Unit
     ) {
         _isGoogleDriveBusy.value = true
@@ -2767,6 +2989,34 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             when (outcome) {
                 is com.example.util.GoogleDriveAuthOutcome.Connected -> {
                     val app = getApplication<Application>()
+                    if (pendingAction == com.example.util.GoogleDriveAuthAction.RESTORE) {
+                        var triggeredReauth = false
+                        val restoreResult = com.example.util.GoogleDriveBackupManager.restoreLatestBackupFromDrive(
+                            context = app,
+                            repository = repository,
+                            mergeHistory = mergeHistory,
+                            accessTokenOverride = outcome.accessToken,
+                            onNeedsReauthorization = onNeedsResolution?.let { cb ->
+                                { pi ->
+                                    triggeredReauth = true
+                                    viewModelScope.launch(Dispatchers.Main) { cb(pi) }
+                                }
+                            }
+                        )
+                        val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(app)
+                        withContext(Dispatchers.Main) {
+                            _googleDriveStatus.value = updatedStatus
+                            _isGoogleDriveBusy.value = false
+                            if (restoreResult.success) {
+                                reloadSettingsFromPreferences()
+                            }
+                            if (!triggeredReauth) {
+                                onRestored?.invoke(restoreResult)
+                            }
+                        }
+                        return@launch
+                    }
+
                     if (_autoBackupFrequency.value == com.example.util.AutoBackupFrequency.OFF) {
                         prefs.edit().putString(
                             com.example.util.BackupRestoreManager.KEY_AUTO_BACKUP_FREQUENCY,
@@ -2780,14 +3030,24 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                             _autoBackupFrequency.value = com.example.util.AutoBackupFrequency.DAILY
                         }
                     }
-                    val uploadSummary = com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
-                        context = app,
-                        repository = repository,
-                        accessTokenOverride = outcome.accessToken,
-                        onNeedsReauthorization = onNeedsResolution?.let { cb ->
-                            { pi -> viewModelScope.launch(Dispatchers.Main) { cb(pi) } }
-                        }
-                    )
+
+                    val localSpotCount = repository.getAllSpotsDirect().size
+                    val shouldSkipUpload = pendingAction == com.example.util.GoogleDriveAuthAction.CONNECT &&
+                        outcome.hasExistingCloudBackup &&
+                        localSpotCount == 0
+
+                    val uploadSummary = if (shouldSkipUpload) {
+                        null
+                    } else {
+                        com.example.util.GoogleDriveBackupManager.uploadBackupToDrive(
+                            context = app,
+                            repository = repository,
+                            accessTokenOverride = outcome.accessToken,
+                            onNeedsReauthorization = onNeedsResolution?.let { cb ->
+                                { pi -> viewModelScope.launch(Dispatchers.Main) { cb(pi) } }
+                            }
+                        )
+                    }
                     val updatedStatus = com.example.util.GoogleDriveBackupManager.getStatus(app)
                     withContext(Dispatchers.Main) {
                         _googleDriveStatus.value = updatedStatus
@@ -2906,6 +3166,10 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     override fun onCleared() {
         super.onCleared()
+        try {
+            getApplication<Application>().unregisterReceiver(timerActionReceiver)
+        } catch (_: Throwable) {}
+        timerJob?.cancel()
         bluetoothProximityManager.stopNearbyScan()
         bluetoothProximityManager.stopProximityFinder()
         stopLocationTracking()

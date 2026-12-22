@@ -56,12 +56,14 @@ import androidx.compose.material.icons.filled.Explore
 import androidx.compose.material.icons.filled.History
 import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.outlined.Bluetooth
 import androidx.compose.material.icons.outlined.DirectionsCar
 import androidx.compose.material.icons.outlined.Explore
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.NearMe
 import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.TwoWheeler
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Icon
@@ -208,8 +210,8 @@ class MainActivity : ComponentActivity() {
         super.onStop()
         if (!isChangingConfigurations) {
             com.example.ui.components.CarBluetoothBannerSession.resetSession()
+            viewModel.onAppBackgrounded()
         }
-        viewModel.onAppBackgrounded()
         com.example.ui.screens.MapTileEngine.clearMemoryCache()
         com.example.ui.screens.HighZoomVectorEngine.trimMemory(keepAll = false)
     }
@@ -226,6 +228,28 @@ class MainActivity : ComponentActivity() {
         super.onNewIntent(intent)
         setIntent(intent)
         handleIntent(intent)
+    }
+
+    internal fun updateAlarmLockscreenFlags(enabled: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(enabled)
+                setTurnScreenOn(enabled)
+            } else {
+                @Suppress("DEPRECATION")
+                if (enabled) {
+                    window.addFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                            android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    )
+                } else {
+                    window.clearFlags(
+                        android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
+                            android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
+                    )
+                }
+            }
+        } catch (_: Exception) {}
     }
 
     private fun configureHighRefreshRate() {
@@ -246,9 +270,14 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
-        val action = intent.getStringExtra("action")
-        if (action == "open_radar") {
-            viewModel.selectTab(AppTab.COMPASS_RADAR)
+        when (intent.getStringExtra("action")) {
+            "open_radar" -> viewModel.selectTab(AppTab.COMPASS_RADAR)
+            "open_home" -> viewModel.selectTab(AppTab.DASHBOARD)
+            "timer_expired" -> {
+                updateAlarmLockscreenFlags(true)
+                viewModel.selectTab(AppTab.DASHBOARD)
+                viewModel.syncTimerStateFromPrefs()
+            }
         }
         
         if (intent.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES) {
@@ -315,6 +344,10 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     val gpsSignalError by viewModel.gpsSignalErrorInfo.collectAsStateWithLifecycle()
     val isEditSpotSheetOpen by viewModel.isEditSpotSheetOpen.collectAsStateWithLifecycle()
 
+    LaunchedEffect(isAlarmActive) {
+        (context as? MainActivity)?.updateAlarmLockscreenFlags(isAlarmActive)
+    }
+
     val blurRadius by animateDpAsState(
         targetValue = if (gpsSignalError != null || showWhatsNew || showVehicleSelection || selectedTab == AppTab.BLUETOOTH_AUTO || selectedTab == AppTab.ABOUT || isEditSpotSheetOpen) 20.dp else 0.dp,
         animationSpec = tween(durationMillis = 300),
@@ -336,9 +369,9 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         pageCount = { mainTabs.size }
     )
 
-    // Listen for notification action bar dismiss events from lockscreen or notification tray
+    // Listen for internal notification-bar dismiss events from lockscreen or notification tray
     DisposableEffect(Unit) {
-        val filter = IntentFilter(ParkingAlarmDismissReceiver.ACTION_DISMISS_ALARM)
+        val filter = IntentFilter(ParkingAlarmDismissReceiver.ACTION_INTERNAL_DISMISS_ALARM)
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(context: Context?, intent: Intent?) {
                 viewModel.dismissTimerAlarm()
@@ -668,6 +701,27 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         }
     }
 
+    // Active Parking Timer Expiration Alarm Banner (floats cleanly at top above all screens)
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .zIndex(20f)
+    ) {
+        AnimatedVisibility(
+            visible = isAlarmActive,
+            enter = slideInVertically { -it - 80 } + fadeIn(),
+            exit = slideOutVertically { -it - 80 } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 12.dp)
+        ) {
+            ParkingAlarmNotificationBanner(
+                onDismiss = { viewModel.dismissTimerAlarm() }
+            )
+        }
+    }
+
     val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsStateWithLifecycle()
     if (showVehicleSelection) {
         com.example.ui.components.VehicleSelectionSheet(
@@ -788,8 +842,15 @@ fun PixelFloatingBottomNavBar(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    val isMotorcycleOnly = strings.vehicleType.isMotorcycleOnly
     val navItems = listOf(
-        NavItem(AppTab.DASHBOARD, strings.tabHome, Icons.Filled.DirectionsCar, Icons.Outlined.DirectionsCar, "nav_dashboard"),
+        NavItem(
+            AppTab.DASHBOARD,
+            strings.tabHome,
+            if (isMotorcycleOnly) Icons.Filled.TwoWheeler else Icons.Filled.DirectionsCar,
+            if (isMotorcycleOnly) Icons.Outlined.TwoWheeler else Icons.Outlined.DirectionsCar,
+            "nav_dashboard"
+        ),
         NavItem(AppTab.COMPASS_RADAR, strings.tabRadar, Icons.Filled.NearMe, Icons.Outlined.NearMe, "nav_waypoint"),
         NavItem(AppTab.HISTORY, strings.tabHistory, Icons.Filled.History, Icons.Outlined.History, "nav_history")
     )

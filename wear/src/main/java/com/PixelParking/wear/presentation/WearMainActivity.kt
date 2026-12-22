@@ -11,6 +11,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.InputDeviceCompat
 import androidx.core.view.MotionEventCompat
 import androidx.core.view.ViewConfigurationCompat
+import androidx.lifecycle.Lifecycle
 import com.PixelParking.wear.sensor.WearSensorManager
 import kotlinx.coroutines.flow.MutableSharedFlow
 
@@ -22,12 +23,14 @@ class WearMainActivity : ComponentActivity() {
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
     ) {
-        sensorManager.start()
+        if (lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            sensorManager.start()
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        sensorManager = WearSensorManager(this)
+        sensorManager = WearSensorManager(applicationContext)
 
         checkAndRequestPermissions()
 
@@ -69,8 +72,6 @@ class WearMainActivity : ComponentActivity() {
                     Manifest.permission.ACCESS_COARSE_LOCATION
                 )
             )
-        } else {
-            sensorManager.start()
         }
     }
 

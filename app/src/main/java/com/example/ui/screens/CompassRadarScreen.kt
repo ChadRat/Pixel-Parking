@@ -836,6 +836,14 @@ fun CompassRadarScreen(
                 null
             }
 
+            val waypointHapticMode by viewModel.waypointHapticMode.collectAsStateWithLifecycle()
+            val isRadarHapticsEnabled = isTabSelected &&
+                !showFarAwayMapPicker &&
+                !showEditNoteDialog &&
+                !showCalibrationDialog &&
+                !showTimerDialog &&
+                waypointHapticMode != com.example.sensor.WaypointHapticMode.OFF
+
             // CENTER FIND MY DEVICE SCALLOPED PROXIMITY BADGE WITH FIXED DIRECTIONAL ARROW
             CompassRadarNeedle(
                 relativeArrowAngle = effectiveRelativeArrowAngle,
@@ -848,6 +856,7 @@ fun CompassRadarScreen(
                 polarSectorStrengths = if (isBtMode) btProximityState.sectorStrengths else null,
                 hasSignalLock = if (isBtMode) btProximityState.hasSignalLock else true,
                 accentColorOverride = btRadarAccent,
+                hapticsEnabled = isRadarHapticsEnabled,
                 modifier = Modifier.size(adaptiveRadarSize)
             )
 

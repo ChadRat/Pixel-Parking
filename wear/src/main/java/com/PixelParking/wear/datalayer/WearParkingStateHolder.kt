@@ -11,6 +11,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import com.google.android.gms.tasks.Tasks
 
@@ -41,6 +42,15 @@ class WearParkingStateHolder private constructor(private val context: Context) {
 
     companion object {
         private const val TAG = "WearParkingState"
+        private const val KEY_LAT_BITS = "latitude_bits"
+        private const val KEY_LNG_BITS = "longitude_bits"
+        private const val KEY_ALT_BITS = "altitude_bits"
+        private const val KEY_LAST_LAT_BITS = "last_latitude_bits"
+        private const val KEY_LAST_LNG_BITS = "last_longitude_bits"
+        private const val KEY_LAST_ALT_BITS = "last_altitude_bits"
+        private const val KEY_LAST_SPOT_NAME = "last_spot_name"
+        private const val KEY_LAST_ADDRESS = "last_address"
+        private const val KEY_LAST_TIMESTAMP = "last_timestamp"
 
         @Volatile
         private var INSTANCE: WearParkingStateHolder? = null
@@ -52,10 +62,21 @@ class WearParkingStateHolder private constructor(private val context: Context) {
         }
     }
 
+    private fun readDoublePref(bitsKey: String, legacyFloatKey: String? = null): Double {
+        return if (prefs.contains(bitsKey)) {
+            Double.fromBits(prefs.getLong(bitsKey, 0L)).takeIf { it.isFinite() } ?: 0.0
+        } else if (legacyFloatKey != null && prefs.contains(legacyFloatKey)) {
+            prefs.getFloat(legacyFloatKey, 0f).toDouble()
+        } else {
+            0.0
+        }
+    }
+
     private fun loadFromPrefs(): WearParkingState {
         val hasSpot = prefs.getBoolean("has_active_spot", false)
-        val lat = prefs.getFloat("latitude", 0f).toDouble()
-        val lng = prefs.getFloat("longitude", 0f).toDouble()
+        val lat = readDoublePref(KEY_LAT_BITS, "latitude")
+        val lng = readDoublePref(KEY_LNG_BITS, "longitude")
+        val alt = readDoublePref(KEY_ALT_BITS)
         val name = prefs.getString("spot_name", "Car") ?: "Car"
         val address = prefs.getString("address", "") ?: ""
         val timestamp = prefs.getLong("timestamp", 0L)
@@ -64,6 +85,7 @@ class WearParkingStateHolder private constructor(private val context: Context) {
             hasActiveSpot = hasSpot,
             latitude = lat,
             longitude = lng,
+            altitude = alt,
             spotName = name,
             address = address,
             timestamp = timestamp,
@@ -72,7 +94,7 @@ class WearParkingStateHolder private constructor(private val context: Context) {
     }
 
     fun updateCrownPosition(crownOnRight: Boolean) {
-        _parkingState.value = _parkingState.value.copy(crownOnRight = crownOnRight)
+        _parkingState.update { it.copy(crownOnRight = crownOnRight) }
         prefs.edit().putBoolean("crown_on_right", crownOnRight).apply()
         Log.d(TAG, "Updated crown position: crownOnRight=$crownOnRight")
     }
@@ -87,41 +109,65 @@ class WearParkingStateHolder private constructor(private val context: Context) {
         timestamp: Long,
         crownOnRight: Boolean? = null
     ) {
-        val currentCrown = crownOnRight ?: prefs.getBoolean("crown_on_right", _parkingState.value.crownOnRight)
         if (crownOnRight != null) {
             prefs.edit().putBoolean("crown_on_right", crownOnRight).apply()
         }
-        val state = WearParkingState(
-            hasActiveSpot = hasActive,
-            latitude = latitude,
-            longitude = longitude,
-            altitude = altitude,
-            spotName = spotName,
-            address = address,
-            timestamp = timestamp,
-            crownOnRight = currentCrown,
-            lastSyncTime = System.currentTimeMillis()
-        )
-        _parkingState.value = state
+        val now = System.currentTimeMillis()
+        _parkingState.update { current ->
+            val resolvedCrown = crownOnRight ?: prefs.getBoolean("crown_on_right", current.crownOnRight)
+            WearParkingState(
+                hasActiveSpot = hasActive,
+                latitude = latitude,
+                longitude = longitude,
+                altitude = altitude,
+                spotName = spotName,
+                address = address,
+                timestamp = timestamp,
+                crownOnRight = resolvedCrown,
+                lastSyncTime = now
+            )
+        }
 
-        prefs.edit()
+        val editor = prefs.edit()
             .putBoolean("has_active_spot", hasActive)
+            .putLong(KEY_LAT_BITS, latitude.toRawBits())
+            .putLong(KEY_LNG_BITS, longitude.toRawBits())
+            .putLong(KEY_ALT_BITS, altitude.toRawBits())
             .putFloat("latitude", latitude.toFloat())
             .putFloat("longitude", longitude.toFloat())
             .putString("spot_name", spotName)
             .putString("address", address)
             .putLong("timestamp", timestamp)
-            .apply()
+
+        // Preserve non-zero coordinates separately so offline double-tap restore works after markCarFound()
+        if (hasActive && (latitude != 0.0 || longitude != 0.0)) {
+            editor
+                .putLong(KEY_LAST_LAT_BITS, latitude.toRawBits())
+                .putLong(KEY_LAST_LNG_BITS, longitude.toRawBits())
+                .putLong(KEY_LAST_ALT_BITS, altitude.toRawBits())
+                .putString(KEY_LAST_SPOT_NAME, spotName)
+                .putString(KEY_LAST_ADDRESS, address)
+                .putLong(KEY_LAST_TIMESTAMP, timestamp)
+        }
+        editor.apply()
 
         Log.d(TAG, "Updated Wear parking state: hasSpot=$hasActive, lat=$latitude, lng=$longitude")
     }
 
     fun updatePhoneTelemetry(distanceMeters: Float, relativeAngle: Float, distanceCoveredProgress: Float? = null) {
-        _parkingState.value = _parkingState.value.copy(
-            phoneDistanceMeters = distanceMeters,
-            phoneRelativeAngle = relativeAngle,
-            phoneDistanceCoveredProgress = distanceCoveredProgress
-        )
+        if (!distanceMeters.isFinite() || !relativeAngle.isFinite()) return
+        val safeProgress = distanceCoveredProgress?.takeIf { it.isFinite() }
+        _parkingState.update { current ->
+            if (!current.hasActiveSpot) {
+                current
+            } else {
+                current.copy(
+                    phoneDistanceMeters = distanceMeters,
+                    phoneRelativeAngle = relativeAngle,
+                    phoneDistanceCoveredProgress = safeProgress
+                )
+            }
+        }
     }
 
     /**
@@ -164,15 +210,19 @@ class WearParkingStateHolder private constructor(private val context: Context) {
         spotName: String = "Car"
     ) {
         val timestamp = System.currentTimeMillis()
-        updateSpot(
-            hasActive = true,
-            latitude = latitude,
-            longitude = longitude,
-            altitude = altitude,
-            spotName = spotName,
-            address = "Saved from Watch",
-            timestamp = timestamp
-        )
+        // Only optimistically activate locally if the watch has a real GPS fix;
+        // otherwise let the phone acquire a fresh fix and sync the real coordinates back.
+        if (latitude != 0.0 || longitude != 0.0) {
+            updateSpot(
+                hasActive = true,
+                latitude = latitude,
+                longitude = longitude,
+                altitude = altitude,
+                spotName = spotName,
+                address = "Saved from Watch",
+                timestamp = timestamp
+            )
+        }
 
         scope.launch {
             try {
@@ -195,18 +245,19 @@ class WearParkingStateHolder private constructor(private val context: Context) {
      * Requests the phone companion app to restore navigation to the latest saved parking location from history.
      */
     fun restoreLatestSpotFromHistory() {
-        // If we have cached non-zero coordinates in SharedPreferences, reactivate immediately for instant UI response
-        val lat = prefs.getFloat("latitude", 0f).toDouble()
-        val lng = prefs.getFloat("longitude", 0f).toDouble()
+        // Reactivate from preserved last-spot cache for instant offline UI response
+        val lat = readDoublePref(KEY_LAST_LAT_BITS).takeIf { it != 0.0 } ?: readDoublePref(KEY_LAT_BITS, "latitude")
+        val lng = readDoublePref(KEY_LAST_LNG_BITS).takeIf { it != 0.0 } ?: readDoublePref(KEY_LNG_BITS, "longitude")
         if (lat != 0.0 || lng != 0.0) {
-            val name = prefs.getString("spot_name", "Car") ?: "Car"
-            val address = prefs.getString("address", "") ?: ""
-            val timestamp = prefs.getLong("timestamp", 0L)
+            val alt = readDoublePref(KEY_LAST_ALT_BITS)
+            val name = prefs.getString(KEY_LAST_SPOT_NAME, null) ?: prefs.getString("spot_name", "Car") ?: "Car"
+            val address = prefs.getString(KEY_LAST_ADDRESS, null) ?: prefs.getString("address", "") ?: ""
+            val timestamp = prefs.getLong(KEY_LAST_TIMESTAMP, 0L).takeIf { it > 0L } ?: prefs.getLong("timestamp", 0L)
             updateSpot(
                 hasActive = true,
                 latitude = lat,
                 longitude = lng,
-                altitude = 0.0,
+                altitude = alt,
                 spotName = name,
                 address = address,
                 timestamp = timestamp

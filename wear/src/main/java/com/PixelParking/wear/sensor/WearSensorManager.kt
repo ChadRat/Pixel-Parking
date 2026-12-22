@@ -27,11 +27,12 @@ data class WearTelemetry(
     val isAligned: Boolean = false
 )
 
-class WearSensorManager(private val context: Context) : SensorEventListener {
+class WearSensorManager(context: Context) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
+    private val appContext = context.applicationContext
+    private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     private val fusedLocationClient: FusedLocationProviderClient =
-        LocationServices.getFusedLocationProviderClient(context)
+        LocationServices.getFusedLocationProviderClient(appContext)
 
     private val _azimuthDegrees = MutableStateFlow(0f)
     val azimuthDegrees: StateFlow<Float> = _azimuthDegrees.asStateFlow()
@@ -59,22 +60,24 @@ class WearSensorManager(private val context: Context) : SensorEventListener {
     fun setCrownOrientation(isRight: Boolean) {
         if (crownOnRight != isRight) {
             crownOnRight = isRight
-            if (_currentLocation.value == null && lastRawPhoneDist != null && lastRawPhoneAngle != null && hasTarget) {
-                applyPhoneTelemetry(lastRawPhoneDist!!, lastRawPhoneAngle!!)
-            } else {
-                recalculateTelemetry()
-            }
+            recalculateTelemetry()
         }
     }
 
     fun setTarget(lat: Double, lng: Double, active: Boolean) {
+        val targetChanged = !active || targetLat != lat || targetLng != lng
         targetLat = lat
         targetLng = lng
         hasTarget = active
+        if (targetChanged) {
+            lastRawPhoneDist = null
+            lastRawPhoneAngle = null
+        }
         recalculateTelemetry()
     }
 
     fun updateFromPhoneTelemetry(phoneDist: Float, phoneAngle: Float) {
+        if (!phoneDist.isFinite() || !phoneAngle.isFinite()) return
         lastRawPhoneDist = phoneDist
         lastRawPhoneAngle = phoneAngle
         // If watch location fix is still pending, use phone telemetry
@@ -88,17 +91,14 @@ class WearSensorManager(private val context: Context) : SensorEventListener {
             _telemetry.value = WearTelemetry(hasTarget = false, relativeArrowAngle = 0f)
             return
         }
-        // Apply 180° inversion offset if watch is worn with crown on the left
-        val adjustedPhoneAngle = if (!crownOnRight) {
-            (phoneAngle + 180f) % 360f
-        } else {
-            phoneAngle
-        }
-        val isAligned = kotlin.math.abs(adjustedPhoneAngle) < 15f || adjustedPhoneAngle > 345f
+        // Phone relative angle is already upright relative to 12 o'clock on the screen;
+        // do NOT invert by 180° for left-crown mode (the OS already rotates the UI).
+        val normalizedAngle = ((phoneAngle % 360f) + 360f) % 360f
+        val isAligned = normalizedAngle < 15f || normalizedAngle > 345f
         _telemetry.value = WearTelemetry(
             distanceMeters = phoneDist,
             targetBearing = 0f,
-            relativeArrowAngle = adjustedPhoneAngle,
+            relativeArrowAngle = normalizedAngle,
             hasTarget = true,
             isAligned = isAligned
         )
@@ -106,6 +106,9 @@ class WearSensorManager(private val context: Context) : SensorEventListener {
 
     @SuppressLint("MissingPermission")
     fun start() {
+        // Always clean up any previous sensor/location registrations to prevent callback leaks
+        stop()
+
         // Compass rotation sensor
         val rotationSensor = sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
             ?: sensorManager?.getDefaultSensor(Sensor.TYPE_ORIENTATION)
@@ -126,7 +129,7 @@ class WearSensorManager(private val context: Context) : SensorEventListener {
                 .setMinUpdateIntervalMillis(1000L)
                 .build()
 
-            locationCallback = object : LocationCallback() {
+            val callback = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
                     result.lastLocation?.let { loc ->
                         _currentLocation.value = loc
@@ -134,10 +137,11 @@ class WearSensorManager(private val context: Context) : SensorEventListener {
                     }
                 }
             }
+            locationCallback = callback
 
             fusedLocationClient.requestLocationUpdates(
                 request,
-                locationCallback!!,
+                callback,
                 Looper.getMainLooper()
             )
         } catch (e: SecurityException) {

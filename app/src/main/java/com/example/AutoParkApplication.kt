@@ -34,7 +34,8 @@ class AutoParkApplication : Application() {
         database = AppDatabase.getDatabase(this)
         repository = ParkingRepository(
             database.parkingSpotDao(),
-            database.bluetoothCarDeviceDao()
+            database.bluetoothCarDeviceDao(),
+            database
         )
 
         // Initialize Notification Channels
@@ -50,6 +51,9 @@ class AutoParkApplication : Application() {
 
         // Restore Activity Recognition, step sensors, and armed perimeter geofences on startup
         com.example.geofence.GeofenceManager.restoreOnStartup(this)
+
+        // Restore any active persisted parking timer alarms on process startup
+        com.example.receiver.ParkingTimerAlarmReceiver.rescheduleFromPrefs(this)
 
         // Seed initial preview data, warm location cache, and sync paired devices
         CoroutineScope(Dispatchers.IO).launch {

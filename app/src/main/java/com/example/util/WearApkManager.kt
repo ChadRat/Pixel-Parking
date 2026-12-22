@@ -18,20 +18,29 @@ object WearApkManager {
     private const val ASSET_FILE_NAME = "wear-release.apk"
     const val DEFAULT_WEAR_APP_VERSION = "1.2"
 
+    @Volatile
+    private var cachedWearVersion: String? = null
+
     fun getWearAppVersion(context: Context): String {
-        return try {
+        cachedWearVersion?.let { return it }
+        val resolved = try {
             val wearCacheDir = File(context.cacheDir, "wear_temp")
             wearCacheDir.mkdirs()
             val tempFile = File(wearCacheDir, "temp_version_check.apk")
-            context.assets.open(ASSET_FILE_NAME).use { input ->
-                FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+            try {
+                context.assets.open(ASSET_FILE_NAME).use { input ->
+                    FileOutputStream(tempFile).use { output -> input.copyTo(output) }
+                }
+                val packageInfo = context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
+                packageInfo?.versionName ?: DEFAULT_WEAR_APP_VERSION
+            } finally {
+                runCatching { tempFile.delete() }
             }
-            val packageInfo = context.packageManager.getPackageArchiveInfo(tempFile.absolutePath, 0)
-            tempFile.delete()
-            packageInfo?.versionName ?: DEFAULT_WEAR_APP_VERSION
         } catch (_: Exception) {
             DEFAULT_WEAR_APP_VERSION
         }
+        cachedWearVersion = resolved
+        return resolved
     }
 
     fun getExportFileName(context: Context): String {
@@ -55,10 +64,9 @@ object WearApkManager {
      */
     fun getApkSizeString(context: Context): String {
         return try {
-            val fd = context.assets.openFd(ASSET_FILE_NAME)
-            val bytes = fd.length
-            fd.close()
-            String.format("%.1f MB", bytes.toDouble() / (1024 * 1024))
+            context.assets.openFd(ASSET_FILE_NAME).use { fd ->
+                String.format("%.1f MB", fd.length.toDouble() / (1024 * 1024))
+            }
         } catch (_: Exception) {
             try {
                 context.assets.open(ASSET_FILE_NAME).use { stream ->
@@ -72,46 +80,89 @@ object WearApkManager {
     }
 
     /**
-     * Exports the Wear OS debug APK directly into the user's public Downloads directory.
+     * Exports the Wear OS APK directly into the user's public Downloads directory.
      */
     fun exportApkToDownloads(context: Context): Pair<Boolean, String> {
         return try {
             val fileName = getExportFileName(context)
-            val inputStream = context.assets.open(ASSET_FILE_NAME)
+            context.assets.open(ASSET_FILE_NAME).use { inputStream ->
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val resolver = context.contentResolver
+                    val contentValues = ContentValues().apply {
+                        put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+                        put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
+                        put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
+                        put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    }
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                val resolver = context.contentResolver
-                val contentValues = ContentValues().apply {
-                    put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                    put(MediaStore.MediaColumns.MIME_TYPE, "application/vnd.android.package-archive")
-                    put(MediaStore.MediaColumns.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS)
-                    put(MediaStore.MediaColumns.IS_PENDING, 1)
+                    val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
+                        ?: return Pair(false, "Could not create file in Downloads")
+
+                    try {
+                        val out = resolver.openOutputStream(uri)
+                        if (out == null) {
+                            runCatching { resolver.delete(uri, null, null) }
+                            return Pair(false, "Could not write to Downloads")
+                        }
+                        out.use { outputStream ->
+                            inputStream.copyTo(outputStream)
+                        }
+
+                        contentValues.clear()
+                        contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                        resolver.update(uri, contentValues, null, null)
+                        Pair(true, "Saved to Downloads: $fileName")
+                    } catch (e: Exception) {
+                        runCatching { resolver.delete(uri, null, null) }
+                        throw e
+                    }
+                } else {
+                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    downloadsDir.mkdirs()
+                    val targetFile = File(downloadsDir, fileName)
+
+                    FileOutputStream(targetFile).use { outputStream ->
+                        inputStream.copyTo(outputStream)
+                    }
+                    Pair(true, "Saved to: ${targetFile.absolutePath}")
                 }
-
-                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
-                    ?: return Pair(false, "Could not create file in Downloads")
-
-                resolver.openOutputStream(uri)?.use { outputStream ->
-                    inputStream.copyTo(outputStream)
-                } ?: return Pair(false, "Could not write to Downloads")
-
-                contentValues.clear()
-                contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, contentValues, null, null)
-
-                Pair(true, "Saved to Downloads: $fileName")
-            } else {
-                val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
-                downloadsDir.mkdirs()
-                val targetFile = File(downloadsDir, fileName)
-
-                FileOutputStream(targetFile).use { outputStream ->
-                    inputStream.copyTo(outputStream)
-                }
-                Pair(true, "Saved to: ${targetFile.absolutePath}")
             }
         } catch (e: Exception) {
             Pair(false, e.localizedMessage ?: "Failed to export APK")
+        }
+    }
+
+    /**
+     * Extracts the Wear OS APK to cache (safe to run on Dispatchers.IO) and returns the chooser Intent.
+     */
+    fun prepareShareChooserIntent(context: Context): Intent {
+        val version = getWearAppVersion(context)
+        val fileName = "PixelParking-Wear-v$version.apk"
+        val wearCacheDir = File(context.cacheDir, "wear")
+        wearCacheDir.mkdirs()
+        val cacheFile = File(wearCacheDir, fileName)
+
+        context.assets.open(ASSET_FILE_NAME).use { input ->
+            FileOutputStream(cacheFile).use { output ->
+                input.copyTo(output)
+            }
+        }
+
+        val uri: Uri = FileProvider.getUriForFile(
+            context,
+            "${context.packageName}.fileprovider",
+            cacheFile
+        )
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "application/vnd.android.package-archive"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            putExtra(Intent.EXTRA_SUBJECT, "Pixel Parking Wear OS APK (v$version)")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+
+        return Intent.createChooser(shareIntent, "Sideload Wear OS APK via...").apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
     }
 
@@ -121,34 +172,7 @@ object WearApkManager {
      */
     fun shareApkForSideload(context: Context) {
         try {
-            val fileName = getExportFileName(context)
-            val version = getWearAppVersion(context)
-            val wearCacheDir = File(context.cacheDir, "wear")
-            wearCacheDir.mkdirs()
-            val cacheFile = File(wearCacheDir, fileName)
-
-            context.assets.open(ASSET_FILE_NAME).use { input ->
-                FileOutputStream(cacheFile).use { output ->
-                    input.copyTo(output)
-                }
-            }
-
-            val uri: Uri = FileProvider.getUriForFile(
-                context,
-                "${context.packageName}.fileprovider",
-                cacheFile
-            )
-
-            val shareIntent = Intent(Intent.ACTION_SEND).apply {
-                type = "application/vnd.android.package-archive"
-                putExtra(Intent.EXTRA_STREAM, uri)
-                putExtra(Intent.EXTRA_SUBJECT, "Pixel Parking Wear OS APK (v$version)")
-                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            }
-
-            val chooser = Intent.createChooser(shareIntent, "Sideload Wear OS APK via...").apply {
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
+            val chooser = prepareShareChooserIntent(context)
             context.startActivity(chooser)
         } catch (e: Exception) {
             Toast.makeText(context, "Error sharing APK: ${e.localizedMessage}", Toast.LENGTH_LONG).show()

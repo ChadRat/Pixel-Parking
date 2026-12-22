@@ -28,7 +28,8 @@ object ParkingNotificationHelper {
 
     const val CHANNEL_PARKING_ALERTS = "autopark_channel_alerts"
     const val CHANNEL_RADAR_SERVICE = "autopark_channel_radar"
-    const val CHANNEL_TIMER_ALARM = "autopark_channel_timer_alarm"
+    const val CHANNEL_TIMER_ALARM = "autopark_channel_timer_alarm_v2"
+    private const val LEGACY_CHANNEL_TIMER_ALARM = "autopark_channel_timer_alarm"
     const val CHANNEL_TIMER_RUNNING = "autopark_channel_timer_running"
     const val CHANNEL_CAR_CONNECTION_WATCHER = "autopark_channel_connection_watcher"
 
@@ -45,6 +46,9 @@ object ParkingNotificationHelper {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
             val strings = context.getAppStrings()
+
+            // Remove legacy noisy alarm channel so audio/vibration is controlled exclusively by AlarmSoundHelper
+            runCatching { notificationManager.deleteNotificationChannel(LEGACY_CHANNEL_TIMER_ALARM) }
 
             val alertsChannel = NotificationChannel(
                 CHANNEL_PARKING_ALERTS,
@@ -70,10 +74,11 @@ object ParkingNotificationHelper {
                 "Parking Timer Alarm",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts and sound when parking meter timer expires"
+                description = "Alerts when parking meter timer expires (audio managed by app alarm)"
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 enableLights(true)
-                enableVibration(true)
+                setSound(null, null)
+                enableVibration(false)
                 setShowBadge(true)
                 setBypassDnd(true)
             }

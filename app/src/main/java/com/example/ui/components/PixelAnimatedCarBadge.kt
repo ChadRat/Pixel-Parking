@@ -1,6 +1,7 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.content.SharedPreferences
 import android.graphics.Matrix
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.CubicBezierEasing
@@ -26,6 +27,7 @@ import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -90,7 +92,7 @@ import kotlin.math.tan
 internal class DynamicArtworkDrawScope(
     private val delegate: DrawScope,
     private val scheme: ColorScheme,
-    private val dynamicEnabled: Boolean,
+    internal val dynamicEnabled: Boolean,
     private val is3dHueShift: Boolean
 ) : DrawScope by delegate {
 
@@ -359,14 +361,37 @@ fun PixelAnimatedCarBadge(
     val badgePrefs = remember(context) {
         context.getSharedPreferences("pixel_parking_badge_prefs", Context.MODE_PRIVATE)
     }
-    var usePoloTopRight by remember {
+    var usePoloTopRight by remember(badgePrefs) {
         mutableStateOf(badgePrefs.getBoolean("realistic_top_right_polo", false))
     }
-    var useCorollaBottomLeft by remember {
+    var useCorollaBottomLeft by remember(badgePrefs) {
         mutableStateOf(badgePrefs.getBoolean("realistic_bottom_left_corolla", false))
     }
-    var useHyundaiBottomRight by remember {
+    var useHyundaiBottomRight by remember(badgePrefs) {
         mutableStateOf(badgePrefs.getBoolean("realistic_bottom_right_hyundai", false))
+    }
+    DisposableEffect(badgePrefs) {
+        val listener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
+            when (key) {
+                null, "realistic_top_right_polo" -> {
+                    usePoloTopRight = prefs.getBoolean("realistic_top_right_polo", false)
+                    if (key == null) {
+                        useCorollaBottomLeft = prefs.getBoolean("realistic_bottom_left_corolla", false)
+                        useHyundaiBottomRight = prefs.getBoolean("realistic_bottom_right_hyundai", false)
+                    }
+                }
+                "realistic_bottom_left_corolla" -> {
+                    useCorollaBottomLeft = prefs.getBoolean("realistic_bottom_left_corolla", false)
+                }
+                "realistic_bottom_right_hyundai" -> {
+                    useHyundaiBottomRight = prefs.getBoolean("realistic_bottom_right_hyundai", false)
+                }
+            }
+        }
+        badgePrefs.registerOnSharedPreferenceChangeListener(listener)
+        onDispose {
+            badgePrefs.unregisterOnSharedPreferenceChangeListener(listener)
+        }
     }
     val trSwapScale = remember { Animatable(1f) }
     var trSwapInitialized by remember { mutableStateOf(false) }
@@ -417,27 +442,33 @@ fun PixelAnimatedCarBadge(
         }
     }
 
-    // Load bitmaps only when REALISTIC style is active (zero wasted RAM in Material/Cinematic/Capy)
+    // Lazily decode only the 4 currently displayed bitmaps when REALISTIC style is active
     val evo8Bitmap: ImageBitmap? = remember(style, resources) {
         if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_colt) else null
     }
-    val lamboBitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_auris) else null
+    val blBitmap: ImageBitmap? = remember(style, resources, useCorollaBottomLeft) {
+        if (style == CarBadgeStyle.REALISTIC) {
+            val resId = if (useCorollaBottomLeft) R.drawable.vehicle_card_car_7 else R.drawable.badge_realistic_auris
+            ImageBitmap.imageResource(resources, resId)
+        } else {
+            null
+        }
     }
-    val corollaBitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_7) else null
+    val trBitmap: ImageBitmap? = remember(style, resources, usePoloTopRight) {
+        if (style == CarBadgeStyle.REALISTIC) {
+            val resId = if (usePoloTopRight) R.drawable.vehicle_card_car_9 else R.drawable.badge_realistic_swift
+            ImageBitmap.imageResource(resources, resId)
+        } else {
+            null
+        }
     }
-    val rangeRoverBitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_swift) else null
-    }
-    val poloBitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_9) else null
-    }
-    val evoXBitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.badge_realistic_yaris) else null
-    }
-    val hyundaiI20Bitmap: ImageBitmap? = remember(style, resources) {
-        if (style == CarBadgeStyle.REALISTIC) ImageBitmap.imageResource(resources, R.drawable.vehicle_card_car_8) else null
+    val brBitmap: ImageBitmap? = remember(style, resources, useHyundaiBottomRight) {
+        if (style == CarBadgeStyle.REALISTIC) {
+            val resId = if (useHyundaiBottomRight) R.drawable.vehicle_card_car_8 else R.drawable.badge_realistic_yaris
+            ImageBitmap.imageResource(resources, resId)
+        } else {
+            null
+        }
     }
     val vehicleBitmapColorFilter = remember(colorScheme.primary, dynamicArtworkEnabled) {
         buildVehicleBitmapColorFilter(colorScheme, dynamicArtworkEnabled)
@@ -589,7 +620,7 @@ fun PixelAnimatedCarBadge(
                 radius = h * 0.185f,
                 style = style,
                 vehicleType = vehicleType,
-                photoBitmap = if (useCorollaBottomLeft) (corollaBitmap ?: lamboBitmap) else lamboBitmap,
+                photoBitmap = blBitmap,
                 bitmapColorFilter = vehicleBitmapColorFilter,
                 rotation = trBlShapeRotation,
                 swapScale = blSwapScale.value
@@ -615,7 +646,7 @@ fun PixelAnimatedCarBadge(
                 height = h * 0.35f,
                 style = style,
                 vehicleType = vehicleType,
-                photoBitmap = if (usePoloTopRight) (poloBitmap ?: rangeRoverBitmap) else rangeRoverBitmap,
+                photoBitmap = trBitmap,
                 bitmapColorFilter = vehicleBitmapColorFilter,
                 rotation = trBlShapeRotation,
                 isPolo = usePoloTopRight,
@@ -629,7 +660,7 @@ fun PixelAnimatedCarBadge(
                 radius = h * 0.185f,
                 style = style,
                 vehicleType = vehicleType,
-                photoBitmap = if (useHyundaiBottomRight) (hyundaiI20Bitmap ?: evoXBitmap) else evoXBitmap,
+                photoBitmap = brBitmap,
                 bitmapColorFilter = vehicleBitmapColorFilter,
                 rotation = brTlShapeRotation,
                 isHyundai = useHyundaiBottomRight,
@@ -2467,7 +2498,7 @@ private fun DrawScope.drawRangeRoverBadge(
             containerPath = pebblePath,
             slot = 2,
             bitmap = photoBitmap,
-            targetWidthPx = width * (if (isPolo) 0.80f else 0.80f) * swapScale,
+            targetWidthPx = width * 0.80f * swapScale,
             verticalOffsetPx = height * (if (isPolo) -0.01f else 0.02f),
             colorFilter = bitmapColorFilter,
             clipToContainer = true

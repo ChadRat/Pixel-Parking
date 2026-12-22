@@ -53,6 +53,7 @@ import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Share
 import androidx.compose.material.icons.filled.Tune
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -450,9 +451,10 @@ fun EmptyParkingStateCard(
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
                     val displayLocation = remember(hasActiveSpot, activeSpot?.address, currentAddress, currentLocation) {
-                        if (hasActiveSpot && !activeSpot?.address.isNullOrBlank() && activeSpot?.address != "Fetching address...") {
-                            activeSpot.address
-                        } else if (currentAddress.isNotBlank()) {
+                        val activeAddr = activeSpot?.address
+                        if (hasActiveSpot && !activeAddr.isNullOrBlank() && activeAddr != "Fetching address..." && activeAddr != "Address not found") {
+                            activeAddr
+                        } else if (currentAddress.isNotBlank() && currentAddress != "Fetching address..." && currentAddress != "Address not found") {
                             currentAddress
                         } else if (currentLocation != null) {
                             String.format(Locale.US, "GPS: %.5f, %.5f", currentLocation.latitude, currentLocation.longitude)
@@ -544,6 +546,7 @@ fun RecentSpotItem(
     onClick: () -> Unit,
     onDelete: () -> Unit
 ) {
+    val strings = LocalAppStrings.current
     val deleteRed = Color(0xFF92312E)
     val formattedTime = remember(spot.timestamp) {
         SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
@@ -617,7 +620,7 @@ fun RecentSpotItem(
                             )
                         } else {
                             Icon(
-                                imageVector = Icons.Default.DirectionsCar,
+                                imageVector = if (strings.vehicleType.isMotorcycleOnly) Icons.Default.TwoWheeler else Icons.Default.DirectionsCar,
                                 contentDescription = null,
                                 tint = MaterialTheme.colorScheme.onSurface,
                                 modifier = Modifier.size(20.dp)

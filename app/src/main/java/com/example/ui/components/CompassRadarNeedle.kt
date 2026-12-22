@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
@@ -37,6 +38,9 @@ import android.os.SystemClock
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import com.example.util.HapticHelper
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
@@ -61,19 +65,37 @@ fun CompassRadarNeedle(
     polarSectorStrengths: List<Float>? = null,
     hasSignalLock: Boolean = true,
     accentColorOverride: Color? = null,
+    hapticsEnabled: Boolean = true,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var isLifecycleResumed by remember(lifecycleOwner) {
+        mutableStateOf(lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED))
+    }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, _ ->
+            isLifecycleResumed = lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+
+    val safeRelativeAngle = if (relativeArrowAngle.isFinite()) relativeArrowAngle else 0f
+    val safeAzimuth = if (compassAzimuth.isFinite()) compassAzimuth else 0f
+    val safeDistance = if (distanceMeters.isFinite()) distanceMeters else 0f
+
+    val canVibrate = hapticsEnabled && isLifecycleResumed && hasActiveTarget && (!isBtProximityMode || hasSignalLock)
 
     // Navigation tactile haptic feedback:
     // 1. Strong tactile click for every degree that the internal compass meets
     // 2. Bouncy strong click when the arrow points straight ahead, repeating with a bigger gap while staying straight
-    val normalizedRelative = ((relativeArrowAngle % 360f + 540f) % 360f) - 180f
+    val normalizedRelative = ((safeRelativeAngle % 360f + 540f) % 360f) - 180f
     val isStraightAhead = abs(normalizedRelative) <= 3.0f
 
     // Bouncy strong click loop when staying straight ahead (repeats with a bigger gap)
-    LaunchedEffect(hasActiveTarget, isStraightAhead) {
-        if (!hasActiveTarget || !isStraightAhead) return@LaunchedEffect
+    LaunchedEffect(canVibrate, isStraightAhead) {
+        if (!canVibrate || !isStraightAhead) return@LaunchedEffect
         while (isActive) {
             HapticHelper.performWaypointStraightAheadHaptic(context)
             delay(1350L) // Bigger gap in between when user stays on the straight
@@ -84,8 +106,8 @@ fun CompassRadarNeedle(
     var lastHapticAngle by remember { mutableStateOf<Float?>(null) }
     var lastHapticTime by remember { mutableStateOf(0L) }
 
-    LaunchedEffect(hasActiveTarget, compassAzimuth, isStraightAhead) {
-        if (!hasActiveTarget || isStraightAhead) {
+    LaunchedEffect(canVibrate, safeAzimuth, isStraightAhead) {
+        if (!canVibrate || isStraightAhead) {
             lastHapticAngle = null
             return@LaunchedEffect
         }
@@ -93,32 +115,39 @@ fun CompassRadarNeedle(
         val now = SystemClock.uptimeMillis()
         val prevAngle = lastHapticAngle
         if (prevAngle == null) {
-            lastHapticAngle = compassAzimuth
+            lastHapticAngle = safeAzimuth
         } else {
-            val diff = (compassAzimuth - prevAngle) % 360f
+            val diff = (safeAzimuth - prevAngle) % 360f
             val shortestDiff = (diff + 540f) % 360f - 180f
             if (abs(shortestDiff) >= 2.0f) {
                 if (now - lastHapticTime >= 20L) {
                     HapticHelper.performWaypointDegreeClick(context)
                     lastHapticTime = now
-                    lastHapticAngle = compassAzimuth
+                    lastHapticAngle = safeAzimuth
                 }
             }
         }
     }
 
-    // Prevent the 360-degree backflip when crossing the 0-degree boundary
-    var continuousAngle by remember { mutableStateOf(relativeArrowAngle) }
-    
+    // Prevent the 360-degree backflip when crossing the 0-degree boundary (and recover from any NaN)
+    var continuousAngle by remember { mutableFloatStateOf(safeRelativeAngle) }
+
     LaunchedEffect(relativeArrowAngle) {
+        if (!relativeArrowAngle.isFinite()) return@LaunchedEffect
+        if (!continuousAngle.isFinite()) {
+            continuousAngle = relativeArrowAngle
+            return@LaunchedEffect
+        }
         val diff = (relativeArrowAngle - continuousAngle) % 360f
         val shortestDiff = (diff + 540f) % 360f - 180f
-        continuousAngle += shortestDiff
+        if (shortestDiff.isFinite()) {
+            continuousAngle += shortestDiff
+        }
     }
 
     // Smooth rotation animation for the directional arrow
     val animatedAngle by animateFloatAsState(
-        targetValue = continuousAngle,
+        targetValue = if (continuousAngle.isFinite()) continuousAngle else 0f,
         animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing),
         label = "radarArrowAngle"
     )
@@ -126,17 +155,17 @@ fun CompassRadarNeedle(
     // Calculate proximity scale: fills outer boundary as user gets closer to the parked car
     // according to the percentage of distance that the user has covered.
     // 0% covered: 0.28f (base inner size) -> 100% covered: 1.0f (completely fills outer boundary)
-    var maxObservedDistance by remember(hasActiveTarget) { mutableFloatStateOf(distanceMeters) }
-    if (distanceMeters > maxObservedDistance) {
-        maxObservedDistance = distanceMeters
+    var maxObservedDistance by remember(hasActiveTarget) { mutableFloatStateOf(safeDistance) }
+    if (safeDistance > maxObservedDistance) {
+        maxObservedDistance = safeDistance
     }
-    val fallbackProgress = if (maxObservedDistance <= 2.5f || distanceMeters <= 2.5f) {
+    val fallbackProgress = if (maxObservedDistance <= 2.5f || safeDistance <= 2.5f) {
         1.0f
     } else {
         val effectiveMax = maxOf(maxObservedDistance, 15f)
-        ((effectiveMax - distanceMeters.coerceAtLeast(2.5f)) / (effectiveMax - 2.5f)).coerceIn(0f, 1f)
+        ((effectiveMax - safeDistance.coerceAtLeast(2.5f)) / (effectiveMax - 2.5f)).coerceIn(0f, 1f)
     }
-    val progress = distanceCoveredProgress?.coerceIn(0f, 1f) ?: fallbackProgress
+    val progress = distanceCoveredProgress?.takeIf { it.isFinite() }?.coerceIn(0f, 1f) ?: fallbackProgress
 
     val targetScale = if (!hasActiveTarget) {
         0.28f

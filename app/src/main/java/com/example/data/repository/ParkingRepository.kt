@@ -3,8 +3,10 @@ package com.example.data.repository
 import android.content.Context
 import android.location.Location
 import android.util.Log
+import androidx.room.withTransaction
 import com.example.data.dao.BluetoothCarDeviceDao
 import com.example.data.dao.ParkingSpotDao
+import com.example.data.database.AppDatabase
 import com.example.data.entity.BluetoothCarDevice
 import com.example.data.entity.ParkingSpot
 import com.example.data.entity.isBluetoothEntry
@@ -15,7 +17,8 @@ import kotlinx.coroutines.flow.firstOrNull
 
 class ParkingRepository(
     private val parkingSpotDao: ParkingSpotDao,
-    private val bluetoothCarDeviceDao: BluetoothCarDeviceDao
+    private val bluetoothCarDeviceDao: BluetoothCarDeviceDao,
+    private val database: AppDatabase? = null
 ) {
     val allSpots: Flow<List<ParkingSpot>> = parkingSpotDao.getAllSpots()
     val activeSpot: Flow<ParkingSpot?> = parkingSpotDao.getActiveSpot()
@@ -186,55 +189,84 @@ class ParkingRepository(
         spots: List<ParkingSpot>,
         devices: List<BluetoothCarDevice>,
         mergeWithExisting: Boolean = false
-    ) {
-        if (!mergeWithExisting) {
-            parkingSpotDao.clearAllSpots()
-            if (spots.isNotEmpty()) {
-                // Ensure at most one spot is marked active (the newest active spot)
-                val newestActiveId = spots.filter { it.isActive }.maxByOrNull { it.timestamp }?.id
-                val normalizedSpots = spots.map { spot ->
-                    spot.copy(isActive = newestActiveId != null && spot.id == newestActiveId)
+    ): Map<Long, Long> {
+        val block: suspend () -> Map<Long, Long> = {
+            val idMap = mutableMapOf<Long, Long>()
+            if (!mergeWithExisting) {
+                parkingSpotDao.clearAllSpots()
+                if (spots.isNotEmpty()) {
+                    // Pick at most one active spot by index so duplicate id == 0L entries never all become active
+                    val newestActiveIndex = spots.withIndex()
+                        .filter { it.value.isActive }
+                        .maxByOrNull { it.value.timestamp }
+                        ?.index
+                    spots.forEachIndexed { index, spot ->
+                        val normalized = spot.copy(
+                            isActive = newestActiveIndex != null && index == newestActiveIndex
+                        )
+                        val insertedId = parkingSpotDao.insertSpot(normalized)
+                        if (spot.id > 0L) {
+                            idMap[spot.id] = insertedId
+                        }
+                    }
                 }
-                parkingSpotDao.insertAllSpots(normalizedSpots)
-            }
-            if (devices.isNotEmpty()) {
-                bluetoothCarDeviceDao.clearAllDevices()
-                bluetoothCarDeviceDao.insertAllDevices(devices)
-            }
-        } else {
-            val existingSpots = parkingSpotDao.getAllSpotsDirect()
-            val backupHasActive = spots.any { it.isActive }
-            if (backupHasActive) {
-                parkingSpotDao.deactivateAllSpots()
-            }
-            val newestActiveBackupSpot = spots.filter { it.isActive }.maxByOrNull { it.timestamp }
-            for (spot in spots) {
-                val duplicate = existingSpots.firstOrNull { existing ->
-                    existing.id == spot.id ||
-                        (kotlin.math.abs(existing.timestamp - spot.timestamp) < 2000L &&
+                if (devices.isNotEmpty()) {
+                    bluetoothCarDeviceDao.clearAllDevices()
+                    bluetoothCarDeviceDao.insertAllDevices(devices)
+                }
+            } else {
+                val existingSpots = parkingSpotDao.getAllSpotsDirect().toMutableList()
+                val backupHasActive = spots.any { it.isActive }
+                if (backupHasActive) {
+                    parkingSpotDao.deactivateAllSpots()
+                }
+                val newestActiveIndex = spots.withIndex()
+                    .filter { it.value.isActive }
+                    .maxByOrNull { it.value.timestamp }
+                    ?.index
+                spots.forEachIndexed { index, spot ->
+                    // Match duplicates strictly by timestamp + coordinates, never by primary key ID
+                    val duplicate = existingSpots.firstOrNull { existing ->
+                        kotlin.math.abs(existing.timestamp - spot.timestamp) < 2000L &&
                             kotlin.math.abs(existing.latitude - spot.latitude) < 1e-6 &&
-                            kotlin.math.abs(existing.longitude - spot.longitude) < 1e-6)
-                }
-                val shouldBeActive = newestActiveBackupSpot != null &&
-                    spot.timestamp == newestActiveBackupSpot.timestamp &&
-                    spot.latitude == newestActiveBackupSpot.latitude &&
-                    spot.longitude == newestActiveBackupSpot.longitude
-                if (duplicate != null) {
-                    parkingSpotDao.updateSpot(
-                        spot.copy(
+                            kotlin.math.abs(existing.longitude - spot.longitude) < 1e-6
+                    }
+                    val shouldBeActive = newestActiveIndex != null && index == newestActiveIndex
+                    if (duplicate != null) {
+                        val updated = spot.copy(
                             id = duplicate.id,
                             isActive = if (backupHasActive) shouldBeActive else duplicate.isActive
                         )
-                    )
-                } else {
-                    parkingSpotDao.insertSpot(
-                        spot.copy(isActive = shouldBeActive)
-                    )
+                        parkingSpotDao.updateSpot(updated)
+                        val dupIdx = existingSpots.indexOfFirst { it.id == duplicate.id }
+                        if (dupIdx >= 0) existingSpots[dupIdx] = updated
+                        if (spot.id > 0L) {
+                            idMap[spot.id] = duplicate.id
+                        }
+                    } else {
+                        // Insert with id = 0L so Room generates a fresh non-colliding primary key
+                        val insertedId = parkingSpotDao.insertSpot(
+                            spot.copy(
+                                id = 0L,
+                                isActive = shouldBeActive
+                            )
+                        )
+                        existingSpots.add(spot.copy(id = insertedId, isActive = shouldBeActive))
+                        if (spot.id > 0L) {
+                            idMap[spot.id] = insertedId
+                        }
+                    }
+                }
+                if (devices.isNotEmpty()) {
+                    bluetoothCarDeviceDao.insertAllDevices(devices)
                 }
             }
-            if (devices.isNotEmpty()) {
-                bluetoothCarDeviceDao.insertAllDevices(devices)
-            }
+            idMap
+        }
+        return if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
         }
     }
 

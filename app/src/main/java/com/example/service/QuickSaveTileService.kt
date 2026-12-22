@@ -41,7 +41,9 @@ class QuickSaveTileService : TileService() {
                     note = ""
                 )
                 
-                repository.saveNewParkingSpot(spot)
+                val savedId = repository.saveNewParkingSpot(spot)
+                com.example.wear.WearDataLayerBridge.getInstance(applicationContext)
+                    .syncParkingSpot(spot.copy(id = savedId))
             } else {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(applicationContext, "Failed to get location. Ensure GPS is enabled.", Toast.LENGTH_SHORT).show()

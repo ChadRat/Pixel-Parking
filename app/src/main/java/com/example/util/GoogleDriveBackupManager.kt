@@ -9,6 +9,8 @@ import com.google.android.gms.auth.api.identity.AuthorizationRequest
 import com.google.android.gms.auth.api.identity.Identity
 import com.google.android.gms.common.api.Scope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -21,8 +23,15 @@ import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.GZIPInputStream
 import java.util.zip.GZIPOutputStream
+
+enum class GoogleDriveAuthAction {
+    CONNECT,
+    BACKUP,
+    RESTORE
+}
 
 data class GoogleDriveBackupStatus(
     val isConnected: Boolean = false,
@@ -38,7 +47,8 @@ data class GoogleDriveBackupStatus(
 sealed class GoogleDriveAuthOutcome {
     data class Connected(
         val status: GoogleDriveBackupStatus,
-        val accessToken: String
+        val accessToken: String,
+        val hasExistingCloudBackup: Boolean = false
     ) : GoogleDriveAuthOutcome()
 
     data class NeedsResolution(
@@ -100,6 +110,9 @@ object GoogleDriveBackupManager {
     private const val BACKUP_CLOUD_FILENAME = "PixelParking-CloudBackup-Latest.json.gz"
     private const val CONNECT_TIMEOUT_MS = 25_000
     private const val READ_TIMEOUT_MS = 120_000
+
+    private val driveMutex = Mutex()
+    private val disconnectGeneration = AtomicLong(0L)
 
     private fun buildAuthorizationRequest(): AuthorizationRequest {
         return AuthorizationRequest.builder()
@@ -256,8 +269,12 @@ object GoogleDriveBackupManager {
     suspend fun beginAuthorization(context: Context): GoogleDriveAuthOutcome = withContext(Dispatchers.IO) {
         when (val result = acquireValidatedToken(context, allowInteractiveResolution = true)) {
             is TokenAcquireResult.Ready -> {
-                val status = finalizeConnectionWithToken(context, result.accessToken)
-                GoogleDriveAuthOutcome.Connected(status = status, accessToken = result.accessToken)
+                val (status, hasExistingBackup) = finalizeConnectionWithToken(context, result.accessToken)
+                GoogleDriveAuthOutcome.Connected(
+                    status = status,
+                    accessToken = result.accessToken,
+                    hasExistingCloudBackup = hasExistingBackup
+                )
             }
             is TokenAcquireResult.NeedsResolution -> {
                 GoogleDriveAuthOutcome.NeedsResolution(result.pendingIntent)
@@ -303,8 +320,12 @@ object GoogleDriveBackupManager {
                 }
             }
 
-            val status = finalizeConnectionWithToken(context, validToken)
-            GoogleDriveAuthOutcome.Connected(status = status, accessToken = validToken)
+            val (status, hasExistingBackup) = finalizeConnectionWithToken(context, validToken)
+            GoogleDriveAuthOutcome.Connected(
+                status = status,
+                accessToken = validToken,
+                hasExistingCloudBackup = hasExistingBackup
+            )
         } catch (e: Exception) {
             GoogleDriveAuthOutcome.Error(
                 e.localizedMessage ?: "Google Drive authorization was cancelled"
@@ -327,32 +348,35 @@ object GoogleDriveBackupManager {
      * BEFORE and AFTER revoking the token so reconnecting always issues a fresh valid token.
      */
     suspend fun disconnect(context: Context): GoogleDriveBackupStatus = withContext(Dispatchers.IO) {
-        val appContext = context.applicationContext
-        val cachedToken = runCatching {
-            val res = Identity.getAuthorizationClient(appContext)
-                .authorize(buildAuthorizationRequest())
-                .await()
-            if (!res.hasResolution()) res.accessToken?.trim() else null
-        }.getOrNull()
+        disconnectGeneration.incrementAndGet()
+        driveMutex.withLock {
+            val appContext = context.applicationContext
+            val cachedToken = runCatching {
+                val res = Identity.getAuthorizationClient(appContext)
+                    .authorize(buildAuthorizationRequest())
+                    .await()
+                if (!res.hasResolution()) res.accessToken?.trim() else null
+            }.getOrNull()
 
-        if (!cachedToken.isNullOrEmpty()) {
-            clearCachedTokenSafely(appContext, cachedToken)
-            runCatching { revokeTokenBestEffort(cachedToken) }
-            clearCachedTokenSafely(appContext, cachedToken)
+            if (!cachedToken.isNullOrEmpty()) {
+                clearCachedTokenSafely(appContext, cachedToken)
+                runCatching { revokeTokenBestEffort(cachedToken) }
+                clearCachedTokenSafely(appContext, cachedToken)
+            }
+
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            prefs.edit()
+                .putBoolean(KEY_GDRIVE_CONNECTED, false)
+                .remove(KEY_GDRIVE_EMAIL)
+                .putBoolean(KEY_GDRIVE_AUTO_ENABLED, false)
+                .remove(KEY_GDRIVE_LAST_BACKUP_TIME)
+                .remove(KEY_GDRIVE_LAST_BACKUP_SIZE)
+                .remove(KEY_GDRIVE_LAST_SPOTS_COUNT)
+                .remove(KEY_GDRIVE_LAST_PHOTOS_COUNT)
+                .putBoolean(KEY_GDRIVE_NEEDS_REAUTH, false)
+                .commit()
+            getStatus(appContext)
         }
-
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        prefs.edit()
-            .putBoolean(KEY_GDRIVE_CONNECTED, false)
-            .remove(KEY_GDRIVE_EMAIL)
-            .putBoolean(KEY_GDRIVE_AUTO_ENABLED, false)
-            .remove(KEY_GDRIVE_LAST_BACKUP_TIME)
-            .remove(KEY_GDRIVE_LAST_BACKUP_SIZE)
-            .remove(KEY_GDRIVE_LAST_SPOTS_COUNT)
-            .remove(KEY_GDRIVE_LAST_PHOTOS_COUNT)
-            .putBoolean(KEY_GDRIVE_NEEDS_REAUTH, false)
-            .commit()
-        getStatus(appContext)
     }
 
     /**
@@ -366,167 +390,223 @@ object GoogleDriveBackupManager {
         accessTokenOverride: String? = null,
         onNeedsReauthorization: ((PendingIntent) -> Unit)? = null
     ): BackupExportSummary = withContext(Dispatchers.IO) {
-        var tempGzipFile: File? = null
-        try {
-            var token = accessTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
-            if (token == null) {
-                when (val acquired = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
-                    is TokenAcquireResult.Ready -> token = acquired.accessToken
-                    is TokenAcquireResult.NeedsResolution -> {
-                        onNeedsReauthorization?.invoke(acquired.pendingIntent)
-                        return@withContext BackupExportSummary(
-                            success = false,
-                            message = "Google Drive authorization needed — please confirm access"
-                        )
-                    }
-                    is TokenAcquireResult.Failed -> {
-                        return@withContext BackupExportSummary(
-                            success = false,
-                            message = acquired.message
-                        )
-                    }
-                }
-            }
-
-            // Stream complete backup JSON directly into a GZIP temp file (zero large heap allocations)
-            val cacheDir = File(context.cacheDir, "gdrive_backups").apply { mkdirs() }
-            tempGzipFile = File(cacheDir, "upload_${System.currentTimeMillis()}.json.gz")
-            val exportSummary = GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempGzipFile))).use { gzOut ->
-                BackupRestoreManager.writeBackupJsonToStream(context, repository, gzOut)
-            }
-            if (!exportSummary.success || !tempGzipFile.exists() || tempGzipFile.length() <= 0L) {
-                return@withContext BackupExportSummary(
+        val startGen = disconnectGeneration.get()
+        driveMutex.withLock {
+            if (disconnectGeneration.get() != startGen) {
+                return@withLock BackupExportSummary(
                     success = false,
-                    message = exportSummary.message.ifBlank { "Failed to prepare backup archive" }
+                    message = "Google Drive was disconnected"
                 )
             }
-
-            // Try upload; if HTTP 401 occurs, purge stale token and retry once with a fresh token
-            var activeToken = token!!
-            var lastError: String? = null
-            var uploaded = false
-
-            for (attempt in 0..1) {
-                val existing = runCatching { findLatestBackupFile(activeToken) }.getOrNull()
-                val sessionResult = initiateResumableUpload(
-                    accessToken = activeToken,
-                    existingFileId = existing?.id,
-                    totalBytes = tempGzipFile.length()
-                )
-                if (sessionResult.httpCode == HttpURLConnection.HTTP_UNAUTHORIZED && attempt == 0) {
-                    clearCachedTokenSafely(context, activeToken)
-                    when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
-                        is TokenAcquireResult.Ready -> {
-                            activeToken = refreshed.accessToken
-                            continue
-                        }
+            var tempGzipFile: File? = null
+            try {
+                var token = accessTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
+                if (token == null) {
+                    when (val acquired = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                        is TokenAcquireResult.Ready -> token = acquired.accessToken
                         is TokenAcquireResult.NeedsResolution -> {
-                            onNeedsReauthorization?.invoke(refreshed.pendingIntent)
-                            return@withContext BackupExportSummary(
+                            onNeedsReauthorization?.invoke(acquired.pendingIntent)
+                            return@withLock BackupExportSummary(
                                 success = false,
                                 message = "Google Drive authorization needed — please confirm access"
                             )
                         }
                         is TokenAcquireResult.Failed -> {
-                            return@withContext BackupExportSummary(
+                            return@withLock BackupExportSummary(
                                 success = false,
-                                message = refreshed.message
+                                message = acquired.message
                             )
                         }
                     }
                 }
 
-                val uploadSessionUrl = sessionResult.locationUrl
-                if (uploadSessionUrl.isNullOrBlank()) {
-                    lastError = sessionResult.errorMessage ?: "Could not start Google Drive upload session"
-                    break
+                // Stream complete backup JSON directly into a GZIP temp file (zero large heap allocations)
+                val cacheDir = File(context.cacheDir, "gdrive_backups").apply { mkdirs() }
+                tempGzipFile = File(cacheDir, "upload_${System.nanoTime()}.json.gz")
+                val exportSummary = GZIPOutputStream(BufferedOutputStream(FileOutputStream(tempGzipFile))).use { gzOut ->
+                    BackupRestoreManager.writeBackupJsonToStream(context, repository, gzOut)
+                }
+                if (!exportSummary.success || !tempGzipFile.exists() || tempGzipFile.length() <= 0L) {
+                    return@withLock BackupExportSummary(
+                        success = false,
+                        message = exportSummary.message.ifBlank { "Failed to prepare backup archive" }
+                    )
                 }
 
-                val putResult = streamFileToResumableUrl(
-                    uploadUrl = uploadSessionUrl,
-                    accessToken = activeToken,
-                    file = tempGzipFile
-                )
-                if (putResult.httpCode == HttpURLConnection.HTTP_UNAUTHORIZED && attempt == 0) {
-                    clearCachedTokenSafely(context, activeToken)
-                    when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
-                        is TokenAcquireResult.Ready -> {
-                            activeToken = refreshed.accessToken
-                            continue
+                // Try upload; if HTTP 401 occurs, purge stale token and retry once with a fresh token
+                var activeToken = token!!
+                var lastError: String? = null
+                var uploaded = false
+
+                for (attempt in 0..1) {
+                    val lookupResult = findLatestBackupFile(activeToken)
+                    val existingFileId: String? = when (lookupResult) {
+                        is DriveLookupResult.Found -> lookupResult.file.id
+                        is DriveLookupResult.NotFound -> null
+                        is DriveLookupResult.Unauthorized -> {
+                            if (attempt == 0) {
+                                clearCachedTokenSafely(context, activeToken)
+                                when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                                    is TokenAcquireResult.Ready -> {
+                                        activeToken = refreshed.accessToken
+                                        continue
+                                    }
+                                    is TokenAcquireResult.NeedsResolution -> {
+                                        onNeedsReauthorization?.invoke(refreshed.pendingIntent)
+                                        return@withLock BackupExportSummary(
+                                            success = false,
+                                            message = "Google Drive authorization needed — please confirm access"
+                                        )
+                                    }
+                                    is TokenAcquireResult.Failed -> {
+                                        return@withLock BackupExportSummary(
+                                            success = false,
+                                            message = refreshed.message
+                                        )
+                                    }
+                                }
+                            } else {
+                                lastError = "Google Drive authorization expired"
+                                break
+                            }
                         }
-                        is TokenAcquireResult.NeedsResolution -> {
-                            onNeedsReauthorization?.invoke(refreshed.pendingIntent)
-                            return@withContext BackupExportSummary(
-                                success = false,
-                                message = "Google Drive authorization needed — please confirm access"
-                            )
+                        is DriveLookupResult.Error -> {
+                            // Do not proceed with existingFileId = null on transient lookup error,
+                            // which would create duplicate cloud backup files
+                            lastError = lookupResult.message
+                            break
                         }
-                        is TokenAcquireResult.Failed -> {
-                            return@withContext BackupExportSummary(
-                                success = false,
-                                message = refreshed.message
-                            )
+                    }
+
+                    val sessionResult = initiateResumableUpload(
+                        accessToken = activeToken,
+                        existingFileId = existingFileId,
+                        totalBytes = tempGzipFile.length()
+                    )
+                    if (sessionResult.httpCode == HttpURLConnection.HTTP_UNAUTHORIZED && attempt == 0) {
+                        clearCachedTokenSafely(context, activeToken)
+                        when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                            is TokenAcquireResult.Ready -> {
+                                activeToken = refreshed.accessToken
+                                continue
+                            }
+                            is TokenAcquireResult.NeedsResolution -> {
+                                onNeedsReauthorization?.invoke(refreshed.pendingIntent)
+                                return@withLock BackupExportSummary(
+                                    success = false,
+                                    message = "Google Drive authorization needed — please confirm access"
+                                )
+                            }
+                            is TokenAcquireResult.Failed -> {
+                                return@withLock BackupExportSummary(
+                                    success = false,
+                                    message = refreshed.message
+                                )
+                            }
                         }
+                    }
+
+                    val uploadSessionUrl = sessionResult.locationUrl
+                    if (uploadSessionUrl.isNullOrBlank()) {
+                        lastError = sessionResult.errorMessage ?: "Could not start Google Drive upload session"
+                        break
+                    }
+
+                    val putResult = streamFileToResumableUrl(
+                        uploadUrl = uploadSessionUrl,
+                        accessToken = activeToken,
+                        file = tempGzipFile
+                    )
+                    if (putResult.httpCode == HttpURLConnection.HTTP_UNAUTHORIZED && attempt == 0) {
+                        clearCachedTokenSafely(context, activeToken)
+                        when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                            is TokenAcquireResult.Ready -> {
+                                activeToken = refreshed.accessToken
+                                continue
+                            }
+                            is TokenAcquireResult.NeedsResolution -> {
+                                onNeedsReauthorization?.invoke(refreshed.pendingIntent)
+                                return@withLock BackupExportSummary(
+                                    success = false,
+                                    message = "Google Drive authorization needed — please confirm access"
+                                )
+                            }
+                            is TokenAcquireResult.Failed -> {
+                                return@withLock BackupExportSummary(
+                                    success = false,
+                                    message = refreshed.message
+                                )
+                            }
+                        }
+                    }
+
+                    if (putResult.success) {
+                        uploaded = true
+                        break
+                    } else {
+                        lastError = putResult.errorMessage ?: "Google Drive upload failed"
+                        break
                     }
                 }
 
-                if (putResult.success) {
-                    uploaded = true
-                    break
+                if (!uploaded) {
+                    return@withLock BackupExportSummary(
+                        success = false,
+                        message = lastError ?: "Google Drive upload failed"
+                    )
+                }
+
+                // Abort writing connected status if disconnect() ran while uploading
+                if (disconnectGeneration.get() != startGen) {
+                    return@withLock BackupExportSummary(
+                        success = false,
+                        message = "Google Drive was disconnected"
+                    )
+                }
+
+                // Also ensure account email is populated if it was empty before
+                val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                val existingEmail = prefs.getString(KEY_GDRIVE_EMAIL, "").orEmpty()
+                val resolvedEmail = if (existingEmail.isBlank()) {
+                    runCatching { fetchAccountEmail(activeToken) }.getOrNull().orEmpty()
                 } else {
-                    lastError = putResult.errorMessage ?: "Google Drive upload failed"
-                    break
+                    existingEmail
                 }
-            }
 
-            if (!uploaded) {
-                return@withContext BackupExportSummary(
-                    success = false,
-                    message = lastError ?: "Google Drive upload failed"
+                val now = System.currentTimeMillis()
+                val fileSize = tempGzipFile.length()
+                val editor = prefs.edit()
+                    .putBoolean(KEY_GDRIVE_CONNECTED, true)
+                    .putBoolean(KEY_GDRIVE_NEEDS_REAUTH, false)
+                    .putLong(KEY_GDRIVE_LAST_BACKUP_TIME, now)
+                    .putLong(KEY_GDRIVE_LAST_BACKUP_SIZE, fileSize)
+                    .putInt(KEY_GDRIVE_LAST_SPOTS_COUNT, exportSummary.spotsCount)
+                    .putInt(KEY_GDRIVE_LAST_PHOTOS_COUNT, exportSummary.photosCount)
+                if (resolvedEmail.isNotBlank()) {
+                    editor.putString(KEY_GDRIVE_EMAIL, resolvedEmail)
+                }
+                editor.commit()
+
+                exportSummary.copy(
+                    success = true,
+                    fileName = BACKUP_CLOUD_FILENAME,
+                    message = "Backed up ${exportSummary.spotsCount} spots (${exportSummary.photosCount} photos) to Google Drive"
                 )
+            } catch (e: Exception) {
+                BackupExportSummary(
+                    success = false,
+                    message = e.localizedMessage ?: "Google Drive backup failed"
+                )
+            } finally {
+                runCatching { tempGzipFile?.delete() }
             }
-
-            // Also ensure account email is populated if it was empty before
-            val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            val existingEmail = prefs.getString(KEY_GDRIVE_EMAIL, "").orEmpty()
-            val resolvedEmail = if (existingEmail.isBlank()) {
-                runCatching { fetchAccountEmail(activeToken) }.getOrNull().orEmpty()
-            } else {
-                existingEmail
-            }
-
-            val now = System.currentTimeMillis()
-            val fileSize = tempGzipFile.length()
-            val editor = prefs.edit()
-                .putBoolean(KEY_GDRIVE_CONNECTED, true)
-                .putBoolean(KEY_GDRIVE_NEEDS_REAUTH, false)
-                .putLong(KEY_GDRIVE_LAST_BACKUP_TIME, now)
-                .putLong(KEY_GDRIVE_LAST_BACKUP_SIZE, fileSize)
-                .putInt(KEY_GDRIVE_LAST_SPOTS_COUNT, exportSummary.spotsCount)
-                .putInt(KEY_GDRIVE_LAST_PHOTOS_COUNT, exportSummary.photosCount)
-            if (resolvedEmail.isNotBlank()) {
-                editor.putString(KEY_GDRIVE_EMAIL, resolvedEmail)
-            }
-            editor.commit()
-
-            exportSummary.copy(
-                success = true,
-                fileName = BACKUP_CLOUD_FILENAME,
-                message = "Backed up ${exportSummary.spotsCount} spots (${exportSummary.photosCount} photos) to Google Drive"
-            )
-        } catch (e: Exception) {
-            BackupExportSummary(
-                success = false,
-                message = e.localizedMessage ?: "Google Drive backup failed"
-            )
-        } finally {
-            runCatching { tempGzipFile?.delete() }
         }
     }
 
     /**
      * Downloads and restores the latest backup archive from Google Drive appDataFolder,
      * restoring all settings, Bluetooth vehicles, parking spots, and full images.
+     * Retries once on HTTP 401 after clearing the cached token (or requests interactive re-auth).
      */
     suspend fun restoreLatestBackupFromDrive(
         context: Context,
@@ -535,98 +615,175 @@ object GoogleDriveBackupManager {
         accessTokenOverride: String? = null,
         onNeedsReauthorization: ((PendingIntent) -> Unit)? = null
     ): BackupRestoreSummary = withContext(Dispatchers.IO) {
-        var tempDownloadFile: File? = null
-        try {
-            var token = accessTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
-            if (token == null) {
-                when (val acquired = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
-                    is TokenAcquireResult.Ready -> token = acquired.accessToken
-                    is TokenAcquireResult.NeedsResolution -> {
-                        onNeedsReauthorization?.invoke(acquired.pendingIntent)
-                        return@withContext BackupRestoreSummary(
-                            success = false,
-                            message = "Google Drive authorization needed — please confirm access"
-                        )
-                    }
-                    is TokenAcquireResult.Failed -> {
-                        return@withContext BackupRestoreSummary(
-                            success = false,
-                            message = acquired.message
-                        )
-                    }
-                }
-            }
-
-            val activeToken = token!!
-            val latest = findLatestBackupFile(activeToken)
-                ?: return@withContext BackupRestoreSummary(
-                    success = false,
-                    message = "No Pixel Parking backup found in Google Drive"
-                )
-
-            val cacheDir = File(context.cacheDir, "gdrive_backups").apply { mkdirs() }
-            tempDownloadFile = File(cacheDir, "download_${System.currentTimeMillis()}.bin")
-
-            val downloadUrl = URL("https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(latest.id, "UTF-8")}?alt=media")
-            val conn = (downloadUrl.openConnection() as HttpURLConnection).apply {
-                requestMethod = "GET"
-                connectTimeout = CONNECT_TIMEOUT_MS
-                readTimeout = READ_TIMEOUT_MS
-                setRequestProperty("Authorization", "Bearer $activeToken")
-            }
+        driveMutex.withLock {
+            var tempDownloadFile: File? = null
             try {
-                val code = conn.responseCode
-                if (code !in 200..299) {
-                    if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                var token = accessTokenOverride?.trim()?.takeIf { it.isNotEmpty() }
+                if (token == null) {
+                    when (val acquired = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                        is TokenAcquireResult.Ready -> token = acquired.accessToken
+                        is TokenAcquireResult.NeedsResolution -> {
+                            onNeedsReauthorization?.invoke(acquired.pendingIntent)
+                            return@withLock BackupRestoreSummary(
+                                success = false,
+                                message = "Google Drive authorization needed — please confirm access"
+                            )
+                        }
+                        is TokenAcquireResult.Failed -> {
+                            return@withLock BackupRestoreSummary(
+                                success = false,
+                                message = acquired.message
+                            )
+                        }
+                    }
+                }
+
+                var activeToken = token!!
+                val cacheDir = File(context.cacheDir, "gdrive_backups").apply { mkdirs() }
+                tempDownloadFile = File(cacheDir, "download_${System.nanoTime()}.bin")
+
+                var downloaded = false
+                var lastError: String? = null
+
+                for (attempt in 0..1) {
+                    val latest = when (val lookup = findLatestBackupFile(activeToken)) {
+                        is DriveLookupResult.Found -> lookup.file
+                        is DriveLookupResult.NotFound -> {
+                            return@withLock BackupRestoreSummary(
+                                success = false,
+                                message = "No Pixel Parking backup found in Google Drive"
+                            )
+                        }
+                        is DriveLookupResult.Unauthorized -> {
+                            if (attempt == 0) {
+                                clearCachedTokenSafely(context, activeToken)
+                                when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                                    is TokenAcquireResult.Ready -> {
+                                        activeToken = refreshed.accessToken
+                                        continue
+                                    }
+                                    is TokenAcquireResult.NeedsResolution -> {
+                                        onNeedsReauthorization?.invoke(refreshed.pendingIntent)
+                                        return@withLock BackupRestoreSummary(
+                                            success = false,
+                                            message = "Google Drive authorization needed — please confirm access"
+                                        )
+                                    }
+                                    is TokenAcquireResult.Failed -> {
+                                        return@withLock BackupRestoreSummary(
+                                            success = false,
+                                            message = refreshed.message
+                                        )
+                                    }
+                                }
+                            } else {
+                                lastError = "Google Drive session expired. Please reconnect Google Drive."
+                                break
+                            }
+                        }
+                        is DriveLookupResult.Error -> {
+                            return@withLock BackupRestoreSummary(
+                                success = false,
+                                message = lookup.message
+                            )
+                        }
+                    }
+
+                    val downloadUrl = URL("https://www.googleapis.com/drive/v3/files/${URLEncoder.encode(latest.id, "UTF-8")}?alt=media")
+                    val conn = (downloadUrl.openConnection() as HttpURLConnection).apply {
+                        requestMethod = "GET"
+                        connectTimeout = CONNECT_TIMEOUT_MS
+                        readTimeout = READ_TIMEOUT_MS
+                        setRequestProperty("Authorization", "Bearer $activeToken")
+                    }
+                    var shouldRetryAuth = false
+                    try {
+                        val code = conn.responseCode
+                        if (code == HttpURLConnection.HTTP_UNAUTHORIZED && attempt == 0) {
+                            shouldRetryAuth = true
+                        } else if (code !in 200..299) {
+                            if (code == HttpURLConnection.HTTP_UNAUTHORIZED) {
+                                clearCachedTokenSafely(context, activeToken)
+                            }
+                            lastError = readGoogleApiError(conn)
+                                ?: "Failed to download Google Drive backup (HTTP $code)"
+                            break
+                        } else {
+                            BufferedInputStream(conn.inputStream).use { input ->
+                                BufferedOutputStream(FileOutputStream(tempDownloadFile)).use { output ->
+                                    input.copyTo(output, bufferSize = 32 * 1024)
+                                    output.flush()
+                                }
+                            }
+                            downloaded = true
+                            break
+                        }
+                    } finally {
+                        conn.disconnect()
+                    }
+
+                    if (shouldRetryAuth) {
                         clearCachedTokenSafely(context, activeToken)
+                        when (val refreshed = acquireValidatedToken(context, allowInteractiveResolution = onNeedsReauthorization != null)) {
+                            is TokenAcquireResult.Ready -> {
+                                activeToken = refreshed.accessToken
+                                continue
+                            }
+                            is TokenAcquireResult.NeedsResolution -> {
+                                onNeedsReauthorization?.invoke(refreshed.pendingIntent)
+                                return@withLock BackupRestoreSummary(
+                                    success = false,
+                                    message = "Google Drive authorization needed — please confirm access"
+                                )
+                            }
+                            is TokenAcquireResult.Failed -> {
+                                return@withLock BackupRestoreSummary(
+                                    success = false,
+                                    message = refreshed.message
+                                )
+                            }
+                        }
                     }
-                    val errMsg = readGoogleApiError(conn)
-                        ?: "Failed to download Google Drive backup (HTTP $code)"
-                    return@withContext BackupRestoreSummary(
+                }
+
+                if (!downloaded) {
+                    return@withLock BackupRestoreSummary(
                         success = false,
-                        message = errMsg
+                        message = lastError ?: "Failed to download Google Drive backup"
                     )
                 }
-                BufferedInputStream(conn.inputStream).use { input ->
-                    BufferedOutputStream(FileOutputStream(tempDownloadFile)).use { output ->
-                        input.copyTo(output, bufferSize = 32 * 1024)
-                        output.flush()
+
+                // Detect GZIP magic bytes (0x1f 0x8b) so both .json.gz and plain .json archives restore cleanly
+                val isGzip = isGzipFile(tempDownloadFile)
+                val restoreSummary = if (isGzip) {
+                    GZIPInputStream(BufferedInputStream(FileInputStream(tempDownloadFile))).use { gzIn ->
+                        BackupRestoreManager.importBackupFromStream(
+                            context = context,
+                            repository = repository,
+                            inputStream = gzIn,
+                            mergeHistory = mergeHistory
+                        )
+                    }
+                } else {
+                    BufferedInputStream(FileInputStream(tempDownloadFile)).use { rawIn ->
+                        BackupRestoreManager.importBackupFromStream(
+                            context = context,
+                            repository = repository,
+                            inputStream = rawIn,
+                            mergeHistory = mergeHistory
+                        )
                     }
                 }
+
+                restoreSummary
+            } catch (e: Exception) {
+                BackupRestoreSummary(
+                    success = false,
+                    message = e.localizedMessage ?: "Failed to restore backup from Google Drive"
+                )
             } finally {
-                conn.disconnect()
+                runCatching { tempDownloadFile?.delete() }
             }
-
-            // Detect GZIP magic bytes (0x1f 0x8b) so both .json.gz and plain .json archives restore cleanly
-            val isGzip = isGzipFile(tempDownloadFile)
-            val restoreSummary = if (isGzip) {
-                GZIPInputStream(BufferedInputStream(FileInputStream(tempDownloadFile))).use { gzIn ->
-                    BackupRestoreManager.importBackupFromStream(
-                        context = context,
-                        repository = repository,
-                        inputStream = gzIn,
-                        mergeHistory = mergeHistory
-                    )
-                }
-            } else {
-                BufferedInputStream(FileInputStream(tempDownloadFile)).use { rawIn ->
-                    BackupRestoreManager.importBackupFromStream(
-                        context = context,
-                        repository = repository,
-                        inputStream = rawIn,
-                        mergeHistory = mergeHistory
-                    )
-                }
-            }
-
-            restoreSummary
-        } catch (e: Exception) {
-            BackupRestoreSummary(
-                success = false,
-                message = e.localizedMessage ?: "Failed to restore backup from Google Drive"
-            )
-        } finally {
-            runCatching { tempDownloadFile?.delete() }
         }
     }
 
@@ -655,7 +812,7 @@ object GoogleDriveBackupManager {
             }
         }
 
-        val existing = runCatching { findLatestBackupFile(token) }.getOrNull()
+        val existing = (findLatestBackupFile(token) as? DriveLookupResult.Found)?.file
         if (existing != null) {
             if (existing.sizeBytes > 0L) {
                 editor.putLong(KEY_GDRIVE_LAST_BACKUP_SIZE, existing.sizeBytes)
@@ -670,10 +827,13 @@ object GoogleDriveBackupManager {
         getStatus(context)
     }
 
-    private fun finalizeConnectionWithToken(context: Context, accessToken: String): GoogleDriveBackupStatus {
+    private fun finalizeConnectionWithToken(
+        context: Context,
+        accessToken: String
+    ): Pair<GoogleDriveBackupStatus, Boolean> {
         val cleanToken = accessToken.trim()
         val email = runCatching { fetchAccountEmail(cleanToken) }.getOrNull().orEmpty()
-        val existing = runCatching { findLatestBackupFile(cleanToken) }.getOrNull()
+        val existing = (findLatestBackupFile(cleanToken) as? DriveLookupResult.Found)?.file
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val editor = prefs.edit()
             .putBoolean(KEY_GDRIVE_CONNECTED, true)
@@ -691,7 +851,7 @@ object GoogleDriveBackupManager {
             }
         }
         editor.commit()
-        return getStatus(context)
+        return Pair(getStatus(context), existing != null)
     }
 
     private fun fetchAccountEmail(accessToken: String): String? {
@@ -721,6 +881,13 @@ object GoogleDriveBackupManager {
         val modifiedTimeMs: Long
     )
 
+    private sealed class DriveLookupResult {
+        data class Found(val file: DriveBackupFileInfo) : DriveLookupResult()
+        data object NotFound : DriveLookupResult()
+        data object Unauthorized : DriveLookupResult()
+        data class Error(val httpCode: Int, val message: String) : DriveLookupResult()
+    }
+
     private data class UploadSessionResult(
         val locationUrl: String?,
         val httpCode: Int,
@@ -733,7 +900,7 @@ object GoogleDriveBackupManager {
         val errorMessage: String?
     )
 
-    private fun findLatestBackupFile(accessToken: String): DriveBackupFileInfo? {
+    private fun findLatestBackupFile(accessToken: String): DriveLookupResult {
         val query = URLEncoder.encode("name='$BACKUP_CLOUD_FILENAME' and trashed=false", "UTF-8")
         val fields = URLEncoder.encode("files(id,name,size,modifiedTime)", "UTF-8")
         val url = URL(
@@ -746,16 +913,32 @@ object GoogleDriveBackupManager {
             setRequestProperty("Authorization", "Bearer ${accessToken.trim()}")
         }
         return try {
-            if (conn.responseCode !in 200..299) return null
-            val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
-            val files = JSONObject(body).optJSONArray("files") ?: return null
-            if (files.length() == 0) return null
-            val first = files.optJSONObject(0) ?: return null
-            val id = first.optString("id", "").takeIf { it.isNotBlank() } ?: return null
-            val name = first.optString("name", BACKUP_CLOUD_FILENAME)
-            val size = first.optString("size", "0").toLongOrNull() ?: 0L
-            val modTimeMs = parseRfc3339Millis(first.optString("modifiedTime", ""))
-            DriveBackupFileInfo(id = id, name = name, sizeBytes = size, modifiedTimeMs = modTimeMs)
+            val code = conn.responseCode
+            when {
+                code == HttpURLConnection.HTTP_UNAUTHORIZED -> DriveLookupResult.Unauthorized
+                code !in 200..299 -> {
+                    val err = readGoogleApiError(conn)
+                        ?: "Failed to check Google Drive backup (HTTP $code)"
+                    DriveLookupResult.Error(code, err)
+                }
+                else -> {
+                    val body = conn.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() }
+                    val files = JSONObject(body).optJSONArray("files")
+                        ?: return DriveLookupResult.NotFound
+                    if (files.length() == 0) return DriveLookupResult.NotFound
+                    val first = files.optJSONObject(0) ?: return DriveLookupResult.NotFound
+                    val id = first.optString("id", "").takeIf { it.isNotBlank() }
+                        ?: return DriveLookupResult.NotFound
+                    val name = first.optString("name", BACKUP_CLOUD_FILENAME)
+                    val size = first.optString("size", "0").toLongOrNull() ?: 0L
+                    val modTimeMs = parseRfc3339Millis(first.optString("modifiedTime", ""))
+                    DriveLookupResult.Found(
+                        DriveBackupFileInfo(id = id, name = name, sizeBytes = size, modifiedTimeMs = modTimeMs)
+                    )
+                }
+            }
+        } catch (e: Exception) {
+            DriveLookupResult.Error(-1, e.localizedMessage ?: "Network error checking Google Drive backup")
         } finally {
             conn.disconnect()
         }

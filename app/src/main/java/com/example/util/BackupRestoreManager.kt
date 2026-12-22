@@ -23,6 +23,8 @@ import com.example.data.entity.BluetoothCarDevice
 import com.example.data.entity.ParkingSpot
 import com.example.data.repository.ParkingRepository
 import com.example.geofence.GeofenceManager
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
 import java.io.ByteArrayOutputStream
@@ -101,8 +103,11 @@ object BackupRestoreManager {
     private const val AUTO_BACKUP_WORK_NAME = "pixel_parking_periodic_auto_backup"
     private const val MAX_PHOTO_BYTES = 32 * 1024 * 1024 // 32 MB per full-resolution image
 
+    private val backupMutex = Mutex()
+
     private val PREF_FILE_NAMES = listOf(
         "pixel_parking_prefs",
+        "pixel_parking_badge_prefs",
         GeofenceManager.PREFS_NAME,
         "autopark_prefs",
         "parking_app_prefs",
@@ -179,55 +184,63 @@ object BackupRestoreManager {
         context: Context,
         repository: ParkingRepository
     ): BackupExportSummary {
-        return try {
-            val now = System.currentTimeMillis()
-            val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
-            prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_TIME, now).commit()
+        val localSummary = backupMutex.withLock {
+            var tempFile: File? = null
+            try {
+                // 1. Stream directly to app-local auto_backups directory (always reliable without permissions)
+                val autoDir = File(context.filesDir, "auto_backups").apply { mkdirs() }
+                tempFile = File(autoDir, "PixelParking-AutoBackup-${System.nanoTime()}.tmp")
+                val latestFile = File(autoDir, "PixelParking-AutoBackup-Latest.json")
 
-            // 1. Stream directly to app-local auto_backups directory (always reliable without permissions)
-            val autoDir = File(context.filesDir, "auto_backups").apply { mkdirs() }
-            val tempFile = File(autoDir, "PixelParking-AutoBackup-Latest.tmp")
-            val latestFile = File(autoDir, "PixelParking-AutoBackup-Latest.json")
-
-            val summary = BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
-                writeBackupJsonToStream(context, repository, out)
-            }
-            if (!summary.success) {
-                runCatching { tempFile.delete() }
-                return summary
-            }
-            if (latestFile.exists()) latestFile.delete()
-            if (!tempFile.renameTo(latestFile)) {
-                tempFile.copyTo(latestFile, overwrite = true)
-                runCatching { tempFile.delete() }
-            }
-
-            // 2. Also export to Downloads folder for easy user access (streaming copy from latestFile)
-            copyBackupFileToDownloads(context, latestFile, summary.fileName)
-
-            // 3. If Google Drive is connected for automatic backups, upload automatically
-            var driveSynced = false
-            if (GoogleDriveBackupManager.isConnectedAndAutoEnabled(context)) {
-                val driveSummary = GoogleDriveBackupManager.uploadBackupToDrive(context, repository)
-                driveSynced = driveSummary.success
-            }
-
-            summary.copy(
-                success = true,
-                fileName = "PixelParking-AutoBackup-Latest.json",
-                driveSynced = driveSynced,
-                message = if (driveSynced) {
-                    "Automatic backup saved locally & to Google Drive"
-                } else {
-                    "Automatic backup completed"
+                val summary = BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
+                    writeBackupJsonToStream(context, repository, out)
                 }
-            )
-        } catch (e: Exception) {
-            BackupExportSummary(
-                success = false,
-                message = e.localizedMessage ?: "Automatic backup failed"
-            )
+                if (!summary.success) {
+                    return@withLock summary
+                }
+                if (latestFile.exists()) latestFile.delete()
+                if (!tempFile.renameTo(latestFile)) {
+                    tempFile.copyTo(latestFile, overwrite = true)
+                    runCatching { tempFile.delete() }
+                }
+
+                // Commit last-run timestamp only AFTER local backup succeeded
+                val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+                prefs.edit().putLong(KEY_LAST_AUTO_BACKUP_TIME, System.currentTimeMillis()).commit()
+
+                // 2. Also export to Downloads folder for easy user access (streaming copy from latestFile)
+                copyBackupFileToDownloads(context, latestFile, summary.fileName)
+                summary
+            } catch (e: Exception) {
+                BackupExportSummary(
+                    success = false,
+                    message = e.localizedMessage ?: "Automatic backup failed"
+                )
+            } finally {
+                runCatching { if (tempFile?.exists() == true) tempFile.delete() }
+            }
         }
+
+        if (!localSummary.success) return localSummary
+
+        // 3. If Google Drive is connected for automatic backups, upload outside backupMutex
+        //    (preserving strict driveMutex -> backupMutex lock ordering)
+        var driveSynced = false
+        if (GoogleDriveBackupManager.isConnectedAndAutoEnabled(context)) {
+            val driveSummary = GoogleDriveBackupManager.uploadBackupToDrive(context, repository)
+            driveSynced = driveSummary.success
+        }
+
+        return localSummary.copy(
+            success = true,
+            fileName = "PixelParking-AutoBackup-Latest.json",
+            driveSynced = driveSynced,
+            message = if (driveSynced) {
+                "Automatic backup saved locally & to Google Drive"
+            } else {
+                "Automatic backup completed"
+            }
+        )
     }
 
     fun generateDefaultBackupFileName(timestampMs: Long = System.currentTimeMillis()): String {
@@ -340,15 +353,6 @@ object BackupRestoreManager {
             val spotPhotoUris = SpotPhotoStorage.parsePhotoUris(spot.photoUri)
             if (spotPhotoUris.isNotEmpty()) {
                 writer.name("photoUri").value(spot.photoUri)
-                val firstPhoto = readCompletePhotoBytes(context, spotPhotoUris.first())
-                if (firstPhoto != null && firstPhoto.bytes.isNotEmpty()) {
-                    writer.name("photoBase64").value(Base64.encodeToString(firstPhoto.bytes, Base64.NO_WRAP))
-                    writer.name("photoMimeType").value(firstPhoto.mimeType)
-                    writer.name("photoExt").value(firstPhoto.extension)
-                    writer.name("photoSizeBytes").value(firstPhoto.bytes.size.toLong())
-                    writer.name("photoSha256").value(sha256Hex(firstPhoto.bytes))
-                }
-
                 writer.name("photos").beginArray()
                 for (uriStr in spotPhotoUris) {
                     val payload = readCompletePhotoBytes(context, uriStr)
@@ -439,11 +443,11 @@ object BackupRestoreManager {
         context: Context,
         repository: ParkingRepository,
         targetUri: Uri
-    ): BackupExportSummary {
-        return try {
+    ): BackupExportSummary = backupMutex.withLock {
+        try {
             val outStream = context.contentResolver.openOutputStream(targetUri, "wt")
                 ?: context.contentResolver.openOutputStream(targetUri)
-                ?: return BackupExportSummary(
+                ?: return@withLock BackupExportSummary(
                     success = false,
                     message = "Could not open selected destination file"
                 )
@@ -470,20 +474,20 @@ object BackupRestoreManager {
     suspend fun exportBackupToDownloads(
         context: Context,
         repository: ParkingRepository
-    ): BackupExportSummary {
+    ): BackupExportSummary = backupMutex.withLock {
         var tempFile: File? = null
-        return try {
+        try {
             val backupDir = File(context.cacheDir, "backups").apply { mkdirs() }
-            tempFile = File(backupDir, "downloads_export_${System.currentTimeMillis()}.json")
+            tempFile = File(backupDir, "downloads_export_${System.nanoTime()}.json")
             val summary = BufferedOutputStream(FileOutputStream(tempFile)).use { out ->
                 writeBackupJsonToStream(context, repository, out)
             }
             if (!summary.success) {
-                return summary
+                return@withLock summary
             }
             val savedOk = copyBackupFileToDownloads(context, tempFile, summary.fileName)
             if (!savedOk) {
-                return BackupExportSummary(false, "Could not save backup file to Downloads")
+                return@withLock BackupExportSummary(false, "Could not save backup file to Downloads")
             }
             summary.copy(
                 success = true,
@@ -513,17 +517,25 @@ object BackupRestoreManager {
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, contentValues)
                     ?: return false
 
-                resolver.openOutputStream(uri)?.use { out ->
-                    BufferedInputStream(FileInputStream(sourceFile)).use { input ->
-                        input.copyTo(out, bufferSize = 64 * 1024)
+                try {
+                    resolver.openOutputStream(uri)?.use { out ->
+                        BufferedInputStream(FileInputStream(sourceFile)).use { input ->
+                            input.copyTo(out, bufferSize = 64 * 1024)
+                        }
+                        out.flush()
+                    } ?: run {
+                        runCatching { resolver.delete(uri, null, null) }
+                        return false
                     }
-                    out.flush()
-                } ?: return false
 
-                contentValues.clear()
-                contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
-                resolver.update(uri, contentValues, null, null)
-                true
+                    contentValues.clear()
+                    contentValues.put(MediaStore.MediaColumns.IS_PENDING, 0)
+                    resolver.update(uri, contentValues, null, null)
+                    true
+                } catch (t: Throwable) {
+                    runCatching { resolver.delete(uri, null, null) }
+                    throw t
+                }
             } else {
                 val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
                 downloadsDir.mkdirs()
@@ -547,15 +559,15 @@ object BackupRestoreManager {
     suspend fun shareBackupFile(
         context: Context,
         repository: ParkingRepository
-    ): BackupExportSummary {
-        return try {
+    ): BackupExportSummary = backupMutex.withLock {
+        try {
             val backupDir = File(context.cacheDir, "backups").apply { mkdirs() }
             val fileName = generateDefaultBackupFileName()
             val cacheFile = File(backupDir, fileName)
             val summary = BufferedOutputStream(FileOutputStream(cacheFile)).use { out ->
                 writeBackupJsonToStream(context, repository, out)
             }
-            if (!summary.success) return summary
+            if (!summary.success) return@withLock summary
 
             val uri = FileProvider.getUriForFile(
                 context,
@@ -592,26 +604,30 @@ object BackupRestoreManager {
         repository: ParkingRepository,
         sourceUri: Uri,
         mergeHistory: Boolean = false
-    ): BackupRestoreSummary {
-        return try {
+    ): BackupRestoreSummary = backupMutex.withLock {
+        try {
             val rawStream = context.contentResolver.openInputStream(sourceUri)
-                ?: return BackupRestoreSummary(
+                ?: return@withLock BackupRestoreSummary(
                     success = false,
                     message = "Could not read selected backup file"
                 )
             val buffered = BufferedInputStream(rawStream, 64 * 1024)
-            buffered.mark(4)
-            val b0 = buffered.read()
-            val b1 = buffered.read()
-            buffered.reset()
-
-            val effectiveStream: InputStream = if (b0 == 0x1f && b1 == 0x8b) {
-                GZIPInputStream(buffered)
-            } else {
-                buffered
+            val effectiveStream: InputStream = try {
+                buffered.mark(4)
+                val b0 = buffered.read()
+                val b1 = buffered.read()
+                buffered.reset()
+                if (b0 == 0x1f && b1 == 0x8b) {
+                    GZIPInputStream(buffered)
+                } else {
+                    buffered
+                }
+            } catch (t: Throwable) {
+                runCatching { buffered.close() }
+                throw t
             }
             effectiveStream.use { stream ->
-                importBackupFromStream(
+                importBackupFromStreamUnlocked(
                     context = context,
                     repository = repository,
                     inputStream = stream,
@@ -634,12 +650,12 @@ object BackupRestoreManager {
         repository: ParkingRepository,
         jsonString: String,
         mergeHistory: Boolean = false
-    ): BackupRestoreSummary {
+    ): BackupRestoreSummary = backupMutex.withLock {
         val trimmed = jsonString.trim()
         if (trimmed.isEmpty()) {
-            return BackupRestoreSummary(false, "Backup file is empty")
+            return@withLock BackupRestoreSummary(false, "Backup file is empty")
         }
-        return importBackupFromStream(
+        importBackupFromStreamUnlocked(
             context = context,
             repository = repository,
             inputStream = trimmed.byteInputStream(Charsets.UTF_8),
@@ -656,13 +672,37 @@ object BackupRestoreManager {
         repository: ParkingRepository,
         inputStream: InputStream,
         mergeHistory: Boolean = false
+    ): BackupRestoreSummary = backupMutex.withLock {
+        importBackupFromStreamUnlocked(
+            context = context,
+            repository = repository,
+            inputStream = inputStream,
+            mergeHistory = mergeHistory
+        )
+    }
+
+    private sealed class StagedPrefValue {
+        data class BoolVal(val v: Boolean) : StagedPrefValue()
+        data class IntVal(val v: Int) : StagedPrefValue()
+        data class LongVal(val v: Long) : StagedPrefValue()
+        data class FloatVal(val v: Float) : StagedPrefValue()
+        data class StringVal(val v: String) : StagedPrefValue()
+        data class StringSetVal(val v: Set<String>) : StagedPrefValue()
+    }
+
+    private suspend fun importBackupFromStreamUnlocked(
+        context: Context,
+        repository: ParkingRepository,
+        inputStream: InputStream,
+        mergeHistory: Boolean
     ): BackupRestoreSummary {
+        val createdPhotoFiles = mutableListOf<File>()
         return try {
             var format = ""
             var hasPrefs = false
             var hasSpots = false
-            var settingsRestored = 0
             var photosRestored = 0
+            val stagedPrefs = linkedMapOf<String, LinkedHashMap<String, StagedPrefValue>>()
             val spotsList = mutableListOf<ParkingSpot>()
             val devicesList = mutableListOf<BluetoothCarDevice>()
 
@@ -679,7 +719,7 @@ object BackupRestoreManager {
                     "preferences" -> {
                         if (reader.peek() == JsonToken.BEGIN_OBJECT) {
                             hasPrefs = true
-                            settingsRestored += parseAndRestorePreferences(context, reader)
+                            parsePreferencesStaged(reader, stagedPrefs)
                         } else {
                             reader.skipValue()
                         }
@@ -687,7 +727,7 @@ object BackupRestoreManager {
                     "parkingSpots" -> {
                         if (reader.peek() == JsonToken.BEGIN_ARRAY) {
                             hasSpots = true
-                            val (parsedSpots, restoredPhotos) = parseParkingSpotsArray(context, reader)
+                            val (parsedSpots, restoredPhotos) = parseParkingSpotsArray(context, reader, createdPhotoFiles)
                             spotsList.addAll(parsedSpots)
                             photosRestored += restoredPhotos
                         } else {
@@ -707,16 +747,26 @@ object BackupRestoreManager {
             reader.endObject()
 
             if (format != BACKUP_FORMAT_ID && !hasPrefs && !hasSpots) {
+                createdPhotoFiles.forEach { runCatching { it.delete() } }
                 return BackupRestoreSummary(
                     success = false,
                     message = "Unrecognized backup file format"
                 )
             }
 
-            repository.restoreBackupData(
+            val idMap = repository.restoreBackupData(
                 spots = spotsList,
                 devices = devicesList,
                 mergeWithExisting = mergeHistory
+            )
+
+            // Commit staged preferences ONLY after the JSON parsed cleanly and DB restore succeeded,
+            // remapping spot-ID-indexed preferences (pinned_spot_ids, max_dist_spot_*) using idMap.
+            val settingsRestored = commitStagedPreferences(
+                context = context,
+                stagedPrefs = stagedPrefs,
+                spotIdMap = idMap,
+                mergeHistory = mergeHistory
             )
 
             BackupRestoreSummary(
@@ -728,6 +778,7 @@ object BackupRestoreManager {
                 devicesRestored = devicesList.size
             )
         } catch (e: Exception) {
+            createdPhotoFiles.forEach { runCatching { it.delete() } }
             BackupRestoreSummary(
                 success = false,
                 message = e.localizedMessage ?: "Failed to restore backup file"
@@ -735,8 +786,10 @@ object BackupRestoreManager {
         }
     }
 
-    private fun parseAndRestorePreferences(context: Context, reader: JsonReader): Int {
-        var count = 0
+    private fun parsePreferencesStaged(
+        reader: JsonReader,
+        outStaged: MutableMap<String, LinkedHashMap<String, StagedPrefValue>>
+    ) {
         reader.beginObject()
         while (reader.hasNext()) {
             val prefFileName = reader.nextName()
@@ -744,8 +797,7 @@ object BackupRestoreManager {
                 reader.skipValue()
                 continue
             }
-            val prefs = context.getSharedPreferences(prefFileName, Context.MODE_PRIVATE)
-            val editor = prefs.edit()
+            val fileMap = outStaged.getOrPut(prefFileName) { linkedMapOf() }
             reader.beginObject()
             while (reader.hasNext()) {
                 val key = reader.nextName()
@@ -792,76 +844,144 @@ object BackupRestoreManager {
                         }
                         reader.endObject()
                         when (entryType) {
-                            "boolean" -> if (boolVal != null) {
-                                editor.putBoolean(key, boolVal)
-                                count++
-                            }
+                            "boolean" -> if (boolVal != null) fileMap[key] = StagedPrefValue.BoolVal(boolVal)
                             "int" -> {
                                 val v = longVal?.toInt() ?: doubleVal?.toInt()
-                                if (v != null) {
-                                    editor.putInt(key, v)
-                                    count++
-                                }
+                                if (v != null) fileMap[key] = StagedPrefValue.IntVal(v)
                             }
                             "long" -> {
                                 val v = longVal ?: doubleVal?.toLong()
-                                if (v != null) {
-                                    editor.putLong(key, v)
-                                    count++
-                                }
+                                if (v != null) fileMap[key] = StagedPrefValue.LongVal(v)
                             }
                             "float" -> {
                                 val v = doubleVal?.toFloat() ?: longVal?.toFloat()
-                                if (v != null) {
-                                    editor.putFloat(key, v)
-                                    count++
-                                }
+                                if (v != null) fileMap[key] = StagedPrefValue.FloatVal(v)
                             }
-                            "string" -> if (strVal != null) {
-                                editor.putString(key, strVal)
-                                count++
-                            }
-                            "string_set" -> if (setVal != null) {
-                                editor.putStringSet(key, setVal)
-                                count++
-                            }
+                            "string" -> if (strVal != null) fileMap[key] = StagedPrefValue.StringVal(strVal)
+                            "string_set" -> if (setVal != null) fileMap[key] = StagedPrefValue.StringSetVal(setVal)
                         }
                     }
-                    JsonToken.BOOLEAN -> {
-                        editor.putBoolean(key, reader.nextBoolean())
-                        count++
-                    }
+                    JsonToken.BOOLEAN -> fileMap[key] = StagedPrefValue.BoolVal(reader.nextBoolean())
                     JsonToken.NUMBER -> {
                         val rawNum = reader.nextString()
                         val asLong = rawNum.toLongOrNull()
                         if (asLong != null && asLong in Int.MIN_VALUE..Int.MAX_VALUE) {
-                            editor.putInt(key, asLong.toInt())
-                            count++
+                            fileMap[key] = StagedPrefValue.IntVal(asLong.toInt())
                         } else if (asLong != null) {
-                            editor.putLong(key, asLong)
-                            count++
+                            fileMap[key] = StagedPrefValue.LongVal(asLong)
                         } else {
-                            rawNum.toFloatOrNull()?.let {
-                                editor.putFloat(key, it)
-                                count++
-                            }
+                            rawNum.toFloatOrNull()?.let { fileMap[key] = StagedPrefValue.FloatVal(it) }
                         }
                     }
-                    JsonToken.STRING -> {
-                        editor.putString(key, reader.nextString())
-                        count++
-                    }
+                    JsonToken.STRING -> fileMap[key] = StagedPrefValue.StringVal(reader.nextString())
                     else -> reader.skipValue()
                 }
             }
             reader.endObject()
-            editor.commit()
         }
         reader.endObject()
+    }
+
+    private fun commitStagedPreferences(
+        context: Context,
+        stagedPrefs: Map<String, Map<String, StagedPrefValue>>,
+        spotIdMap: Map<Long, Long>,
+        mergeHistory: Boolean
+    ): Int {
+        var count = 0
+        for ((prefFileName, entries) in stagedPrefs) {
+            val prefs = context.getSharedPreferences(prefFileName, Context.MODE_PRIVATE)
+            val editor = prefs.edit()
+            val isMainPrefs = prefFileName == "pixel_parking_prefs"
+
+            // In replace mode, clear stale max_dist_spot_* keys before writing remapped ones
+            if (isMainPrefs && !mergeHistory) {
+                prefs.all.keys
+                    .filter { it.startsWith("max_dist_spot_") }
+                    .forEach { editor.remove(it) }
+            }
+
+            for ((key, value) in entries) {
+                if (isMainPrefs && key == "pinned_spot_ids" && value is StagedPrefValue.StringSetVal) {
+                    val remapped = value.v.mapNotNull { idStr ->
+                        val oldId = idStr.toLongOrNull()
+                        if (oldId != null) {
+                            (spotIdMap[oldId] ?: oldId).toString()
+                        } else {
+                            idStr
+                        }
+                    }.toMutableSet()
+                    if (mergeHistory) {
+                        val existingPinned = prefs.getStringSet("pinned_spot_ids", emptySet()).orEmpty()
+                        remapped.addAll(existingPinned)
+                    }
+                    editor.putStringSet(key, remapped)
+                    count++
+                    continue
+                }
+
+                if (isMainPrefs && key.startsWith("max_dist_spot_")) {
+                    val oldId = key.removePrefix("max_dist_spot_").toLongOrNull()
+                    val targetKey = if (oldId != null && spotIdMap.containsKey(oldId)) {
+                        "max_dist_spot_${spotIdMap[oldId]}"
+                    } else {
+                        key
+                    }
+                    when (value) {
+                        is StagedPrefValue.FloatVal -> {
+                            editor.putFloat(targetKey, value.v)
+                            count++
+                        }
+                        is StagedPrefValue.IntVal -> {
+                            editor.putFloat(targetKey, value.v.toFloat())
+                            count++
+                        }
+                        is StagedPrefValue.LongVal -> {
+                            editor.putFloat(targetKey, value.v.toFloat())
+                            count++
+                        }
+                        else -> Unit
+                    }
+                    continue
+                }
+
+                when (value) {
+                    is StagedPrefValue.BoolVal -> {
+                        editor.putBoolean(key, value.v)
+                        count++
+                    }
+                    is StagedPrefValue.IntVal -> {
+                        editor.putInt(key, value.v)
+                        count++
+                    }
+                    is StagedPrefValue.LongVal -> {
+                        editor.putLong(key, value.v)
+                        count++
+                    }
+                    is StagedPrefValue.FloatVal -> {
+                        editor.putFloat(key, value.v)
+                        count++
+                    }
+                    is StagedPrefValue.StringVal -> {
+                        editor.putString(key, value.v)
+                        count++
+                    }
+                    is StagedPrefValue.StringSetVal -> {
+                        editor.putStringSet(key, value.v)
+                        count++
+                    }
+                }
+            }
+            editor.commit()
+        }
         return count
     }
 
-    private fun parseParkingSpotsArray(context: Context, reader: JsonReader): Pair<List<ParkingSpot>, Int> {
+    private fun parseParkingSpotsArray(
+        context: Context,
+        reader: JsonReader,
+        createdPhotoFiles: MutableList<File>
+    ): Pair<List<ParkingSpot>, Int> {
         val spots = mutableListOf<ParkingSpot>()
         var restoredPhotosCount = 0
         var spotIndex = 0
@@ -963,7 +1083,8 @@ object BackupRestoreManager {
                         rawPhotoUri = record.uri,
                         photoBase64 = record.base64,
                         photoExt = record.ext,
-                        expectedSha256 = record.sha256
+                        expectedSha256 = record.sha256,
+                        createdPhotoFiles = createdPhotoFiles
                     )
                     if (!restoredUri.isNullOrBlank()) {
                         restoredList.add(restoredUri)
@@ -982,7 +1103,8 @@ object BackupRestoreManager {
                     rawPhotoUri = singleRawUri,
                     photoBase64 = photoBase64,
                     photoExt = photoExt,
-                    expectedSha256 = photoSha256
+                    expectedSha256 = photoSha256,
+                    createdPhotoFiles = createdPhotoFiles
                 )
                 if (photoWasRestored) {
                     restoredPhotosCount++
@@ -1250,7 +1372,8 @@ object BackupRestoreManager {
         rawPhotoUri: String?,
         photoBase64: String?,
         photoExt: String?,
-        expectedSha256: String?
+        expectedSha256: String?,
+        createdPhotoFiles: MutableList<File>
     ): Pair<String?, Boolean> {
         if (rawPhotoUri.isNullOrBlank() && photoBase64.isNullOrBlank()) return Pair(null, false)
 
@@ -1280,7 +1403,11 @@ object BackupRestoreManager {
                 if (bytes.isNotEmpty()) {
                     val actualHash = sha256Hex(bytes)
                     if (!expectedSha256.isNullOrBlank() && !actualHash.equals(expectedSha256, ignoreCase = true)) {
-                        // Still write if image bytes are non-empty, or fail gracefully
+                        android.util.Log.w(
+                            "BackupRestoreManager",
+                            "Skipping corrupted backup photo for spot=$spotId (SHA-256 mismatch)"
+                        )
+                        return Pair(null, false)
                     }
                     val safeExt = when (photoExt?.lowercase(Locale.US)) {
                         "png" -> "png"
@@ -1294,11 +1421,13 @@ object BackupRestoreManager {
                     val outFile = File(photosDir, fileName)
                     val canonicalDir = photosDir.canonicalPath + File.separator
                     if (outFile.canonicalPath.startsWith(canonicalDir)) {
+                        val existedBefore = outFile.exists()
                         BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
                             bos.write(bytes)
                             bos.flush()
                         }
                         if (outFile.exists() && outFile.length() == bytes.size.toLong()) {
+                            if (!existedBefore) createdPhotoFiles.add(outFile)
                             return Pair(Uri.fromFile(outFile).toString(), true)
                         }
                     }
@@ -1319,10 +1448,12 @@ object BackupRestoreManager {
                         val (_, ext) = detectImageMimeAndExtension(bytes, rawPhotoUri)
                         val photosDir = File(context.filesDir, SpotPhotoStorage.PHOTOS_DIR).apply { mkdirs() }
                         val outFile = File(photosDir, "restored_spot_${spotId.coerceAtLeast(0L)}_${spotIndex}_${sha256Hex(bytes).take(10)}.$ext")
+                        val existedBefore = outFile.exists()
                         BufferedOutputStream(FileOutputStream(outFile)).use { bos ->
                             bos.write(bytes)
                             bos.flush()
                         }
+                        if (!existedBefore) createdPhotoFiles.add(outFile)
                         return Pair(Uri.fromFile(outFile).toString(), true)
                     }
                 }

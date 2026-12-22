@@ -3,6 +3,7 @@ package com.example.util
 import android.content.Context
 import android.media.AudioAttributes
 import android.media.MediaPlayer
+import android.media.Ringtone
 import android.media.RingtoneManager
 import android.net.Uri
 import android.os.Build
@@ -22,6 +23,8 @@ object AlarmSoundHelper {
     private const val KEY_ALARM_URI = "timer_alarm_sound_uri"
 
     private var mediaPlayer: MediaPlayer? = null
+    private var activeRingtone: Ringtone? = null
+    @Volatile
     private var isPlaying = false
     private var previewJob: Job? = null
 
@@ -54,13 +57,29 @@ object AlarmSoundHelper {
         }
     }
 
+    private fun startAlarmVibration(context: Context) {
+        val vibrator = HapticHelper.getVibrator(context)
+        if (vibrator != null && vibrator.hasVibrator()) {
+            val timings = longArrayOf(0, 700, 300, 700, 300, 1000)
+            val amplitudes = intArrayOf(0, 255, 0, 255, 0, 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, 1))
+            } else {
+                @Suppress("DEPRECATION")
+                vibrator.vibrate(timings, 1)
+            }
+        }
+    }
+
     @Synchronized
     fun playAlarm(context: Context) {
         stopAlarm(context)
+        val appContext = context.applicationContext
+        var mp: MediaPlayer? = null
         try {
-            val alarmUri = getAlarmUri(context)
-            mediaPlayer = MediaPlayer().apply {
-                setDataSource(context, alarmUri)
+            val alarmUri = getAlarmUri(appContext)
+            mp = MediaPlayer().apply {
+                setDataSource(appContext, alarmUri)
                 setAudioAttributes(
                     AudioAttributes.Builder()
                         .setUsage(AudioAttributes.USAGE_ALARM)
@@ -71,30 +90,28 @@ object AlarmSoundHelper {
                 prepare()
                 start()
             }
+            mediaPlayer = mp
             isPlaying = true
-
-            // Trigger distinct alarm vibration pattern
-            val vibrator = HapticHelper.getVibrator(context)
-            if (vibrator != null && vibrator.hasVibrator()) {
-                val timings = longArrayOf(0, 700, 300, 700, 300, 1000)
-                val amplitudes = intArrayOf(0, 255, 0, 255, 0, 0)
-                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-                    vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, 1))
-                } else {
-                    @Suppress("DEPRECATION")
-                    vibrator.vibrate(timings, 1)
-                }
-            }
+            startAlarmVibration(appContext)
         } catch (e: Exception) {
+            runCatching { mp?.release() }
+            mediaPlayer = null
             Log.e(TAG, "Failed playing alarm with MediaPlayer, trying Ringtone fallback", e)
             try {
-                val ringtone = RingtoneManager.getRingtone(context, getAlarmUri(context))
-                ringtone?.audioAttributes = AudioAttributes.Builder()
-                    .setUsage(AudioAttributes.USAGE_ALARM)
-                    .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
-                    .build()
-                ringtone?.play()
-                isPlaying = true
+                val ringtone = RingtoneManager.getRingtone(appContext, getAlarmUri(appContext))
+                if (ringtone != null) {
+                    ringtone.audioAttributes = AudioAttributes.Builder()
+                        .setUsage(AudioAttributes.USAGE_ALARM)
+                        .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                        .build()
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                        ringtone.isLooping = true
+                    }
+                    ringtone.play()
+                    activeRingtone = ringtone
+                    isPlaying = true
+                    startAlarmVibration(appContext)
+                }
             } catch (ex: Exception) {
                 Log.e(TAG, "Ringtone fallback failed", ex)
             }
@@ -117,6 +134,18 @@ object AlarmSoundHelper {
             Log.e(TAG, "Error stopping mediaPlayer", e)
         } finally {
             mediaPlayer = null
+        }
+
+        try {
+            activeRingtone?.let {
+                if (it.isPlaying) {
+                    it.stop()
+                }
+            }
+        } catch (e: Exception) {
+            Log.e(TAG, "Error stopping activeRingtone", e)
+        } finally {
+            activeRingtone = null
             isPlaying = false
         }
 

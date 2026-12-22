@@ -173,7 +173,9 @@ val copyWearReleaseApkToAssets = tasks.register("copyWearReleaseApkToAssets") {
       file("${rootDir}/wear/build/outputs/apk/release/wear-release.apk"),
       file("${rootDir}/wear/build/outputs/apk/debug/wear-debug.apk")
     )
-    val src = candidates.firstOrNull { it.exists() && it.length() > 0 }
+    val src = candidates
+      .filter { it.exists() && it.length() > 0 }
+      .maxByOrNull { it.lastModified() }
     if (src != null) {
       val targetDir = file("src/main/assets")
       targetDir.mkdirs()

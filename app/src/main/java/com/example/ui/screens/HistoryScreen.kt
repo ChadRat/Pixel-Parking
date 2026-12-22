@@ -58,6 +58,7 @@ import androidx.compose.material.icons.filled.NearMe
 import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Share
+import androidx.compose.material.icons.filled.TwoWheeler
 import androidx.compose.material.icons.outlined.PushPin
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
@@ -158,10 +159,9 @@ fun HistoryScreen(
         label = "search_button_rotation"
     )
     var showClearDialog by remember { mutableStateOf(false) }
-    var editingSpot by remember { mutableStateOf<ParkingSpot?>(null) }
+    var editingSpotId by remember { mutableStateOf<Long?>(null) }
 
     val pinnedSpotIds by viewModel.pinnedSpotIds.collectAsStateWithLifecycle()
-    val isDevFunWalkAwayIcon by viewModel.isDevFunWalkAwayIcon.collectAsStateWithLifecycle()
 
     val filteredSpots = remember(spots, searchQuery, pinnedSpotIds) {
         spots.filter {
@@ -175,7 +175,14 @@ fun HistoryScreen(
         )
     }
 
-    val isSheetOpen = editingSpot != null
+    val currentEditingSpot = remember(editingSpotId, spots) {
+        editingSpotId?.let { id -> spots.firstOrNull { it.id == id } }
+    }
+    LaunchedEffect(editingSpotId, currentEditingSpot) {
+        if (editingSpotId != null && currentEditingSpot == null) {
+            editingSpotId = null
+        }
+    }
     val carBadgeStyle by viewModel.carBadgeStyle.collectAsState()
     val capyVariant by viewModel.capyVariant.collectAsState()
     val isTimerRunning by viewModel.timerIsRunning.collectAsStateWithLifecycle()
@@ -229,7 +236,7 @@ fun HistoryScreen(
                         )
                         Text(
                             text = if (searchQuery.isNotBlank()) {
-                                "${filteredSpots.size} spots found"
+                                if (isGreek) "${filteredSpots.size} θέσεις βρέθηκαν" else "${filteredSpots.size} spots found"
                             } else {
                                 "${spots.size} ${strings.historySubtitle}"
                             },
@@ -373,14 +380,18 @@ fun HistoryScreen(
                 ) {
                     Column(horizontalAlignment = Alignment.CenterHorizontally) {
                         Icon(
-                            imageVector = Icons.Default.DirectionsCar,
+                            imageVector = if (strings.vehicleType.isMotorcycleOnly) Icons.Default.TwoWheeler else Icons.Default.DirectionsCar,
                             contentDescription = null,
                             tint = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.5f),
                             modifier = Modifier.size(52.dp)
                         )
                         Spacer(modifier = Modifier.height(10.dp))
                         Text(
-                            text = if (searchQuery.isNotBlank()) "No spots match '$searchQuery'" else strings.noSpotsSubtitle,
+                            text = if (searchQuery.isNotBlank()) {
+                                if (isGreek) "Δεν βρέθηκαν θέσεις για '$searchQuery'" else "No spots match '$searchQuery'"
+                            } else {
+                                strings.noSpotsSubtitle
+                            },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.Medium,
                             color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -398,7 +409,7 @@ fun HistoryScreen(
                     onNavigateMaps = { viewModel.openGoogleMapsNavigation(context, spot) },
                     onNavigateCompass = { viewModel.setActiveNavigationTarget(spot) },
                     onShare = { viewModel.shareParkingLocation(context, spot, linkOnly = true) },
-                    onEdit = { editingSpot = spot },
+                    onEdit = { editingSpotId = spot.id },
                     onDelete = { viewModel.deleteSpot(spot.id) }
                 )
             }
@@ -441,7 +452,6 @@ fun HistoryScreen(
     }
 
     // Comprehensive Edit Spot Dialog
-    val currentEditingSpot = editingSpot
     if (currentEditingSpot != null) {
         EditSpotDialog(
             initialSpot = currentEditingSpot,
@@ -452,7 +462,7 @@ fun HistoryScreen(
             isTimerOpen = showTimerDialog,
             viewModel = viewModel,
             onOpenTimer = { viewModel.openParkingTimer() },
-            onDismiss = { editingSpot = null },
+            onDismiss = { editingSpotId = null },
             onSave = { name, floor, note, customLat, customLng, customAddress, photoUri ->
                 viewModel.updateHistorySpot(
                     id = currentEditingSpot.id,
@@ -465,7 +475,7 @@ fun HistoryScreen(
                     photoUri = photoUri,
                     updatePhoto = true
                 )
-                editingSpot = null
+                editingSpotId = null
             },
             onRefreshGps = { viewModel.refreshCurrentLocation() },
             showHistoryNavigationActions = true,
@@ -480,12 +490,14 @@ fun HistoryScreen(
                 )
             },
             onNavigateWaypoint = {
-                viewModel.setActiveNavigationTarget(currentEditingSpot)
-                editingSpot = null
+                val latestSpot = spots.firstOrNull { it.id == currentEditingSpot.id } ?: currentEditingSpot
+                viewModel.setActiveNavigationTarget(latestSpot)
+                editingSpotId = null
             },
             onNavigateMaps = {
-                viewModel.openGoogleMapsNavigation(context, currentEditingSpot)
-                editingSpot = null
+                val latestSpot = spots.firstOrNull { it.id == currentEditingSpot.id } ?: currentEditingSpot
+                viewModel.openGoogleMapsNavigation(context, latestSpot)
+                editingSpotId = null
             }
         )
     }
@@ -493,8 +505,12 @@ fun HistoryScreen(
     if (showClearDialog) {
         var confirmationInput by remember { mutableStateOf("") }
         var deletePinned by remember { mutableStateOf(false) }
-        val isConfirmed = confirmationInput.trim().equals("DELETE", ignoreCase = true)
-        val pinnedCount = pinnedSpotIds.size
+        val trimmedConfirmation = confirmationInput.trim()
+        val isConfirmed = trimmedConfirmation.equals("DELETE", ignoreCase = true) ||
+            (isGreek && trimmedConfirmation.equals("ΔΙΑΓΡΑΦΗ", ignoreCase = true))
+        val pinnedCount = remember(spots, pinnedSpotIds) {
+            spots.count { pinnedSpotIds.contains(it.id) }
+        }
 
         AlertDialog(
             onDismissRequest = { showClearDialog = false },
@@ -542,16 +558,24 @@ fun HistoryScreen(
                                 Spacer(modifier = Modifier.width(10.dp))
                                 Column {
                                     Text(
-                                        text = "Delete pinned entries as well",
+                                        text = if (isGreek) "Διαγραφή και των καρφιτσωμένων" else "Delete pinned entries as well",
                                         fontWeight = FontWeight.SemiBold,
                                         fontSize = 14.sp,
                                         color = MaterialTheme.colorScheme.onSurface
                                     )
                                     Text(
                                         text = if (deletePinned) {
-                                            if (pinnedCount > 0) "All $pinnedCount pinned spot(s) will also be deleted" else "Pinned spots will also be deleted"
+                                            if (isGreek) {
+                                                if (pinnedCount > 0) "Θα διαγραφούν και οι $pinnedCount καρφιτσωμένες θέσεις" else "Θα διαγραφούν και οι καρφιτσωμένες θέσεις"
+                                            } else {
+                                                if (pinnedCount > 0) "All $pinnedCount pinned spot(s) will also be deleted" else "Pinned spots will also be deleted"
+                                            }
                                         } else {
-                                            if (pinnedCount > 0) "$pinnedCount pinned spot(s) will be preserved" else "Preserves any pinned spots"
+                                            if (isGreek) {
+                                                if (pinnedCount > 0) "Θα διατηρηθούν $pinnedCount καρφιτσωμένες θέσεις" else "Διατηρεί τυχόν καρφιτσωμένες θέσεις"
+                                            } else {
+                                                if (pinnedCount > 0) "$pinnedCount pinned spot(s) will be preserved" else "Preserves any pinned spots"
+                                            }
                                         },
                                         fontSize = 12.sp,
                                         color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -569,7 +593,7 @@ fun HistoryScreen(
                     // Confirmation Text Box Requirement: type DELETE
                     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Text(
-                            text = "Type DELETE to confirm:",
+                            text = if (isGreek) "Πληκτρολογήστε DELETE για επιβεβαίωση:" else "Type DELETE to confirm:",
                             fontWeight = FontWeight.Medium,
                             fontSize = 13.sp,
                             color = MaterialTheme.colorScheme.onSurface
@@ -848,6 +872,7 @@ fun SwipeableHistorySpotRow(
                         scaleY = s
                         translationX = -(1f - p) * 14f
                     }
+                    .clip(RoundedCornerShape(16.dp))
                     .clickable(enabled = openSide == 1) {
                         if (currentOffsetXState.floatValue > maxRightSwipePx * 0.4f) {
                             animateOffsetTo(0f)
@@ -892,6 +917,7 @@ fun SwipeableHistorySpotRow(
                     color = if (isPinned) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable(enabled = actionsEnabled) {
                             if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
                                 animateOffsetTo(0f)
@@ -915,6 +941,7 @@ fun SwipeableHistorySpotRow(
                     color = MaterialTheme.colorScheme.surfaceContainerHigh,
                     modifier = Modifier
                         .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable(enabled = actionsEnabled) {
                             if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
                                 animateOffsetTo(0f)
@@ -938,6 +965,7 @@ fun SwipeableHistorySpotRow(
                     color = MaterialTheme.colorScheme.primaryContainer,
                     modifier = Modifier
                         .size(44.dp)
+                        .clip(RoundedCornerShape(16.dp))
                         .clickable(enabled = actionsEnabled) {
                             if (currentOffsetXState.floatValue < -maxLeftSwipePx * 0.35f) {
                                 animateOffsetTo(0f)
@@ -1065,7 +1093,7 @@ fun HistorySpotCardContent(
                         )
                     } else {
                         Icon(
-                            imageVector = Icons.Default.DirectionsCar,
+                            imageVector = if (strings.vehicleType.isMotorcycleOnly) Icons.Default.TwoWheeler else Icons.Default.DirectionsCar,
                             contentDescription = null,
                             tint = if (spot.isActive) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurface,
                             modifier = Modifier.size(20.dp)

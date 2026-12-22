@@ -27,6 +27,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -133,6 +134,11 @@ fun WearGoogleMapsButton(
 
     // Effective mode: manual override takes priority, otherwise auto-detect based on proximity (isVeryClose)
     val isFoundCarMode = manualModeOverride ?: isVeryClose
+    val latestIsFoundCarMode by rememberUpdatedState(isFoundCarMode)
+    val latestHasActiveTarget by rememberUpdatedState(hasActiveTarget)
+    val latestLat by rememberUpdatedState(latitude)
+    val latestLng by rememberUpdatedState(longitude)
+    val latestOnMarkCarFound by rememberUpdatedState(onMarkCarFound)
 
     val progress = scrollProgress.coerceIn(0f, 1f)
     // Slower, gentler reveal curve (duration extended via cubic-bezier / ease-out)
@@ -172,18 +178,18 @@ fun WearGoogleMapsButton(
             .scale(pressScale)
             .clip(PixelWatchBowlShape)
             .background(currentContainerColor)
-            .pointerInput(hasActiveTarget, latitude, longitude, isFoundCarMode) {
+            .pointerInput(Unit) {
                 detectTapGestures(
                     onPress = {
                         isPressedDown = true
                         var holdToggled = false
+                        val pressedMode = latestIsFoundCarMode
 
                         val holdJob = coroutineScope.launch {
                             delay(500)
                             // 500ms hold elapsed -> toggle mode manually with strong haptics
                             holdToggled = true
-                            val newMode = !isFoundCarMode
-                            manualModeOverride = newMode
+                            manualModeOverride = !pressedMode
 
                             try {
                                 hapticFeedback.performHapticFeedback(HapticFeedbackType.LongPress)
@@ -191,21 +197,24 @@ fun WearGoogleMapsButton(
                             } catch (_: Exception) {}
                         }
 
-                        val released = tryAwaitRelease()
-                        isPressedDown = false
-                        holdJob.cancel()
+                        val released = try {
+                            tryAwaitRelease()
+                        } finally {
+                            isPressedDown = false
+                            holdJob.cancel()
+                        }
 
                         if (released && !holdToggled) {
                             // Quick tap released (< 500ms)
                             WearHapticHelper.performClickHaptic(context)
-                            if (isFoundCarMode) {
+                            if (pressedMode) {
                                 // Mark car as found with strong celebration haptic feedback
                                 WearHapticHelper.performCarFoundHaptic(context)
-                                onMarkCarFound()
+                                latestOnMarkCarFound()
                             } else {
                                 // Launch Google Maps
-                                if (hasActiveTarget && latitude != 0.0 && longitude != 0.0) {
-                                    launchGoogleMaps(context, latitude, longitude)
+                                if (latestHasActiveTarget && (latestLat != 0.0 || latestLng != 0.0)) {
+                                    launchGoogleMaps(context, latestLat, latestLng)
                                 } else {
                                     Toast.makeText(context, "No parking coordinates synced", Toast.LENGTH_SHORT).show()
                                 }

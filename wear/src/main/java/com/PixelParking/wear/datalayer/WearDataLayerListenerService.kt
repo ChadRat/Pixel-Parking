@@ -77,8 +77,9 @@ class WearDataLayerListenerService : WearableListenerService() {
         } else if (messageEvent.path == PATH_CONFIG) {
             try {
                 val payload = String(messageEvent.data, Charsets.UTF_8)
-                val crownOnRight = payload == "1" || payload.equals("true", ignoreCase = true)
-                Log.d(TAG, "Instant crown config message received: crownOnRight=$crownOnRight")
+                val token = payload.substringBefore(",").trim()
+                val crownOnRight = token == "1" || token.equals("true", ignoreCase = true)
+                Log.d(TAG, "Instant crown config message received: crownOnRight=$crownOnRight (raw=$payload)")
                 WearParkingStateHolder.getInstance(applicationContext)
                     .updateCrownPosition(crownOnRight)
             } catch (e: Exception) {

@@ -148,25 +148,33 @@ class AdaptiveWaypointHapticScheduler(private val context: Context) {
         event: HapticPatternEvent,
         distance: Float
     ) {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) {
+            playStandardWaveformPattern(vib, event, distance)
+            return
+        }
 
         val composition = VibrationEffect.startComposition()
+        var addedCount = 0
+        fun addPrim(id: Int, scale: Float, delayMs: Int) {
+            composition.addPrimitive(id, scale, delayMs)
+            addedCount++
+        }
 
         when (event) {
             HapticPatternEvent.BEARING_LOCK -> {
                 // Maximum strength double pulse burst for target alignment lock
                 if (hardwareProfile.supportsQuickRisePrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsSpinPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 0)
                 } else if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsThudPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 10)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 10)
                 } else if (hardwareProfile.supportsTickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 1.0f, 10)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_TICK, 1.0f, 10)
                 }
             }
 
@@ -174,59 +182,63 @@ class AdaptiveWaypointHapticScheduler(private val context: Context) {
                 // High-power LRA pulse with intensity between 0.85 and 1.0
                 val intensity = (1.0f - (distance / 100f).coerceIn(0f, 0.15f)).coerceIn(0.85f, 1.0f)
                 if (hardwareProfile.supportsQuickRisePrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, intensity, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, intensity, 0)
                 }
                 if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, intensity, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, intensity, 0)
                 } else if (hardwareProfile.supportsTickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, intensity, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_TICK, intensity, 0)
                 }
             }
 
             HapticPatternEvent.ARRIVAL_GEIGER -> {
                 // Maximum power arrival swarm (multi-stage heavy primitives)
                 if (hardwareProfile.supportsQuickRisePrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsThudPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 10)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 10)
                 }
                 if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 20)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 20)
                 }
             }
 
             HapticPatternEvent.CARDINAL_TICK -> {
                 if (hardwareProfile.supportsThudPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                 } else if (hardwareProfile.supportsTickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_TICK, 1.0f, 0)
                 }
             }
 
             HapticPatternEvent.CONFIRMATION -> {
                 if (hardwareProfile.supportsQuickRisePrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsClickPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                 }
                 if (hardwareProfile.supportsSpinPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 15)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 15)
                 }
                 if (hardwareProfile.supportsThudPrimitive) {
-                    composition.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 30)
+                    addPrim(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 30)
                 }
             }
         }
 
-        vib.vibrate(composition.compose())
+        if (addedCount == 0) {
+            playStandardWaveformPattern(vib, event, distance)
+        } else {
+            vib.vibrate(composition.compose())
+        }
     }
 
     private fun playStandardWaveformPattern(

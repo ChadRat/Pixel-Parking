@@ -58,14 +58,16 @@ fun WearWaypointScreen(
     val focusRequester = remember { FocusRequester() }
     val coroutineScope = rememberCoroutineScope()
 
+    val hasActiveTarget = parkingState.hasActiveSpot && (parkingState.latitude != 0.0 || parkingState.longitude != 0.0)
+
     // Listen to Activity-level rotary events with direct raw delta dispatch
-    LaunchedEffect(rotaryScrollEvents) {
-        rotaryScrollEvents?.collect { delta ->
-            scrollState.dispatchRawDelta(delta)
+    LaunchedEffect(rotaryScrollEvents, hasActiveTarget) {
+        if (hasActiveTarget) {
+            rotaryScrollEvents?.collect { delta ->
+                scrollState.dispatchRawDelta(delta)
+            }
         }
     }
-
-    val hasActiveTarget = parkingState.hasActiveSpot && (parkingState.latitude != 0.0 || parkingState.longitude != 0.0)
 
     // Reset scroll position to top whenever navigation starts or ends so the screen never auto-scrolls down
     LaunchedEffect(hasActiveTarget) {
@@ -73,14 +75,14 @@ fun WearWaypointScreen(
     }
 
     // Synchronize target coordinates whenever parking state changes
-    LaunchedEffect(parkingState) {
+    LaunchedEffect(parkingState, hasActiveTarget) {
         sensorManager.setCrownOrientation(parkingState.crownOnRight)
         sensorManager.setTarget(
             lat = parkingState.latitude,
             lng = parkingState.longitude,
-            active = parkingState.hasActiveSpot
+            active = hasActiveTarget
         )
-        if (parkingState.phoneDistanceMeters != null && parkingState.phoneRelativeAngle != null) {
+        if (hasActiveTarget && parkingState.phoneDistanceMeters != null && parkingState.phoneRelativeAngle != null) {
             sensorManager.updateFromPhoneTelemetry(
                 phoneDist = parkingState.phoneDistanceMeters!!,
                 phoneAngle = parkingState.phoneRelativeAngle!!
@@ -111,12 +113,7 @@ fun WearWaypointScreen(
         if (telemetry.hasTarget) {
             telemetry.relativeArrowAngle
         } else {
-            val phoneAngle = parkingState.phoneRelativeAngle ?: 0f
-            if (!parkingState.crownOnRight) {
-                (phoneAngle + 180f) % 360f
-            } else {
-                phoneAngle
-            }
+            parkingState.phoneRelativeAngle ?: 0f
         }
     } else {
         0f // Always look straight ahead (12 o'clock) when no navigation has started
@@ -141,8 +138,17 @@ fun WearWaypointScreen(
             .focusRequester(focusRequester)
             .focusable()
             .onRotaryScrollEvent { rotaryEvent ->
-                scrollState.dispatchRawDelta(rotaryEvent.verticalScrollPixels)
-                true
+                if (hasActiveTarget) {
+                    val delta = if (parkingState.crownOnRight) {
+                        rotaryEvent.verticalScrollPixels
+                    } else {
+                        -rotaryEvent.verticalScrollPixels
+                    }
+                    scrollState.dispatchRawDelta(delta)
+                    true
+                } else {
+                    false
+                }
             }
     ) {
         val screenHeight = this.maxHeight
@@ -179,63 +185,59 @@ fun WearWaypointScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(screenHeight)
-                    .then(
+                    .pointerInput(hasActiveTarget) {
                         if (!hasActiveTarget) {
-                            Modifier.pointerInput(Unit) {
-                                detectTapGestures(
-                                    onDoubleTap = {
-                                        // Rapid double tap restores navigation to the latest saved parking location from history
-                                        WearHapticHelper.performClickHaptic(context)
-                                        coroutineScope.launch {
-                                            scrollState.scrollTo(0)
-                                        }
-                                        stateHolder.restoreLatestSpotFromHistory()
-                                    },
-                                    onLongPress = {
-                                        val loc = sensorManager.currentLocation.value
-                                        val lat = loc?.latitude ?: 0.0
-                                        val lng = loc?.longitude ?: 0.0
-                                        val alt = loc?.altitude ?: 0.0
+                            detectTapGestures(
+                                onDoubleTap = {
+                                    // Rapid double tap restores navigation to the latest saved parking location from history
+                                    WearHapticHelper.performClickHaptic(context)
+                                    coroutineScope.launch {
+                                        scrollState.scrollTo(0)
+                                    }
+                                    stateHolder.restoreLatestSpotFromHistory()
+                                },
+                                onLongPress = {
+                                    val loc = sensorManager.currentLocation.value
+                                    val lat = loc?.latitude ?: 0.0
+                                    val lng = loc?.longitude ?: 0.0
+                                    val alt = loc?.altitude ?: 0.0
 
-                                        // Trigger strong haptic confirmation
+                                    // Trigger strong haptic confirmation
+                                    WearHapticHelper.performCarFoundHaptic(context)
+                                    coroutineScope.launch {
+                                        scrollState.scrollTo(0)
+                                    }
+                                    stateHolder.saveCurrentSpot(lat, lng, alt, "Saved Location")
+                                }
+                            )
+                        } else {
+                            // When navigation has been started (hasActiveTarget == true), 3 quick taps on the arrow function as "Car Found"
+                            var tapCount = 0
+                            var lastTapTime = 0L
+
+                            detectTapGestures(
+                                onTap = {
+                                    val currentTime = System.currentTimeMillis()
+                                    if (currentTime - lastTapTime < 550L) {
+                                        tapCount++
+                                    } else {
+                                        tapCount = 1
+                                    }
+                                    lastTapTime = currentTime
+
+                                    if (tapCount >= 3) {
+                                        tapCount = 0
+                                        lastTapTime = 0L
                                         WearHapticHelper.performCarFoundHaptic(context)
                                         coroutineScope.launch {
                                             scrollState.scrollTo(0)
                                         }
-                                        stateHolder.saveCurrentSpot(lat, lng, alt, "Saved Location")
+                                        stateHolder.markCarFound()
                                     }
-                                )
-                            }
-                        } else {
-                            // When navigation has been started (hasActiveTarget == true), 3 quick taps on the arrow function as "Car Found"
-                            Modifier.pointerInput(Unit) {
-                                var tapCount = 0
-                                var lastTapTime = 0L
-
-                                detectTapGestures(
-                                    onTap = {
-                                        val currentTime = System.currentTimeMillis()
-                                        if (currentTime - lastTapTime < 550L) {
-                                            tapCount++
-                                        } else {
-                                            tapCount = 1
-                                        }
-                                        lastTapTime = currentTime
-
-                                        if (tapCount >= 3) {
-                                            tapCount = 0
-                                            lastTapTime = 0L
-                                            WearHapticHelper.performCarFoundHaptic(context)
-                                            coroutineScope.launch {
-                                                scrollState.scrollTo(0)
-                                            }
-                                            stateHolder.markCarFound()
-                                        }
-                                    }
-                                )
-                            }
+                                }
+                            )
                         }
-                    ),
+                    },
                 contentAlignment = Alignment.Center
             ) {
                 WearWaypointShapes(

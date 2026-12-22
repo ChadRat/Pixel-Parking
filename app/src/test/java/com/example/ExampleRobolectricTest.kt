@@ -314,4 +314,227 @@ class ExampleRobolectricTest {
     assertEquals(37.9838, best!!.latitude, 0.0005)
     assertEquals(23.7275, best.longitude, 0.0005)
   }
+
+  @Test
+  fun `test backup and restore preserves vehicle type and realistic badge swap prefs`() = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val badgePrefs = app.getSharedPreferences("pixel_parking_badge_prefs", Context.MODE_PRIVATE)
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+
+    com.example.ui.model.VehicleTypePrefs.saveVehicleType(app, com.example.ui.model.VehicleType.BOTH)
+    badgePrefs.edit()
+      .putBoolean("realistic_top_right_polo", true)
+      .putBoolean("realistic_bottom_left_corolla", true)
+      .putBoolean("realistic_bottom_right_hyundai", false)
+      .commit()
+
+    val (json, exportSummary) = com.example.util.BackupRestoreManager.createBackupJson(app, app.repository)
+    org.junit.Assert.assertTrue("Backup export should succeed", exportSummary.success)
+
+    // Wipe preferences to simulate a clean install / different device before restore
+    mainPrefs.edit().clear().commit()
+    badgePrefs.edit().clear().commit()
+    assertEquals(com.example.ui.model.VehicleType.CAR, com.example.ui.model.VehicleTypePrefs.getVehicleType(app))
+    org.junit.Assert.assertFalse(badgePrefs.getBoolean("realistic_top_right_polo", false))
+
+    val restoreSummary = com.example.util.BackupRestoreManager.importBackupFromJson(app, app.repository, json)
+    org.junit.Assert.assertTrue("Backup restore should succeed: ${restoreSummary.message}", restoreSummary.success)
+    assertEquals(com.example.ui.model.VehicleType.BOTH, com.example.ui.model.VehicleTypePrefs.getVehicleType(app))
+    org.junit.Assert.assertTrue(badgePrefs.getBoolean("realistic_top_right_polo", false))
+    org.junit.Assert.assertTrue(badgePrefs.getBoolean("realistic_bottom_left_corolla", false))
+    org.junit.Assert.assertFalse(badgePrefs.getBoolean("realistic_bottom_right_hyundai", true))
+  }
+
+  @Test
+  fun `test reloadSettingsFromPreferences reloads vehicle type and downgrades realistic style for motorcycle`() {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+
+    // Start in CAR + REALISTIC
+    com.example.ui.model.VehicleTypePrefs.saveVehicleType(app, com.example.ui.model.VehicleType.CAR)
+    mainPrefs.edit()
+      .putString("car_badge_style", com.example.ui.components.CarBadgeStyle.REALISTIC.name)
+      .commit()
+
+    val viewModel = com.example.ui.viewmodel.ParkingViewModel(app)
+    assertEquals(com.example.ui.model.VehicleType.CAR, viewModel.vehicleType.value)
+    assertEquals(com.example.ui.components.CarBadgeStyle.REALISTIC, viewModel.carBadgeStyle.value)
+
+    // Simulate backup import changing preferences to MOTORCYCLE + REALISTIC
+    com.example.ui.model.VehicleTypePrefs.saveVehicleType(app, com.example.ui.model.VehicleType.MOTORCYCLE)
+    mainPrefs.edit()
+      .putString("car_badge_style", com.example.ui.components.CarBadgeStyle.REALISTIC.name)
+      .commit()
+
+    viewModel.reloadSettingsFromPreferences()
+
+    assertEquals(com.example.ui.model.VehicleType.MOTORCYCLE, viewModel.vehicleType.value)
+    assertEquals(com.example.ui.components.CarBadgeStyle.MATERIAL, viewModel.carBadgeStyle.value)
+  }
+
+  @Test
+  fun `test backup merge avoids primary key collision and remaps pinned spot ids`() = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+    app.repository.clearHistory(emptyList())
+    mainPrefs.edit().clear().commit()
+
+    // 1. Seed a spot on Device A (id = 1) and pin it, then export backup JSON
+    val spotAId = app.repository.saveNewParkingSpot(
+      com.example.data.entity.ParkingSpot(
+        latitude = 37.9838,
+        longitude = 23.7275,
+        spotName = "Athens Garage",
+        timestamp = 1_700_000_000_000L,
+        isActive = true
+      )
+    )
+    mainPrefs.edit()
+      .putStringSet("pinned_spot_ids", setOf(spotAId.toString()))
+      .putFloat("max_dist_spot_$spotAId", 240f)
+      .commit()
+    val (backupJson, exportSummary) = com.example.util.BackupRestoreManager.createBackupJson(app, app.repository)
+    org.junit.Assert.assertTrue(exportSummary.success)
+
+    // 2. Simulate Device B having a completely different spot that ALSO received primary key id = spotAId
+    app.repository.clearHistory(emptyList())
+    val spotBId = app.repository.saveNewParkingSpot(
+      com.example.data.entity.ParkingSpot(
+        latitude = 40.6322,
+        longitude = 22.9548,
+        spotName = "Thessaloniki Lot",
+        timestamp = 1_710_000_000_000L,
+        isActive = true
+      )
+    )
+    mainPrefs.edit()
+      .putStringSet("pinned_spot_ids", setOf(spotBId.toString()))
+      .commit()
+
+    // 3. Merge Device A's backup into Device B
+    val restoreSummary = com.example.util.BackupRestoreManager.importBackupFromJson(
+      context = app,
+      repository = app.repository,
+      jsonString = backupJson,
+      mergeHistory = true
+    )
+    org.junit.Assert.assertTrue("Merge restore should succeed: ${restoreSummary.message}", restoreSummary.success)
+
+    val allSpots = app.repository.getAllSpotsDirect()
+    assertEquals("Both Device A and Device B spots must be preserved without PK overwrite", 2, allSpots.size)
+    val mergedAthens = allSpots.firstOrNull { it.spotName == "Athens Garage" }
+    val existingThess = allSpots.firstOrNull { it.spotName == "Thessaloniki Lot" }
+    org.junit.Assert.assertNotNull(mergedAthens)
+    org.junit.Assert.assertNotNull(existingThess)
+    org.junit.Assert.assertNotEquals(mergedAthens!!.id, existingThess!!.id)
+
+    val pinnedAfterMerge = mainPrefs.getStringSet("pinned_spot_ids", emptySet()).orEmpty()
+    org.junit.Assert.assertTrue("Existing pinned spot must remain pinned", pinnedAfterMerge.contains(existingThess.id.toString()))
+    org.junit.Assert.assertTrue("Merged pinned spot must be remapped to its new ID", pinnedAfterMerge.contains(mergedAthens.id.toString()))
+    assertEquals(240f, mainPrefs.getFloat("max_dist_spot_${mergedAthens.id}", 0f), 0.1f)
+  }
+
+  @Test
+  fun `test corrupted backup json does not clobber existing preferences`() = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+    mainPrefs.edit().putString("theme_mode", "DARK").commit()
+
+    // Malformed backup where preferences appear BEFORE a truncated/corrupted parkingSpots section
+    val corruptedJson = """
+      {
+        "backupFormat": "PIXEL_PARKING_BACKUP",
+        "preferences": {
+          "pixel_parking_prefs": {
+            "theme_mode": { "type": "string", "value": "LIGHT" }
+          }
+        },
+        "parkingSpots": [ { "latitude": 37.98, "longitude":
+    """.trimIndent()
+
+    val result = com.example.util.BackupRestoreManager.importBackupFromJson(app, app.repository, corruptedJson)
+    org.junit.Assert.assertFalse("Corrupted JSON must fail restore", result.success)
+    assertEquals(
+      "Existing SharedPreferences must remain untouched when backup JSON is corrupted",
+      "DARK",
+      mainPrefs.getString("theme_mode", null)
+    )
+  }
+
+  @Test
+  fun `test alarm and timer receivers broadcast internal actions instead of looping on manifest actions`() {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val shadowApp = org.robolectric.Shadows.shadowOf(app)
+    shadowApp.clearBroadcastIntents()
+
+    val dismissReceiver = com.example.receiver.ParkingAlarmDismissReceiver()
+    dismissReceiver.onReceive(app, android.content.Intent(com.example.receiver.ParkingAlarmDismissReceiver.ACTION_DISMISS_ALARM))
+    val dismissBroadcasts = shadowApp.broadcastIntents
+    assertEquals(1, dismissBroadcasts.size)
+    assertEquals(
+      com.example.receiver.ParkingAlarmDismissReceiver.ACTION_INTERNAL_DISMISS_ALARM,
+      dismissBroadcasts.first().action
+    )
+    org.junit.Assert.assertNotEquals(
+      com.example.receiver.ParkingAlarmDismissReceiver.ACTION_DISMISS_ALARM,
+      dismissBroadcasts.first().action
+    )
+
+    shadowApp.clearBroadcastIntents()
+    val resumeReceiver = com.example.receiver.ParkingTimerActionReceiver()
+    resumeReceiver.onReceive(app, android.content.Intent(com.example.receiver.ParkingTimerActionReceiver.ACTION_RESUME_TIMER))
+    val resumeBroadcasts = shadowApp.broadcastIntents
+    assertEquals(1, resumeBroadcasts.size)
+    assertEquals(
+      com.example.receiver.ParkingTimerActionReceiver.ACTION_INTERNAL_RESUME_TIMER,
+      resumeBroadcasts.first().action
+    )
+    org.junit.Assert.assertNotEquals(
+      com.example.receiver.ParkingTimerActionReceiver.ACTION_RESUME_TIMER,
+      resumeBroadcasts.first().action
+    )
+  }
+
+  @Test
+  fun `test parking timer preserves zero off reminders and persists running timer across restart`() {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+    mainPrefs.edit().clear().commit()
+
+    val vm1 = com.example.ui.viewmodel.ParkingViewModel(app)
+    vm1.setTimerReminders(listOf(0, 15, 0))
+    vm1.setTimerDuration(1800L)
+    org.junit.Assert.assertTrue(vm1.startParkingTimer())
+    assertEquals(listOf(0, 15, 0), vm1.timerRemindersMinutes.value)
+
+    // Simulate process/ViewModel restart
+    val vm2 = com.example.ui.viewmodel.ParkingViewModel(app)
+    assertEquals(
+      "Disabled 0-minute reminder slots must persist across restart",
+      listOf(0, 15, 0),
+      vm2.timerRemindersMinutes.value
+    )
+    org.junit.Assert.assertTrue("Running parking timer must restore across restart", vm2.timerIsRunning.value)
+    org.junit.Assert.assertTrue(
+      "Restored remaining seconds must be close to 1800s",
+      vm2.timerRemainingSeconds.value in 1790L..1800L
+    )
+
+    // Clean up timer & alarms
+    vm2.resetTimerToZero()
+    org.junit.Assert.assertFalse(vm2.timerIsRunning.value)
+    assertEquals(0L, vm2.timerRemainingSeconds.value)
+  }
+
+  @Test
+  fun `test antipodal distance calculation never returns NaN`() {
+    val dist = com.example.sensor.LocationHelper.calculateDistanceMeters(
+      lat1 = 0.0,
+      lng1 = 0.0,
+      lat2 = 0.0,
+      lng2 = 180.0
+    )
+    org.junit.Assert.assertTrue("Antipodal distance must be finite", dist.isFinite())
+    org.junit.Assert.assertTrue("Antipodal distance must be ~20,000 km", dist > 19_900_000f)
+  }
 }

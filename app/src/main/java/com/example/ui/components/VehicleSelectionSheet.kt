@@ -34,8 +34,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.BottomSheetDefaults
 import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -50,6 +52,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -373,10 +376,10 @@ fun VehicleSelectionSheet(
     val isGreek = strings.languageSection == "Γλώσσα"
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
 
-    var carSelected by remember(initialVehicleType, isFirstTimePrompt) {
+    var carSelected by rememberSaveable(initialVehicleType, isFirstTimePrompt) {
         mutableStateOf(if (isFirstTimePrompt) false else initialVehicleType.includesCar)
     }
-    var motorcycleSelected by remember(initialVehicleType, isFirstTimePrompt) {
+    var motorcycleSelected by rememberSaveable(initialVehicleType, isFirstTimePrompt) {
         mutableStateOf(if (isFirstTimePrompt) false else initialVehicleType.includesMotorcycle)
     }
 
@@ -482,8 +485,10 @@ fun VehicleSelectionSheet(
     ) {
         Column(
             modifier = Modifier
-                .fillMaxWidth()
+                .align(Alignment.CenterHorizontally)
                 .widthIn(max = 560.dp)
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .padding(horizontal = 20.dp)
                 .navigationBarsPadding()
                 .padding(bottom = 26.dp),

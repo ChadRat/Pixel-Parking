@@ -139,6 +139,7 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                 com.example.util.WhatsNewManager.onPackageReplaced(context)
             }
             com.example.geofence.GeofenceManager.restoreOnStartup(context)
+            ParkingTimerAlarmReceiver.rescheduleFromPrefs(context)
             return
         }
 
