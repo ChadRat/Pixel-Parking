@@ -14,9 +14,51 @@ import com.example.data.entity.BluetoothCarDevice
 
 object BluetoothDeviceHelper {
 
+    private const val PREFS_MONITORED_CACHE = "monitored_bt_cache"
+    private const val KEY_MONITORED_ADDRESSES = "monitored_addresses"
+    private const val KEY_MONITORED_CACHE_INITIALIZED = "monitored_cache_initialized"
+
+    @Volatile
+    private var cachedMonitoredAddresses: Set<String>? = null
+
+    fun updateMonitoredDevicesCache(context: Context, addresses: Collection<String>) {
+        val normalized = addresses
+            .map { it.trim().uppercase() }
+            .filter { it.isNotBlank() && !it.startsWith("AA:BB:CC") }
+            .toSet()
+        cachedMonitoredAddresses = normalized
+        try {
+            context.applicationContext.getSharedPreferences(PREFS_MONITORED_CACHE, Context.MODE_PRIVATE)
+                .edit()
+                .putStringSet(KEY_MONITORED_ADDRESSES, normalized)
+                .putBoolean(KEY_MONITORED_CACHE_INITIALIZED, true)
+                .apply()
+        } catch (_: Throwable) {}
+    }
+
+    fun getCachedMonitoredAddresses(context: Context): Set<String>? {
+        cachedMonitoredAddresses?.let { return it }
+        return try {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_MONITORED_CACHE, Context.MODE_PRIVATE)
+            if (!prefs.getBoolean(KEY_MONITORED_CACHE_INITIALIZED, false)) {
+                null
+            } else {
+                val loaded = prefs.getStringSet(KEY_MONITORED_ADDRESSES, emptySet())
+                    ?.map { it.trim().uppercase() }
+                    ?.filter { it.isNotBlank() && !it.startsWith("AA:BB:CC") }
+                    ?.toSet()
+                    ?: emptySet()
+                cachedMonitoredAddresses = loaded
+                loaded
+            }
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
     /**
      * Safely queries the system's paired (bonded) Bluetooth devices.
-     * If permission is missing or on emulator without paired devices, returns null.
+     * If permission is missing, Bluetooth is off, or on emulator without paired devices, returns null.
      */
     @SuppressLint("MissingPermission")
     fun getSystemBondedDevices(context: Context): List<BluetoothCarDevice>? {
@@ -29,8 +71,11 @@ object BluetoothDeviceHelper {
 
         return try {
             val bluetoothManager = context.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-            val adapter = bluetoothManager?.adapter ?: BluetoothAdapter.getDefaultAdapter()
-            val bonded = adapter?.bondedDevices
+            val adapter = bluetoothManager?.adapter ?: BluetoothAdapter.getDefaultAdapter() ?: return null
+            if (!adapter.isEnabled) {
+                return null
+            }
+            val bonded = adapter.bondedDevices
 
             bonded?.map { device ->
                 val type = inferDeviceType(device)
@@ -140,8 +185,17 @@ object BluetoothDeviceHelper {
                     }
                 }
             }
+            val cachedAddresses = getCachedMonitoredAddresses(context)
+            if (cachedAddresses != null) {
+                return cachedAddresses.any { !it.startsWith("AA:BB:CC") && isDeviceConnected(context, it) }
+            }
+            // Only query Room synchronously when already on a background thread; never throw IllegalStateException on Main Thread
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                return false
+            }
             val db = com.example.data.database.AppDatabase.getDatabase(context)
             val monitored = db.bluetoothCarDeviceDao().getMonitoredDevicesBlocking()
+            updateMonitoredDevicesCache(context, monitored.map { it.address })
             monitored.any { !it.address.startsWith("AA:BB:CC") && isDeviceConnected(context, it.address) }
         } catch (_: Throwable) {
             false

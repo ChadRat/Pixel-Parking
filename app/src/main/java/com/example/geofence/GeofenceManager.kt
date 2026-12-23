@@ -104,7 +104,6 @@ object GeofenceManager {
     const val KEY_STATIONARY_START_TIME = "candidate_car_stationary_start_time"
     const val KEY_EXPLICIT_VEHICLE_EXIT = "explicit_vehicle_exit_detected"
     const val KEY_IS_GEOFENCE_ARMED = "is_geofence_armed"
-    const val KEY_LAST_STATIONARY_DWELL_MS = "candidate_car_last_dwell_ms"
     const val KEY_STEPS_AT_STOP = "candidate_car_steps_at_stop"
     const val KEY_CURRENT_STEP_COUNT = "candidate_car_current_step_count"
     const val KEY_GEOFENCE_CENTER_LAT = "geofence_center_lat"
@@ -119,9 +118,6 @@ object GeofenceManager {
     const val BLUETOOTH_SAVE_WALK_AWAY_COOLDOWN_MS = 30_000L
     const val BLUETOOTH_SESSION_SUPPRESSION_MAX_MS = 3 * 60 * 1000L
     const val SAME_PARKED_CAR_RADIUS_METERS = 45f
-    const val KEY_PREV_FIX_LAT = "walk_away_prev_fix_lat"
-    const val KEY_PREV_FIX_LNG = "walk_away_prev_fix_lng"
-    const val KEY_PREV_FIX_TIME = "walk_away_prev_fix_time"
     const val KEY_DEV_ALLOW_GEOFENCE_AFTER_BT = "dev_allow_geofence_after_bt"
     const val KEY_DEV_BT_WALK_AWAY_DEDUP_ENABLED = "dev_bt_walk_away_dedup_enabled"
     const val KEY_CAR_STOP_LOCKED = "candidate_car_stop_locked"
@@ -629,7 +625,8 @@ object GeofenceManager {
                                 carAlt = prefs.getFloat(KEY_CAR_STOP_ALT, 0f).toDouble(),
                                 carAcc = prefs.getFloat(KEY_CAR_STOP_ACC, 10f),
                                 isSimulated = false,
-                                walkingConfirmedAtTrigger = true
+                                walkingConfirmedAtTrigger = true,
+                                triggerTimeMs = now
                             )
                         }
                     }
@@ -789,6 +786,7 @@ object GeofenceManager {
             unregisterBalancedLocationTracking(context)
             return
         }
+        locationPendingIntentGen.incrementAndGet()
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
             balancedLocationCallback?.let {
@@ -875,10 +873,14 @@ object GeofenceManager {
         }
     }
 
+    private val locationPendingIntentGen = java.util.concurrent.atomic.AtomicLong(0L)
+    private val activityPendingIntentGen = java.util.concurrent.atomic.AtomicLong(0L)
+
     fun unregisterBalancedLocationTracking(context: Context) {
         isDrivingLocationRegistered = false
         isDrivingHighwayLowPower = false
         consecutiveHighwaySpeedFixes = 0
+        val gen = locationPendingIntentGen.incrementAndGet()
         try {
             val existingPi = findExistingPendingIntent(context, 1003, ACTION_LOCATION_UPDATE)
             val cb = balancedLocationCallback
@@ -886,7 +888,9 @@ object GeofenceManager {
                 val fusedClient = LocationServices.getFusedLocationProviderClient(context)
                 if (existingPi != null) {
                     fusedClient.removeLocationUpdates(existingPi).addOnCompleteListener {
-                        try { existingPi.cancel() } catch (_: Throwable) {}
+                        if (locationPendingIntentGen.get() == gen) {
+                            try { existingPi.cancel() } catch (_: Throwable) {}
+                        }
                     }
                 }
                 if (cb != null) {
@@ -995,7 +999,8 @@ object GeofenceManager {
         carAlt: Double = 0.0,
         carAcc: Float = 10f,
         isSimulated: Boolean = false,
-        walkingConfirmedAtTrigger: Boolean = true
+        walkingConfirmedAtTrigger: Boolean = true,
+        triggerTimeMs: Long = System.currentTimeMillis()
     ) {
         if (!isSimulated && isWalkAwaySaveSuppressedByBluetooth(context)) {
             Log.d(TAG, "Blocked Walk Away auto-save enqueue: suppressed after Bluetooth disconnect save.")
@@ -1018,7 +1023,8 @@ object GeofenceManager {
             GeofenceAutoParkWorker.KEY_WALKING_CONFIRMED_AT_TRIGGER to walkingConfirmedAtTrigger,
             GeofenceAutoParkWorker.KEY_UNDERGROUND_FALLBACK_ACTIVE to isUnderground,
             GeofenceAutoParkWorker.KEY_UNDERGROUND_ORIGINAL_ACC to undergroundOrigAcc,
-            GeofenceAutoParkWorker.KEY_UNDERGROUND_FALLBACK_ACC to undergroundFallbackAcc
+            GeofenceAutoParkWorker.KEY_UNDERGROUND_FALLBACK_ACC to undergroundFallbackAcc,
+            GeofenceAutoParkWorker.KEY_TRIGGER_TIME_MS to triggerTimeMs
         )
 
         val workRequest = OneTimeWorkRequestBuilder<GeofenceAutoParkWorker>()
@@ -1114,6 +1120,7 @@ object GeofenceManager {
     @SuppressLint("MissingPermission")
     fun registerActivityTransitions(context: Context, highFrequencyUpdates: Boolean = false) {
         if (!isWalkAwayEnabled(context)) return
+        activityPendingIntentGen.incrementAndGet()
         removeLegacyActivityPollingUpdates(context)
 
         try {
@@ -1194,13 +1201,16 @@ object GeofenceManager {
     fun removeActivityTransitions(context: Context) {
         try {
             activityTransitionsRegistered = false
+            val gen = activityPendingIntentGen.incrementAndGet()
             val transitionPi = findExistingPendingIntent(context, 1002, ACTION_ACTIVITY_TRANSITION)
             val updatesPi = findExistingPendingIntent(context, 1004, ACTION_ACTIVITY_UPDATE)
             if (transitionPi != null || updatesPi != null) {
                 val client = ActivityRecognition.getClient(context)
                 if (transitionPi != null) {
                     client.removeActivityTransitionUpdates(transitionPi).addOnCompleteListener {
-                        try { transitionPi.cancel() } catch (_: Throwable) {}
+                        if (activityPendingIntentGen.get() == gen) {
+                            try { transitionPi.cancel() } catch (_: Throwable) {}
+                        }
                     }
                 }
                 if (updatesPi != null) {
@@ -1391,12 +1401,19 @@ object GeofenceManager {
         }
 
         // If IN_VEHICLE ENTER happened earlier in the same batch before EXIT/WALKING, record that a new drive occurred
+        // and clear any stale locked/provisional stop so the new stop is captured cleanly.
         if (sawVehicleEnter) {
-            prefs.edit()
+            val editor = prefs.edit()
                 .putBoolean(KEY_AWAITING_NEW_DRIVE_AFTER_BT, false)
                 .putBoolean(KEY_IS_MOVING_IN_CAR, true)
                 .putLong(KEY_DRIVE_START_TIME, now)
-                .commit()
+                .putBoolean(KEY_CAR_STOP_LOCKED, false)
+                .putBoolean(KEY_CAR_STOP_PROVISIONAL, false)
+                .remove(KEY_CAR_STOP_TIME)
+                .remove(KEY_STEPS_AT_STOP)
+            removeExactCoordinate(editor, KEY_CAR_STOP_LAT)
+            removeExactCoordinate(editor, KEY_CAR_STOP_LNG)
+            editor.commit()
         } else if (isAwaitingNewDriveAfterBluetoothSave(context, now)) {
             // Delayed IN_VEHICLE EXIT / STILL / WALKING from the car that Bluetooth ALREADY saved!
             // Ignore cleanly until a genuine NEW IN_VEHICLE ENTER begins after the Bluetooth save.
@@ -1476,6 +1493,14 @@ object GeofenceManager {
                     preferRecentDrivingFix = true,
                     isProvisional = false
                 )
+            } else if (isProvisional) {
+                // Promote provisional STILL stop to locked so step sensor arms, driving GPS turns off, and expiry is scheduled
+                prefs.edit()
+                    .putBoolean(KEY_CAR_STOP_LOCKED, true)
+                    .putBoolean(KEY_CAR_STOP_PROVISIONAL, false)
+                    .commit()
+                scheduleCandidateStopExpiry(context, stopTime)
+                syncAdaptivePowerTier(context, forceHighPrecision = false)
             }
 
             // Vehicular speed sanity check: only reject if a fresh POST-stop live fix shows driving speed >= 2.8 m/s
@@ -1527,7 +1552,8 @@ object GeofenceManager {
                     carAlt = prefs.getFloat(KEY_CAR_STOP_ALT, 0f).toDouble(),
                     carAcc = prefs.getFloat(KEY_CAR_STOP_ACC, 10f),
                     isSimulated = false,
-                    walkingConfirmedAtTrigger = true
+                    walkingConfirmedAtTrigger = true,
+                    triggerTimeMs = now
                 )
             } else {
                 // OEM delivered WALKING ENTER directly after IN_VEHICLE ENTER without IN_VEHICLE EXIT:
@@ -1780,7 +1806,8 @@ object GeofenceManager {
                 carAlt = prefs.getFloat(KEY_CAR_STOP_ALT, 0f).toDouble(),
                 carAcc = prefs.getFloat(KEY_CAR_STOP_ACC, 10f),
                 isSimulated = false,
-                walkingConfirmedAtTrigger = true
+                walkingConfirmedAtTrigger = true,
+                triggerTimeMs = now
             )
             return true
         }

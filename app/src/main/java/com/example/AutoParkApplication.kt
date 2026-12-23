@@ -117,8 +117,6 @@ class AutoParkApplication : Application() {
                     val found = existingMap[dev.address.uppercase()]
                     val isCar = BluetoothDeviceHelper.isCarDevice(dev.name, dev.deviceType) ||
                             (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(dev.originalName, dev.deviceType))
-                    val isNonCar = BluetoothDeviceHelper.isNonCarDevice(dev.name) ||
-                            (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isNonCarDevice(dev.originalName))
 
                     if (found == null) {
                         repository.registerBluetoothDevice(
@@ -128,23 +126,18 @@ class AutoParkApplication : Application() {
                             ),
                             setAsPrimary = isCar
                         )
-                    } else if (isCar && !found.isMonitoredCar) {
-                        repository.updateBluetoothDevice(found.copy(isMonitoredCar = true, deviceType = "Car Audio / Infotainment"))
                     }
                 }
             }
 
-            // If phone is already connected to car Bluetooth on launch, start silent background watcher immediately
+            // Refresh monitored device cache so main-thread checks never query Room synchronously
             val monitored = repository.getMonitoredDevicesDirect()
+            BluetoothDeviceHelper.updateMonitoredDevicesCache(this@AutoParkApplication, monitored.map { it.address })
+
+            // If phone is already connected to a monitored car Bluetooth on launch, start silent background watcher immediately
             val connectedCar = monitored.firstOrNull { dev ->
                 BluetoothDeviceHelper.isDeviceConnected(this@AutoParkApplication, dev.address)
-            } ?: if (monitored.isEmpty()) {
-                repository.getAllDevicesDirect().firstOrNull { dev ->
-                    (BluetoothDeviceHelper.isCarDevice(dev.name, dev.deviceType) ||
-                     (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(dev.originalName, dev.deviceType))) &&
-                    BluetoothDeviceHelper.isDeviceConnected(this@AutoParkApplication, dev.address)
-                }
-            } else null
+            }
 
             if (connectedCar != null && !com.example.service.AutoParkLocationService.isWatching) {
                 Log.d("AutoParkApp", "Vehicle '${connectedCar.name}' already connected on startup; starting watcher service.")

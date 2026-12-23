@@ -1315,9 +1315,7 @@ fun SettingsScreen(
         // 4b. ALWAYS-ON BLUETOOTH DETECTION
         // ==========================================
         item {
-            var isAutoMonitorOn by remember {
-                mutableStateOf(com.example.service.AutoParkLocationService.isMonitoringEnabled(context))
-            }
+            val isAutoMonitorOn by viewModel.isAutoMonitorEnabled.collectAsState()
             Card(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -1382,8 +1380,7 @@ fun SettingsScreen(
                     Switch(
                         checked = isAutoMonitorOn,
                         onCheckedChange = { checked ->
-                            isAutoMonitorOn = checked
-                            com.example.service.AutoParkLocationService.setMonitoringEnabled(context, checked)
+                            viewModel.setAutoMonitorEnabled(checked)
                         },
                         modifier = Modifier.testTag("always_on_bluetooth_switch")
                     )

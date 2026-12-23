@@ -231,8 +231,13 @@ fun TimerRemindersSelectorRow(
                             .testTag("timer_reminder_pill_$index"),
                         contentAlignment = Alignment.Center
                     ) {
+                        val isGreek = com.example.ui.i18n.LocalAppStrings.current.languageSection == "Γλώσσα"
                         Text(
-                            text = if (minutes > 0) "${minutes}m" else "Off",
+                            text = if (minutes > 0) {
+                                if (isGreek) "${minutes}λ" else "${minutes}m"
+                            } else {
+                                if (isGreek) "Όχι" else "Off"
+                            },
                             fontFamily = HeavyRoundFont,
                             fontWeight = FontWeight.Bold,
                             fontSize = 17.sp,

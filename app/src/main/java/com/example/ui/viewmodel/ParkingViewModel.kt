@@ -454,7 +454,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     val showWhatsNew: StateFlow<Boolean> = _showWhatsNew.asStateFlow()
 
 
-    private val _whatsNewMessage = MutableStateFlow(com.example.util.WhatsNewManager.CURRENT_MESSAGE)
+    private val _whatsNewMessage = MutableStateFlow(
+        com.example.util.WhatsNewManager.getActiveMessage(application)
+    )
     val whatsNewMessage: StateFlow<String> = _whatsNewMessage.asStateFlow()
 
     private val _alarmSoundTitle = MutableStateFlow(com.example.util.AlarmSoundHelper.getAlarmTitle(application))
@@ -463,8 +465,17 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private val _gpsSignalErrorInfo = MutableStateFlow<GpsSignalErrorInfo?>(null)
     val gpsSignalErrorInfo: StateFlow<GpsSignalErrorInfo?> = _gpsSignalErrorInfo.asStateFlow()
 
-    fun dismissGpsSignalErrorDialog() {
+    fun dismissGpsSignalErrorDialog(cleanupPendingPhotos: Boolean = false) {
+        val pending = _gpsSignalErrorInfo.value
         _gpsSignalErrorInfo.value = null
+        if (cleanupPendingPhotos && !pending?.photoUri.isNullOrBlank()) {
+            val urisToDelete = com.example.util.SpotPhotoStorage.parsePhotoUris(pending?.photoUri)
+            if (urisToDelete.isNotEmpty()) {
+                viewModelScope.launch(Dispatchers.IO) {
+                    com.example.util.SpotPhotoStorage.deletePhotoFiles(getApplication(), urisToDelete)
+                }
+            }
+        }
     }
 
     fun triggerDevGpsSignalErrorDialog(
@@ -641,6 +652,19 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         NavigationTelemetry(0f, "--", 0f, 0f, 0.0, false, 0f)
     )
 
+    private val _isAutoMonitorEnabled = MutableStateFlow(
+        com.example.service.AutoParkLocationService.isMonitoringEnabled(application)
+    )
+    val isAutoMonitorEnabled: StateFlow<Boolean> = _isAutoMonitorEnabled.asStateFlow()
+
+    fun setAutoMonitorEnabled(enabled: Boolean) {
+        _isAutoMonitorEnabled.value = enabled
+        com.example.service.AutoParkLocationService.setMonitoringEnabled(getApplication(), enabled)
+    }
+
+    @Volatile
+    private var latestActiveSpot: ParkingSpot? = null
+
     private val timerActionReceiver = object : BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             when (intent?.action) {
@@ -650,6 +674,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 }
                 com.example.receiver.ParkingTimerAlarmReceiver.ACTION_INTERNAL_TIMER_EXPIRED -> {
                     syncTimerStateFromPrefs()
+                }
+                com.example.receiver.ParkingAlarmDismissReceiver.ACTION_INTERNAL_DISMISS_ALARM -> {
+                    dismissTimerAlarm()
                 }
             }
         }
@@ -672,6 +699,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         val filter = IntentFilter().apply {
             addAction(com.example.receiver.ParkingTimerActionReceiver.ACTION_INTERNAL_RESUME_TIMER)
             addAction(com.example.receiver.ParkingTimerAlarmReceiver.ACTION_INTERNAL_TIMER_EXPIRED)
+            addAction(com.example.receiver.ParkingAlarmDismissReceiver.ACTION_INTERNAL_DISMISS_ALARM)
         }
         if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
             application.registerReceiver(timerActionReceiver, filter, Context.RECEIVER_NOT_EXPORTED)
@@ -683,6 +711,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         // never wipes a saved parking spot from the paired Wear OS watch before Room emits!
         viewModelScope.launch {
             repository.activeSpot.collect { spot ->
+                latestActiveSpot = spot
                 wearDataLayerBridge.syncParkingSpot(spot)
                 syncForegroundLocationTier()
             }
@@ -844,7 +873,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private fun resolveDesiredLocationTier(): Int {
         if (!isAppInForeground) return LOCATION_TIER_OFF
         if (_selectedTab.value == AppTab.COMPASS_RADAR) {
-            val hasActiveNavigationTarget = activeSpot.value != null || btProximityState.value.isSearching
+            val hasActiveNavigationTarget = (activeSpot.value ?: latestActiveSpot) != null || btProximityState.value.isSearching
             return if (hasActiveNavigationTarget) LOCATION_TIER_HIGH_ACCURACY else LOCATION_TIER_OFF
         }
         if (isHistoryMapOpen || _selectedTab.value == AppTab.DASHBOARD) return LOCATION_TIER_BALANCED
@@ -1032,8 +1061,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun setAppLanguage(language: AppLanguage) {
         _appLanguage.value = language
         prefs.edit().putString("app_language", language.name).apply()
-        _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(getApplication(), com.example.ui.i18n.getAppStrings(language))
-        ParkingNotificationHelper.createNotificationChannels(getApplication())
+        val app = getApplication<Application>()
+        _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(app, com.example.ui.i18n.getAppStrings(language))
+        ParkingNotificationHelper.createNotificationChannels(app)
+        com.example.util.UpdateManager.ensureNotificationChannel(app, language)
+        com.example.service.AutoParkLocationService.refreshActiveNotification(app)
     }
 
     fun setDistanceUnit(unit: DistanceUnit) {
@@ -1277,7 +1309,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 altitude = alt,
                 accuracyMeters = accuracy,
                 address = address,
-                spotName = spotName.ifBlank { "Parked Car" },
+                spotName = spotName.ifBlank { currentStrings.myParkedCar },
                 floorLevel = floorLevel.trim(),
                 note = note,
                 photoUri = photoUri?.takeIf { it.isNotBlank() },
@@ -1292,7 +1324,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
             UndergroundEntranceTracker.clearPendingEntrance(getApplication())
 
-            _currentAddress.value = address
+            if (!isCustomCoord) {
+                _currentAddress.value = address
+            }
             if (loc != null) {
                 _currentLocation.value = loc
                 recordReliableOutdoorFix(loc)
@@ -1327,14 +1361,25 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             if (current != null) {
                 val meterExpiry = meterMinutes?.let { System.currentTimeMillis() + (it * 60 * 1000L) }
                     ?: current.meterExpiryTimestamp
+                val newPhotoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else current.photoUri
                 val updated = current.copy(
                     spotName = newName,
                     floorLevel = newFloor,
                     note = newNote,
-                    photoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else current.photoUri,
+                    photoUri = newPhotoUri,
                     meterExpiryTimestamp = meterExpiry
                 )
                 repository.updateParkingSpot(updated)
+                if (updatePhoto) {
+                    val oldUris = com.example.util.SpotPhotoStorage.parsePhotoUris(current.photoUri)
+                    val keptSet = com.example.util.SpotPhotoStorage.parsePhotoUris(newPhotoUri).toSet()
+                    val removed = oldUris.filterNot { it in keptSet }
+                    if (removed.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            com.example.util.SpotPhotoStorage.deletePhotoFiles(getApplication(), removed)
+                        }
+                    }
+                }
             }
         }
     }
@@ -1359,16 +1404,105 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             val spot = repository.getSpotById(id)
             if (spot != null) {
+                val newPhotoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else spot.photoUri
                 val updated = spot.copy(
                     spotName = name,
                     floorLevel = floor,
                     note = note,
-                    photoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else spot.photoUri,
+                    photoUri = newPhotoUri,
                     latitude = customLat ?: spot.latitude,
                     longitude = customLng ?: spot.longitude,
                     address = customAddress ?: spot.address
                 )
                 repository.updateParkingSpot(updated)
+                if (updatePhoto) {
+                    val oldUris = com.example.util.SpotPhotoStorage.parsePhotoUris(spot.photoUri)
+                    val keptSet = com.example.util.SpotPhotoStorage.parsePhotoUris(newPhotoUri).toSet()
+                    val removed = oldUris.filterNot { it in keptSet }
+                    if (removed.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            com.example.util.SpotPhotoStorage.deletePhotoFiles(getApplication(), removed)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun saveHistorySpotAndNavigateWaypoint(
+        id: Long,
+        name: String,
+        floor: String,
+        note: String,
+        photoUri: String? = null,
+        updatePhoto: Boolean = true
+    ) {
+        selectTab(AppTab.COMPASS_RADAR)
+        viewModelScope.launch {
+            val priorPhotoUri = repository.getSpotById(id)?.photoUri
+            val updated = repository.updateSpotAndActivate(
+                id = id,
+                name = name,
+                floor = floor,
+                note = note,
+                photoUri = photoUri,
+                updatePhoto = updatePhoto
+            )
+            if (updatePhoto && priorPhotoUri != null && updated != null) {
+                val oldUris = com.example.util.SpotPhotoStorage.parsePhotoUris(priorPhotoUri)
+                val keptSet = com.example.util.SpotPhotoStorage.parsePhotoUris(updated.photoUri).toSet()
+                val removed = oldUris.filterNot { it in keptSet }
+                if (removed.isNotEmpty()) {
+                    withContext(Dispatchers.IO) {
+                        com.example.util.SpotPhotoStorage.deletePhotoFiles(getApplication(), removed)
+                    }
+                }
+            }
+            startCompass()
+            withContext(Dispatchers.Main) {
+                val targetName = (updated?.spotName ?: name).ifBlank { currentStrings.parkedVehicle }
+                com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                    getApplication(),
+                    currentStrings.appName,
+                    String.format(currentStrings.notificationNavigatingTo, targetName)
+                )
+            }
+        }
+    }
+
+    fun saveHistorySpotAndOpenMaps(
+        context: Context,
+        id: Long,
+        name: String,
+        floor: String,
+        note: String,
+        photoUri: String? = null,
+        updatePhoto: Boolean = true
+    ) {
+        viewModelScope.launch {
+            val spot = repository.getSpotById(id)
+            if (spot != null) {
+                val newPhotoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else spot.photoUri
+                val updated = spot.copy(
+                    spotName = name,
+                    floorLevel = floor,
+                    note = note,
+                    photoUri = newPhotoUri
+                )
+                repository.updateParkingSpot(updated)
+                if (updatePhoto) {
+                    val oldUris = com.example.util.SpotPhotoStorage.parsePhotoUris(spot.photoUri)
+                    val keptSet = com.example.util.SpotPhotoStorage.parsePhotoUris(newPhotoUri).toSet()
+                    val removed = oldUris.filterNot { it in keptSet }
+                    if (removed.isNotEmpty()) {
+                        withContext(Dispatchers.IO) {
+                            com.example.util.SpotPhotoStorage.deletePhotoFiles(getApplication(), removed)
+                        }
+                    }
+                }
+                withContext(Dispatchers.Main) {
+                    openGoogleMapsNavigation(context, updated)
+                }
             }
         }
     }
@@ -1464,7 +1598,27 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun deleteSpot(id: Long) {
         viewModelScope.launch {
+            val existingSpot = repository.getSpotById(id)
+            val wasActive = existingSpot?.isActive == true || activeSpot.value?.id == id
             repository.deleteSpot(id)
+            prefs.edit().remove("max_dist_spot_$id").apply()
+            if (!existingSpot?.photoUri.isNullOrBlank()) {
+                withContext(Dispatchers.IO) {
+                    com.example.util.SpotPhotoStorage.deletePhotoFiles(
+                        getApplication(),
+                        com.example.util.SpotPhotoStorage.parsePhotoUris(existingSpot?.photoUri)
+                    )
+                }
+            }
+            if (wasActive) {
+                compassSensorManager.setTargetBearing(null)
+                compassSensorManager.cancelVibration()
+                stopBtProximityFinder()
+                stopRadarService()
+                try {
+                    com.example.wear.WearDataLayerBridge.getInstance(getApplication()).syncParkingSpot(null)
+                } catch (_: Throwable) {}
+            }
             if (_pinnedSpotIds.value.contains(id)) {
                 val updated = _pinnedSpotIds.value - id
                 _pinnedSpotIds.value = updated
@@ -1475,8 +1629,23 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun clearHistory(keepPinned: Boolean = true) {
         viewModelScope.launch {
+            val activeId = activeSpot.value?.id ?: repository.getActiveSpotDirect()?.id
             val pinned = if (keepPinned) _pinnedSpotIds.value.toList() else emptyList()
+            val willDeleteActive = activeId != null && !pinned.contains(activeId)
             repository.clearHistory(pinned)
+            val remainingPhotoUris = repository.getAllSpotsDirect().map { it.photoUri }
+            withContext(Dispatchers.IO) {
+                com.example.util.SpotPhotoStorage.cleanupOrphanedPhotos(getApplication(), remainingPhotoUris)
+            }
+            if (willDeleteActive) {
+                compassSensorManager.setTargetBearing(null)
+                compassSensorManager.cancelVibration()
+                stopBtProximityFinder()
+                stopRadarService()
+                try {
+                    com.example.wear.WearDataLayerBridge.getInstance(getApplication()).syncParkingSpot(null)
+                } catch (_: Throwable) {}
+            }
             if (!keepPinned) {
                 _pinnedSpotIds.value = emptySet()
                 prefs.edit().remove("pinned_spot_ids").apply()
@@ -1485,10 +1654,17 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     // Bluetooth Car Device Management
+    private suspend fun refreshMonitoredBtCache() {
+        try {
+            val monitored = repository.getMonitoredDevicesDirect()
+            BluetoothDeviceHelper.updateMonitoredDevicesCache(getApplication(), monitored.map { it.address })
+        } catch (_: Throwable) {}
+    }
+
     fun syncSystemPairedDevices() {
         viewModelScope.launch {
             val systemBonded = BluetoothDeviceHelper.getSystemBondedDevices(getApplication())
-            if (systemBonded != null) {
+            if (!systemBonded.isNullOrEmpty()) {
                 val existing = repository.getAllDevicesDirect()
                 val existingMap = existing.associateBy { it.address.uppercase() }
                 val bondedAddresses = systemBonded.map { it.address.uppercase() }.toSet()
@@ -1498,8 +1674,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     val found = existingMap[dev.address.uppercase()]
                     val isCar = BluetoothDeviceHelper.isCarDevice(dev.name, dev.deviceType) ||
                             (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(dev.originalName, dev.deviceType))
-                    val isNonCar = BluetoothDeviceHelper.isNonCarDevice(dev.name) ||
-                            (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isNonCarDevice(dev.originalName))
 
                     if (found == null) {
                         repository.registerBluetoothDevice(
@@ -1510,56 +1684,41 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                             setAsPrimary = isCar
                         )
                     } else {
-                        // Preserve user custom renaming and record original hardware name.
-                        // Auto-detect car devices and ensure their toggle is enabled!
-                        // The auto-detect feature can ONLY enable toggles; it should NEVER disable any toggle.
+                        // Preserve user custom renaming, original hardware name, and explicit monitoring toggle
                         val origName = if (found.originalName.isNotBlank()) found.originalName else dev.name
                         val effectiveName = if (found.isCustomRenamed) found.name else dev.name
                         val effectiveDeviceType = if (isCar) "Car Audio / Infotainment" else found.deviceType
-                        val shouldBeMonitored = if (isCar) true else found.isMonitoredCar
                         if (found.name != effectiveName ||
                             found.originalName != origName ||
-                            found.deviceType != effectiveDeviceType ||
-                            found.isMonitoredCar != shouldBeMonitored
+                            found.deviceType != effectiveDeviceType
                         ) {
                             repository.updateBluetoothDevice(
                                 found.copy(
                                     name = effectiveName,
                                     originalName = origName,
-                                    deviceType = effectiveDeviceType,
-                                    isMonitoredCar = shouldBeMonitored
+                                    deviceType = effectiveDeviceType
                                 )
                             )
                         }
                     }
                 }
 
-                // Strictly ensure only paired/saved devices on the phone are kept:
-                // Remove any devices from the database that are no longer paired with the phone
+                // Remove hardware devices that are no longer paired, while keeping custom virtual (AA:BB:CC) entries
                 existing.forEach { dev ->
-                    if (!bondedAddresses.contains(dev.address.uppercase())) {
+                    val upperAddr = dev.address.uppercase()
+                    if (!upperAddr.startsWith("AA:BB:CC") && !bondedAddresses.contains(upperAddr)) {
                         repository.deleteBluetoothDevice(dev.address)
                     }
                 }
-            } else {
-                // If systemBonded is null (e.g. bluetooth permissions pending or emulator),
-                // inspect existing database devices to auto-detect cars and enable their toggle.
-                // Auto-detect can ONLY enable toggles, never disable any toggle.
-                val existing = repository.getAllDevicesDirect()
-                existing.forEach { dev ->
-                    val isCar = BluetoothDeviceHelper.isCarDevice(dev.name, dev.deviceType) ||
-                            (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(dev.originalName, dev.deviceType))
-                    if (isCar && !dev.isMonitoredCar) {
-                        repository.updateBluetoothDevice(dev.copy(isMonitoredCar = true, deviceType = "Car Audio / Infotainment"))
-                    }
-                }
             }
+            refreshMonitoredBtCache()
         }
     }
 
     fun selectPrimaryCarDevice(address: String) {
         viewModelScope.launch {
             repository.selectPrimaryCarDevice(address)
+            refreshMonitoredBtCache()
             val devices = allDevices.value
             val selected = devices.find { it.address == address }
             withContext(Dispatchers.Main) {
@@ -1576,6 +1735,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun toggleMonitoredDevice(address: String, isMonitored: Boolean) {
         viewModelScope.launch {
             repository.setDeviceMonitored(address, isMonitored)
+            refreshMonitoredBtCache()
         }
     }
 
@@ -1588,6 +1748,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun deleteBluetoothDevice(address: String) {
         viewModelScope.launch {
             repository.deleteBluetoothDevice(address)
+            refreshMonitoredBtCache()
         }
     }
 
@@ -1602,6 +1763,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 ),
                 setAsPrimary = false
             )
+            refreshMonitoredBtCache()
             withContext(Dispatchers.Main) {
                 com.example.notification.ParkingNotificationHelper.showSystemNotification(
                     getApplication(),
@@ -1702,52 +1864,69 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         try {
             context.startActivity(mapsAppIntent)
         } catch (e1: Exception) {
-            try {
-                context.startActivity(geoIntent)
-            } catch (e2: Exception) {
+            // Only launch geo: intent if an external map app (not Pixel Parking itself) handles it
+            val externalGeoHandler = try {
+                context.packageManager.queryIntentActivities(geoIntent, 0)
+                    .firstOrNull { it.activityInfo?.packageName != context.packageName }
+            } catch (_: Throwable) {
+                null
+            }
+            if (externalGeoHandler != null) {
                 try {
-                    context.startActivity(browserIntent)
-                } catch (e3: Exception) {
-                    com.example.notification.ParkingNotificationHelper.showSystemNotification(
-                        getApplication(),
-                        currentStrings.appName,
-                        currentStrings.notificationCouldNotOpenMaps
-                    )
-                }
+                    geoIntent.setPackage(externalGeoHandler.activityInfo.packageName)
+                    context.startActivity(geoIntent)
+                    return
+                } catch (_: Exception) {}
+            }
+            try {
+                context.startActivity(browserIntent)
+            } catch (e3: Exception) {
+                com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                    getApplication(),
+                    currentStrings.appName,
+                    currentStrings.notificationCouldNotOpenMaps
+                )
             }
         }
     }
 
     fun shareParkingLocation(context: Context, spot: ParkingSpot? = null, linkOnly: Boolean = false) {
+        val isGreek = _appLanguage.value == AppLanguage.GREEK
         val targetSpot = spot ?: activeSpot.value ?: allSpots.value.firstOrNull()
         if (targetSpot != null) {
             val mapsUrl = "https://maps.google.com/?q=${targetSpot.latitude},${targetSpot.longitude}"
+            val displaySpotName = localizeSpotName(targetSpot.spotName, currentStrings)
             val shareText = if (linkOnly) {
                 mapsUrl
             } else {
                 buildString {
-                    append("📍 ${targetSpot.spotName}\n")
+                    append("📍 $displaySpotName\n")
                     if (targetSpot.address.isNotBlank()) append("${targetSpot.address}\n")
-                    if (targetSpot.floorLevel.isNotBlank() && !targetSpot.isBluetoothEntry && !targetSpot.isGeofenceEntry) {
-                        append("Floor/Level: ${targetSpot.floorLevel}\n")
+                    if (targetSpot.floorLevel.isNotBlank()) {
+                        val displayFloor = localizeFloor(targetSpot.floorLevel, currentStrings)
+                        append("${currentStrings.floor}: $displayFloor\n")
                     }
-                    if (targetSpot.note.isNotBlank()) append("Notes: ${targetSpot.note}\n")
+                    if (targetSpot.note.isNotBlank()) {
+                        append("${currentStrings.notes}: ${targetSpot.note}\n")
+                    }
                     append(mapsUrl)
                 }
             }
 
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, targetSpot.spotName)
+                putExtra(Intent.EXTRA_SUBJECT, displaySpotName)
                 putExtra(Intent.EXTRA_TEXT, shareText)
             }
-            val chooserIntent = Intent.createChooser(sendIntent, "Share Parking Location").apply {
+            val chooserTitle = if (isGreek) "Κοινοποίηση θέσης στάθμευσης" else "Share Parking Location"
+            val chooserIntent = Intent.createChooser(sendIntent, chooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
                 context.startActivity(chooserIntent)
             } catch (e: Exception) {
-                Toast.makeText(context, "Could not open share menu", Toast.LENGTH_SHORT).show()
+                val errMsg = if (isGreek) "Αδυναμία ανοίγματος μενού κοινοποίησης" else "Could not open share menu"
+                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
             }
             return
         }
@@ -1755,24 +1934,28 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         // Fallback: Share current GPS location if no spot saved yet
         val loc = currentLocation.value
         if (loc != null) {
-            val shareText = "📍 My Current Location\n" +
+            val myLocTitle = if (isGreek) "Η τρέχουσα τοποθεσία μου" else "My Current Location"
+            val shareText = "📍 $myLocTitle\n" +
                     (if (currentAddress.value.isNotBlank()) "${currentAddress.value}\n" else "") +
                     "https://maps.google.com/?q=${loc.latitude},${loc.longitude}"
             val sendIntent = Intent(Intent.ACTION_SEND).apply {
                 type = "text/plain"
-                putExtra(Intent.EXTRA_SUBJECT, "My Location")
+                putExtra(Intent.EXTRA_SUBJECT, myLocTitle)
                 putExtra(Intent.EXTRA_TEXT, shareText)
             }
-            val chooserIntent = Intent.createChooser(sendIntent, "Share Location").apply {
+            val chooserTitle = if (isGreek) "Κοινοποίηση τοποθεσίας" else "Share Location"
+            val chooserIntent = Intent.createChooser(sendIntent, chooserTitle).apply {
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }
             try {
                 context.startActivity(chooserIntent)
             } catch (e: Exception) {
-                Toast.makeText(context, "Could not open share menu", Toast.LENGTH_SHORT).show()
+                val errMsg = if (isGreek) "Αδυναμία ανοίγματος μενού κοινοποίησης" else "Could not open share menu"
+                Toast.makeText(context, errMsg, Toast.LENGTH_SHORT).show()
             }
         } else {
-            Toast.makeText(context, "No parking spot or GPS location to share", Toast.LENGTH_SHORT).show()
+            val noLocMsg = if (isGreek) "Δεν υπάρχει θέση στάθμευσης ή τοποθεσία GPS για κοινοποίηση" else "No parking spot or GPS location to share"
+            Toast.makeText(context, noLocMsg, Toast.LENGTH_SHORT).show()
         }
     }
 
@@ -1784,7 +1967,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         } else {
             val dist = navigationTelemetry.value.formattedDistance
             val displaySpot = localizeSpotName(current.spotName, currentStrings)
-            val hasFloor = current.floorLevel.isNotBlank() && !current.isBluetoothEntry && !current.isGeofenceEntry
+            val hasFloor = current.floorLevel.isNotBlank()
             val subtitle = if (hasFloor) {
                 val displayFloor = localizeFloor(current.floorLevel, currentStrings)
                 "$dist • ${currentStrings.notificationFloorLabel} $displayFloor"
@@ -1941,23 +2124,26 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             val id = repository.saveNewParkingSpot(spot)
             val saved = spot.copy(id = id)
 
-            _currentAddress.value = address
-
             withContext(Dispatchers.Main) {
                 if (startNavigation) {
                     selectTab(AppTab.COMPASS_RADAR)
                     startCompass()
                 }
 
+                val isGreek = _appLanguage.value == AppLanguage.GREEK
                 ParkingNotificationHelper.showCarParkedNotification(getApplication(), saved)
                 com.example.notification.ParkingNotificationHelper.showSystemNotification(
                     getApplication(),
                     currentStrings.appName,
-                    "Saved parking location: $spotName"
+                    if (isGreek) "Αποθηκεύτηκε θέση στάθμευσης: $spotName" else "Saved parking location: $spotName"
                 )
                 onResult?.invoke(
                     true,
-                    "Parking spot saved: $spotName (${String.format(java.util.Locale.US, "%.4f, %.4f", parsed.latitude, parsed.longitude)})"
+                    if (isGreek) {
+                        "Αποθηκεύτηκε θέση: $spotName (${String.format(java.util.Locale.US, "%.4f, %.4f", parsed.latitude, parsed.longitude)})"
+                    } else {
+                        "Parking spot saved: $spotName (${String.format(java.util.Locale.US, "%.4f, %.4f", parsed.latitude, parsed.longitude)})"
+                    }
                 )
             }
         }
@@ -1968,12 +2154,13 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         onComplete: ((Boolean) -> Unit)? = null
     ) {
         viewModelScope.launch(Dispatchers.IO) {
+            val isGreek = _appLanguage.value == AppLanguage.GREEK
             val isLikelyUrl = rawTextOrUri.contains("http://", ignoreCase = true) || rawTextOrUri.contains("https://", ignoreCase = true)
             if (isLikelyUrl) {
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         getApplication(),
-                        "Resolving Google Maps location...",
+                        if (isGreek) "Ανάλυση τοποθεσίας Google Maps..." else "Resolving Google Maps location...",
                         Toast.LENGTH_SHORT
                     ).show()
                 }
@@ -1984,7 +2171,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 withContext(Dispatchers.Main) {
                     Toast.makeText(
                         getApplication(),
-                        "Could not find valid coordinates in shared content",
+                        if (isGreek) "Δεν βρέθηκαν έγκυρες συντεταγμένες στο περιεχόμενο" else "Could not find valid coordinates in shared content",
                         Toast.LENGTH_SHORT
                     ).show()
                     onComplete?.invoke(false)
@@ -2000,7 +2187,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             val spotName = when {
                 !parsed.label.isNullOrBlank() -> parsed.label.trim()
                 !address.isNullOrBlank() && !address.contains("Unknown", ignoreCase = true) && !address.contains("Unable", ignoreCase = true) -> address.trim()
-                else -> "Shared Parking Spot"
+                else -> if (isGreek) "Κοινοποιημένη θέση στάθμευσης" else "Shared Parking Spot"
             }
 
             val spot = ParkingSpot(
@@ -2022,8 +2209,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             val id = repository.saveNewParkingSpot(spot)
             val saved = spot.copy(id = id)
 
-            _currentAddress.value = address
-
             withContext(Dispatchers.Main) {
                 // Automatically start navigation and open the Waypoint tab
                 selectTab(AppTab.COMPASS_RADAR)
@@ -2033,11 +2218,15 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                 com.example.notification.ParkingNotificationHelper.showSystemNotification(
                     getApplication(),
                     currentStrings.appName,
-                    "Navigating to far away spot: $spotName"
+                    if (isGreek) "Πλοήγηση προς απομακρυσμένη θέση: $spotName" else "Navigating to far away spot: $spotName"
                 )
                 Toast.makeText(
                     getApplication(),
-                    "Far away spot saved: $spotName! Navigating via Waypoint radar...",
+                    if (isGreek) {
+                        "Αποθηκεύτηκε απομακρυσμένη θέση: $spotName! Πλοήγηση μέσω Waypoint..."
+                    } else {
+                        "Far away spot saved: $spotName! Navigating via Waypoint radar..."
+                    },
                     Toast.LENGTH_LONG
                 ).show()
 
@@ -2224,12 +2413,15 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             return
         }
 
-        // Clean zero state when no timer is active, paused, stopped, or ringing
-        if (!_timerIsRunning.value && !_timerIsPaused.value && !_timerIsStopped.value && !_isAlarmActive.value) {
-            _timerRemainingSeconds.value = 0L
-            _timerTotalSeconds.value = 0L
-            _timerEndTimestamp.value = null
-        }
+        // Clean zero state when no timer is active, paused, stopped, or ringing in persisted prefs
+        timerJob?.cancel()
+        _timerIsRunning.value = false
+        _timerIsPaused.value = false
+        _timerIsStopped.value = false
+        _isAlarmActive.value = false
+        _timerRemainingSeconds.value = 0L
+        _timerTotalSeconds.value = 0L
+        _timerEndTimestamp.value = null
     }
 
     private fun startTimerTickerLoop() {
@@ -2657,10 +2849,6 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     fun downloadAndInstallUpdate(context: Context, downloadUrl: String) {
-        if (com.example.util.WhatsNewManager.hasMessageChanged(context)) {
-            _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(context, currentStrings)
-            _showWhatsNew.value = true
-        }
         com.example.util.UpdateManager.startDownload(context, downloadUrl, _appLanguage.value)
     }
 
@@ -2682,7 +2870,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun resetDeveloperWhatsNewMessage() {
         com.example.util.WhatsNewManager.resetToDefaultMessage(getApplication())
-        _whatsNewMessage.value = com.example.util.WhatsNewManager.CURRENT_MESSAGE
+        _whatsNewMessage.value = com.example.util.WhatsNewManager.getActiveMessage(getApplication(), currentStrings)
     }
 
     /**
@@ -2804,7 +2992,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         } else {
             com.example.geofence.GeofenceManager.stopGeofenceWalkingAutoPark(app)
         }
-        if (com.example.service.AutoParkLocationService.isMonitoringEnabled(app)) {
+        val restoredAutoMonitor = com.example.service.AutoParkLocationService.isMonitoringEnabled(app)
+        _isAutoMonitorEnabled.value = restoredAutoMonitor
+        if (restoredAutoMonitor) {
             com.example.service.AutoParkLocationService.startMonitoring(app)
         } else {
             com.example.service.AutoParkLocationService.stopMonitoring(app)

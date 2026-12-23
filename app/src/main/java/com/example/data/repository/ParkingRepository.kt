@@ -110,9 +110,14 @@ class ParkingRepository(
 
             // Case C: Rapid broadcast duplicate detection (ACL + A2DP + Headset arriving within seconds)
             // Simultaneous profile broadcasts arrive within milliseconds at the exact same coordinates.
-            // A genuine new/second Bluetooth disconnect (arriving after the rapid window or at a new location)
-            // is a distinct parking event and must be saved.
-            val isRapidDuplicate = isSameCoords && timeDiffMs < 10_000L
+            // Never drop manual saves or cross-source saves (e.g. Walk Away when BT dedup is disabled).
+            val isSameBtSource = sanitizedSpot.isBluetoothEntry && mostRecent.isBluetoothEntry && (
+                isSameBtDevice ||
+                (!sanitizedSpot.bluetoothDeviceName.isNullOrBlank() &&
+                    sanitizedSpot.bluetoothDeviceName.equals(mostRecent.bluetoothDeviceName, ignoreCase = true))
+            )
+            val isRapidDuplicate = sanitizedSpot.isAutoSaved && mostRecent.isAutoSaved &&
+                isSameCoords && timeDiffMs < 10_000L && (isSameBtSource || isBothGeofence)
             val isDuplicateGeofence = isBothGeofence && isNearby && timeDiffMs < 60_000L
 
             if (isRapidDuplicate || isDuplicateGeofence) {
@@ -150,10 +155,49 @@ class ParkingRepository(
     }
 
     suspend fun setActiveSpot(spotId: Long) {
-        val spot = parkingSpotDao.getSpotById(spotId)
-        if (spot != null) {
-            parkingSpotDao.deactivateAllSpots()
-            parkingSpotDao.updateSpot(spot.copy(isActive = true))
+        val block: suspend () -> Unit = {
+            val spot = parkingSpotDao.getSpotById(spotId)
+            if (spot != null) {
+                parkingSpotDao.deactivateAllSpots()
+                parkingSpotDao.updateSpot(spot.copy(isActive = true))
+            }
+        }
+        if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
+        }
+    }
+
+    suspend fun updateSpotAndActivate(
+        id: Long,
+        name: String,
+        floor: String,
+        note: String,
+        photoUri: String?,
+        updatePhoto: Boolean
+    ): ParkingSpot? {
+        val block: suspend () -> ParkingSpot? = {
+            val spot = parkingSpotDao.getSpotById(id)
+            if (spot != null) {
+                val updated = spot.copy(
+                    spotName = name,
+                    floorLevel = floor,
+                    note = note,
+                    photoUri = if (updatePhoto) photoUri?.takeIf { it.isNotBlank() } else spot.photoUri,
+                    isActive = true
+                )
+                parkingSpotDao.deactivateAllSpots()
+                parkingSpotDao.updateSpot(updated)
+                updated
+            } else {
+                null
+            }
+        }
+        return if (database != null) {
+            database.withTransaction { block() }
+        } else {
+            block()
         }
     }
 
@@ -443,7 +487,6 @@ class ParkingRepository(
     }
 
     suspend fun seedInitialDataIfEmpty() {
-        // Purge any legacy dummy spots to ensure only real GPS locations are stored
-        parkingSpotDao.deleteLegacyDemoSpots()
+        // Intentionally no-op: never run broad substring deletes on startup (previously wiped real BMW/Tesla/San Francisco/Market St spots).
     }
 }

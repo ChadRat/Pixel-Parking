@@ -100,21 +100,27 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="geo" />
             </intent-filter>
-            <!-- Open coordinates via Google Maps web and short links -->
+            <!-- Open coordinates via Google Maps host-only web and short links -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
-                <data android:scheme="https" android:host="maps.google.com" />
-                <data android:scheme="https" android:host="www.google.com" android:pathPrefix="/maps" />
-                <data android:scheme="https" android:host="google.com" android:pathPrefix="/maps" />
-                <data android:scheme="https" android:host="maps.app.goo.gl" />
-                <data android:scheme="https" android:host="goo.gl" android:pathPrefix="/maps" />
-                <data android:scheme="http" android:host="maps.google.com" />
-                <data android:scheme="http" android:host="www.google.com" android:pathPrefix="/maps" />
-                <data android:scheme="http" android:host="google.com" android:pathPrefix="/maps" />
-                <data android:scheme="http" android:host="maps.app.goo.gl" />
-                <data android:scheme="http" android:host="goo.gl" android:pathPrefix="/maps" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="maps.google.com" />
+                <data android:host="maps.app.goo.gl" />
+            </intent-filter>
+            <!-- Open coordinates via Google Maps /maps path links -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="https" />
+                <data android:scheme="http" />
+                <data android:host="www.google.com" />
+                <data android:host="google.com" />
+                <data android:host="goo.gl" />
+                <data android:pathPrefix="/maps" />
             </intent-filter>
         </activity>
 
@@ -159,7 +165,7 @@
         <!-- Foreground Service for background Bluetooth disconnect location auto-saving -->
         <service
             android:name=".service.AutoParkLocationService"
-            android:foregroundServiceType="location"
+            android:foregroundServiceType="location|connectedDevice"
             android:stopWithTask="false"
             android:exported="false" />
 
@@ -192,11 +198,10 @@
                 android:resource="@xml/file_paths" />
         </provider>
 
-        <receiver android:name=".receiver.UpdateReceiver" android:exported="true">
+        <receiver android:name=".receiver.UpdateReceiver" android:exported="false">
             <intent-filter>
                 <action android:name="com.example.ACTION_DOWNLOAD_UPDATE" />
                 <action android:name="com.example.ACTION_INSTALL_UPDATE" />
-                <action android:name="android.intent.action.DOWNLOAD_COMPLETE" />
             </intent-filter>
         </receiver>
         <receiver android:name=".receiver.AlarmReceiver" android:exported="false">
@@ -228,7 +233,7 @@
         </receiver>
         <service
             android:name=".service.QuickSaveTileService"
-            android:label="Save Parking"
+            android:label="@string/qs_tile_save_parking"
             android:icon="@drawable/ic_qs_tile"
             android:permission="android.permission.BIND_QUICK_SETTINGS_TILE"
             android:exported="true">

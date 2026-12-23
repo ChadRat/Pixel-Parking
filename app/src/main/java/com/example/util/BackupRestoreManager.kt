@@ -759,6 +759,10 @@ object BackupRestoreManager {
                 devices = devicesList,
                 mergeWithExisting = mergeHistory
             )
+            if (!mergeHistory) {
+                val remainingUris = repository.getAllSpotsDirect().map { it.photoUri }
+                SpotPhotoStorage.cleanupOrphanedPhotos(context, remainingUris)
+            }
 
             // Commit staged preferences ONLY after the JSON parsed cleanly and DB restore succeeded,
             // remapping spot-ID-indexed preferences (pinned_spot_ids, max_dist_spot_*) using idMap.

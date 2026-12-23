@@ -182,6 +182,8 @@ class ParkingTimerAlarmReceiver : BroadcastReceiver() {
             prefs.edit().remove(KEY_SCHEDULED_REMINDER_MINS).apply()
         }
 
+        const val DEFAULT_TIMER_REMINDERS = "60,30,15"
+
         fun rescheduleFromPrefs(context: Context) {
             val appContext = context.applicationContext
             val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -191,7 +193,7 @@ class ParkingTimerAlarmReceiver : BroadcastReceiver() {
 
             val now = System.currentTimeMillis()
             if (endTimestamp > now) {
-                val remindersRaw = prefs.getString(KEY_TIMER_REMINDERS, "10") ?: "10"
+                val remindersRaw = prefs.getString(KEY_TIMER_REMINDERS, DEFAULT_TIMER_REMINDERS) ?: DEFAULT_TIMER_REMINDERS
                 val reminders = remindersRaw.split(",")
                     .mapNotNull { it.trim().toIntOrNull() }
                     .filter { it in 0..180 }
@@ -219,7 +221,7 @@ class ParkingTimerAlarmReceiver : BroadcastReceiver() {
             if (remainingSeconds <= 0L) return false
 
             val endTimestamp = System.currentTimeMillis() + remainingSeconds * 1000L
-            val remindersRaw = prefs.getString(KEY_TIMER_REMINDERS, "10") ?: "10"
+            val remindersRaw = prefs.getString(KEY_TIMER_REMINDERS, DEFAULT_TIMER_REMINDERS) ?: DEFAULT_TIMER_REMINDERS
             val reminders = remindersRaw.split(",")
                 .mapNotNull { it.trim().toIntOrNull() }
                 .filter { it in 0..180 }

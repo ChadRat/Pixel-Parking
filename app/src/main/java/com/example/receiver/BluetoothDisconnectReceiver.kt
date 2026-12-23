@@ -290,9 +290,15 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         }
                     }
 
-                    val isCarOrMonitored = matched?.isMonitoredCar == true ||
-                            (connName != null && BluetoothDeviceHelper.isCarDevice(name = connName, bluetoothDevice = device)) ||
-                            repository.getMonitoredDevicesDirect().any { it.address.equals(connAddress, ignoreCase = true) }
+                    val isCarOrMonitored = if (matched != null) {
+                        matched.isMonitoredCar
+                    } else {
+                        repository.getMonitoredDevicesDirect().any { it.address.equals(connAddress, ignoreCase = true) }
+                    }
+                    BluetoothDeviceHelper.updateMonitoredDevicesCache(
+                        context,
+                        repository.getMonitoredDevicesDirect().map { it.address }
+                    )
 
                     if (isCarOrMonitored) {
                         val activeCarName = matched?.name ?: connName ?: "Car Bluetooth"
@@ -338,38 +344,8 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                 )
 
                 // 6. Check explicitly selected (monitored) car devices from the BT car menu
-                var allMonitored = repository.getMonitoredDevicesDirect()
-                if (allMonitored.isEmpty() && !isSimulatedDisconnect) {
-                    val allDevices = repository.getAllDevicesDirect()
-                    val candidateCar = allDevices.firstOrNull { dev ->
-                        dev.isMonitoredCar ||
-                            BluetoothDeviceHelper.isCarDevice(dev.name, dev.deviceType) ||
-                            (dev.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(dev.originalName, dev.deviceType))
-                    } ?: if (!rawAddress.isNullOrBlank() || !rawName.isNullOrBlank()) {
-                        repository.findMatchingDevice(rawAddress, rawName)?.takeIf {
-                            it.isMonitoredCar ||
-                                BluetoothDeviceHelper.isCarDevice(it.name, it.deviceType) ||
-                                (it.originalName.isNotBlank() && BluetoothDeviceHelper.isCarDevice(it.originalName, it.deviceType))
-                        }
-                    } else null
-
-                    if (candidateCar != null) {
-                        Log.d(TAG, "Auto-monitoring '${candidateCar.name}' for disconnect auto-park.")
-                        repository.setDeviceMonitored(candidateCar.address, true)
-                        allMonitored = listOf(candidateCar.copy(isMonitoredCar = true))
-                    } else if (BluetoothDeviceHelper.isCarDevice(rawName)) {
-                        val newCar = BluetoothCarDevice(
-                            address = rawAddress ?: "00:00:00:00:00:00",
-                            name = rawName ?: "Car Bluetooth",
-                            originalName = rawName ?: "Car Bluetooth",
-                            deviceType = "Car Audio / Infotainment",
-                            isMonitoredCar = true,
-                            lastConnectedTimestamp = System.currentTimeMillis()
-                        )
-                        repository.registerBluetoothDevice(newCar, setAsPrimary = true)
-                        allMonitored = listOf(newCar)
-                    }
-                }
+                val allMonitored = repository.getMonitoredDevicesDirect()
+                BluetoothDeviceHelper.updateMonitoredDevicesCache(context, allMonitored.map { it.address })
 
                 val targetAddress: String? = rawAddress
                 val targetName: String? = rawName
@@ -399,22 +375,20 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         (targetAddress.isNullOrBlank() || targetAddress.equals(com.example.service.AutoParkLocationService.watchedCarAddress, ignoreCase = true))
                     ) {
                         repository.getDeviceByAddress(com.example.service.AutoParkLocationService.watchedCarAddress!!)
+                            ?.takeIf { it.isMonitoredCar }
                     } else {
-                        // Unrelated Bluetooth device disconnected (e.g. smartwatch, earbuds). Ignore completely!
+                        // Unrelated or disabled Bluetooth device disconnected. Ignore completely!
                         null
                     }
                 } else {
-                    // Disconnect event with no target device info (e.g., Bluetooth turned off completely on phone)
-                    if (isBtTurningOff) {
-                        if (com.example.service.AutoParkLocationService.isWatching &&
-                            !com.example.service.AutoParkLocationService.watchedCarAddress.isNullOrBlank()
-                        ) {
-                            repository.getDeviceByAddress(com.example.service.AutoParkLocationService.watchedCarAddress!!)
-                        } else if (allMonitored.size == 1) {
-                            allMonitored.first()
-                        } else {
-                            allMonitored.maxByOrNull { it.lastConnectedTimestamp }
-                        }
+                    // Disconnect event with no target device info (e.g., Bluetooth turned off / Airplane Mode):
+                    // ONLY auto-park if a monitored vehicle was actively connected right before Bluetooth turned off.
+                    if (isBtTurningOff &&
+                        com.example.service.AutoParkLocationService.isWatching &&
+                        !com.example.service.AutoParkLocationService.watchedCarAddress.isNullOrBlank()
+                    ) {
+                        repository.getDeviceByAddress(com.example.service.AutoParkLocationService.watchedCarAddress!!)
+                            ?.takeIf { it.isMonitoredCar }
                     } else null
                 }
 
@@ -637,29 +611,9 @@ class BluetoothDisconnectReceiver : BroadcastReceiver() {
                         com.example.wear.WearDataLayerBridge.getInstance(context).syncParkingSpot(savedSpot)
                     } catch (_: Throwable) {}
 
-                    // Emit ONE clear notification (special Underground Entrance explanation when underground, else standard BT saved)
+                    // Emit ONE clear notification (ParkingNotificationHelper handles silent background address upgrade if needed)
                     ParkingNotificationHelper.showCarParkedNotification(context, savedSpot)
                     Log.d(TAG, "Successfully auto-parked vehicle '$effectiveDeviceName' ($effectiveDeviceAddress) [underground=$isUndergroundFallback] with ID: $newId at $resolvedAddress (±${accuracy}m)")
-
-                    // If initial save fell back to coordinates due to network delay, resolve in background and update notification
-                    if (LocationHelper.isCoordinatesString(resolvedAddress)) {
-                        CoroutineScope(Dispatchers.IO).launch {
-                            try {
-                                val asyncAddress = withTimeoutOrNull(6000L) {
-                                    LocationHelper.getStreetNameOrCoordinates(context, lat, lng)
-                                }
-                                if (!asyncAddress.isNullOrBlank() && !LocationHelper.isCoordinatesString(asyncAddress) && asyncAddress != savedSpot.address) {
-                                    val updatedSpot = savedSpot.copy(address = asyncAddress)
-                                    repository.updateParkingSpot(updatedSpot)
-                                    com.example.wear.WearDataLayerBridge.getInstance(context).syncParkingSpot(updatedSpot)
-                                    ParkingNotificationHelper.showCarParkedNotification(context, updatedSpot)
-                                    Log.d(TAG, "Updated database spot and notification with resolved street address: $asyncAddress")
-                                }
-                            } catch (e: Throwable) {
-                                Log.d(TAG, "Background geocoding completed: ${e.message}")
-                            }
-                        }
-                    }
 
                     try {
                         com.example.service.AutoParkLocationService.stopWatching(context)

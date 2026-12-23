@@ -27,7 +27,13 @@ class ParkingRadarService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val action = intent?.action
+        if (intent == null) {
+            setRunning(false)
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
+        val action = intent.action
         if (action == ACTION_STOP_RADAR) {
             setRunning(false)
             try {
@@ -45,8 +51,8 @@ class ParkingRadarService : Service() {
         }
 
         val strings = getAppStrings()
-        val distanceText = intent?.getStringExtra("distance_text") ?: strings.notificationTrackingDistance
-        val spotName = intent?.getStringExtra("spot_name") ?: strings.parkedVehicle
+        val distanceText = intent.getStringExtra("distance_text") ?: strings.notificationTrackingDistance
+        val spotName = intent.getStringExtra("spot_name") ?: strings.parkedVehicle
 
         val notification = buildForegroundNotification(spotName, distanceText)
         try {
@@ -68,7 +74,7 @@ class ParkingRadarService : Service() {
             return START_NOT_STICKY
         }
 
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {

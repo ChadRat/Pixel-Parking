@@ -240,6 +240,9 @@ fun ParkingTimerButton(
     val currentIsRunning by rememberUpdatedState(isRunning)
     val currentEditMode by rememberUpdatedState(editMode)
     val currentRemainingSeconds by rememberUpdatedState(remainingSeconds)
+    val currentIsStopped by rememberUpdatedState(effectiveIsStopped)
+    val currentOnDirectStart by rememberUpdatedState(onDirectStart)
+    val currentOnDirectStop by rememberUpdatedState(onDirectStop)
 
     val context = LocalContext.current
     val haptic = LocalHapticFeedback.current
@@ -271,7 +274,7 @@ fun ParkingTimerButton(
                                 if (viewModel != null) {
                                     viewModel.stopParkingTimerWithNotification()
                                 } else {
-                                    onDirectStop()
+                                    currentOnDirectStop()
                                 }
                             }
                         }
@@ -290,20 +293,20 @@ fun ParkingTimerButton(
 
                             // If not held and not dragged, treat as tap
                             if (!stopHoldTriggered && !hasDragged && elapsed < 450L) {
-                                if (effectiveIsStopped) {
+                                if (currentIsStopped) {
                                     // When stopped and red, a single tap restarts if time > 0, or cancels to 00:00
                                     editMode = TimerPillEditMode.IDLE
                                     if (currentRemainingSeconds <= 0L) {
                                         if (viewModel != null) {
                                             viewModel.resetTimerToZero()
                                         } else {
-                                            onDirectStop()
+                                            currentOnDirectStop()
                                         }
                                     } else {
                                         if (viewModel != null) {
                                             viewModel.startParkingTimer()
                                         } else {
-                                            onDirectStart()
+                                            currentOnDirectStart()
                                         }
                                     }
                                 } else {
@@ -320,13 +323,13 @@ fun ParkingTimerButton(
                                                 if (viewModel != null) {
                                                     viewModel.resetTimerToZero()
                                                 } else {
-                                                    onDirectStop()
+                                                    currentOnDirectStop()
                                                 }
                                             } else {
                                                 if (viewModel != null) {
                                                     viewModel.startParkingTimer()
                                                 } else {
-                                                    onDirectStart()
+                                                    currentOnDirectStart()
                                                 }
                                             }
                                         }

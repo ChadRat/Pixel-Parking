@@ -156,14 +156,16 @@ fun WearWaypointScreen(
         val shapeSize = (if (screenWidth < screenHeight) screenWidth * 0.925f else screenHeight * 0.925f).coerceIn(172.dp, 224.dp)
 
         val scrollVal = scrollState.value.toFloat()
+        val maxScroll = scrollState.maxValue.toFloat()
 
-        // Bottom Action Button scroll growth progress:
-        // Starts expanding gradually after scrolling past 60px with a slightly slower, smoother revealing animation
-        val buttonScrollProgress = remember(scrollVal) {
-            if (scrollVal <= 60f) {
+        // Density-independent scroll progress inside a constant-height container so mdpi/hdpi watches
+        // expand the button cleanly and scrollState.maxValue never mutates mid-scroll.
+        val buttonScrollProgress = remember(scrollVal, maxScroll) {
+            if (maxScroll <= 1f) {
                 0f
             } else {
-                ((scrollVal - 60f) / 120f).coerceIn(0f, 1f)
+                val fraction = (scrollVal / maxScroll).coerceIn(0f, 1f)
+                ((fraction - 0.12f) / 0.88f).coerceIn(0f, 1f)
             }
         }
 
@@ -207,7 +209,12 @@ fun WearWaypointScreen(
                                     coroutineScope.launch {
                                         scrollState.scrollTo(0)
                                     }
-                                    stateHolder.saveCurrentSpot(lat, lng, alt, "Saved Location")
+                                    stateHolder.saveCurrentSpot(
+                                        lat,
+                                        lng,
+                                        alt,
+                                        context.getString(com.PixelParking.wear.R.string.saved_location)
+                                    )
                                 }
                             )
                         } else {
@@ -253,25 +260,31 @@ fun WearWaypointScreen(
 
             Spacer(modifier = Modifier.height(4.dp))
 
-            // BOTTOM DYNAMIC BUTTON: Google Maps / Found Car Button
-            // Automatically turns into Found Car when very close, and allows manual 500ms toggle anytime
-            WearGoogleMapsButton(
-                latitude = parkingState.latitude,
-                longitude = parkingState.longitude,
-                hasActiveTarget = hasActiveTarget,
-                isVeryClose = isVeryClose,
-                scrollProgress = buttonScrollProgress,
-                onMarkCarFound = {
-                    coroutineScope.launch {
-                        scrollState.scrollTo(0)
-                    }
-                    stateHolder.markCarFound()
-                },
-                mapsContainerColor = mapsContainerColor,
-                mapsContentColor = mapsContentColor,
-                foundContainerColor = foundContainerColor,
-                foundContentColor = foundContentColor
-            )
+            // BOTTOM DYNAMIC BUTTON: fixed-height slot prevents scrollState.maxValue mutation mid-scroll
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(68.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                WearGoogleMapsButton(
+                    latitude = parkingState.latitude,
+                    longitude = parkingState.longitude,
+                    hasActiveTarget = hasActiveTarget,
+                    isVeryClose = isVeryClose,
+                    scrollProgress = buttonScrollProgress,
+                    onMarkCarFound = {
+                        coroutineScope.launch {
+                            scrollState.scrollTo(0)
+                        }
+                        stateHolder.markCarFound()
+                    },
+                    mapsContainerColor = mapsContainerColor,
+                    mapsContentColor = mapsContentColor,
+                    foundContainerColor = foundContainerColor,
+                    foundContentColor = foundContentColor
+                )
+            }
 
             // Strict minimal bottom clearance: user cannot scroll much distance past fully expanded button
             // Increased to 32.dp to allow scrolling down past the button edges so it's not cropped by round screens

@@ -141,26 +141,45 @@ fun BackgroundDiagnosticBanner(
     ) { granted ->
         hasFineLocation = granted
         hasBackgroundLocation = checkBackgroundLocation(context)
+        if (!granted) {
+            val activity = context as? android.app.Activity
+            if (activity != null && !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_FINE_LOCATION)) {
+                openAppSettings(context)
+            }
+        }
     }
 
     val backgroundLocationLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasBackgroundLocation = granted
+        if (!granted) {
+            val activity = context as? android.app.Activity
+            if (activity != null && !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.ACCESS_BACKGROUND_LOCATION)) {
+                openAppSettings(context)
+            }
+        }
     }
 
     val bluetoothConnectLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { granted ->
         hasBluetoothConnect = granted
+        if (!granted && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            val activity = context as? android.app.Activity
+            if (activity != null && !androidx.core.app.ActivityCompat.shouldShowRequestPermissionRationale(activity, Manifest.permission.BLUETOOTH_CONNECT)) {
+                openAppSettings(context)
+            }
+        }
     }
 
     val isBluetoothNeeded = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
     val isBluetoothGranted = !isBluetoothNeeded || hasBluetoothConnect
-    val isAllGranted = isBatteryOptimizationIgnored && hasBackgroundLocation && isBluetoothGranted
+    val isLocationGranted = hasFineLocation && hasBackgroundLocation
+    val isAllGranted = isBatteryOptimizationIgnored && isLocationGranted && isBluetoothGranted
 
     val pendingBattery = !isBatteryOptimizationIgnored
-    val pendingLocation = !hasBackgroundLocation
+    val pendingLocation = !isLocationGranted
     val pendingBluetooth = isBluetoothNeeded && !hasBluetoothConnect
 
     val totalSteps = if (isBluetoothNeeded) 3 else 2
@@ -754,7 +773,7 @@ private fun checkBackgroundLocation(context: Context): Boolean {
             Manifest.permission.ACCESS_BACKGROUND_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
     } else {
-        true
+        checkFineLocation(context)
     }
 }
 

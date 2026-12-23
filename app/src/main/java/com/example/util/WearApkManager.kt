@@ -117,7 +117,16 @@ object WearApkManager {
                         throw e
                     }
                 } else {
-                    val downloadsDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    val hasLegacyWritePerm = androidx.core.content.ContextCompat.checkSelfPermission(
+                        context,
+                        android.Manifest.permission.WRITE_EXTERNAL_STORAGE
+                    ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+                    val downloadsDir = if (hasLegacyWritePerm) {
+                        @Suppress("DEPRECATION")
+                        Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
+                    } else {
+                        context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.cacheDir
+                    }
                     downloadsDir.mkdirs()
                     val targetFile = File(downloadsDir, fileName)
 

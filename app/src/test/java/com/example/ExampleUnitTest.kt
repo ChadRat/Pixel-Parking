@@ -1524,6 +1524,241 @@ class ExampleUnitTest {
         val shortWindowScale = com.example.ui.theme.calculateResponsiveUiScale(411, 520)
         assertTrue("Short window must shrink UI to prevent vertical overlap", shortWindowScale < 0.70f)
     }
+
+    @Test
+    fun testCoordinateParserRound4Fixes() {
+        // 1. Multi-word Google Maps /place/ URL with !3d/!4d pin coordinates must not truncate at '+'
+        val placeUrl = "https://www.google.com/maps/place/Central+Park/@40.7829,-73.9654,15z/data=!4m6!3m5!1s0x0:0x0!8m2!3d40.785091!4d-73.968285"
+        val parsedPlace = com.example.util.CoordinateParser.parse(placeUrl)
+        assertNotNull("Multi-word /place/ URL must parse", parsedPlace)
+        assertEquals(40.785091, parsedPlace!!.latitude, 0.0001)
+        assertEquals(-73.968285, parsedPlace.longitude, 0.0001)
+        assertEquals("Central Park", parsedPlace.label)
+
+        // 2. Unicode DMS prime/double-prime symbols (′ / ″)
+        val unicodeDms = "37° 59′ 02.4″ N, 23° 43′ 39.0″ E"
+        val parsedDms = com.example.util.CoordinateParser.parse(unicodeDms)
+        assertNotNull("Unicode DMS coordinates must parse", parsedDms)
+        assertEquals(37.9840, parsedDms!!.latitude, 0.001)
+        assertEquals(23.7275, parsedDms.longitude, 0.001)
+
+        // 3. Free-text postal code must NOT be misparsed as coordinates
+        val postalText = "Athens 105 58"
+        org.junit.Assert.assertNull("Postal code text must not parse as coordinates", com.example.util.CoordinateParser.parse(postalText))
+
+        // 4. Out-of-range latitude must NOT partially match trailing digits (e.g., 123.456 -> 23.456)
+        val outOfRange = "123.456, 78.90"
+        org.junit.Assert.assertNull("Out-of-range decimal pair must be rejected", com.example.util.CoordinateParser.parse(outOfRange))
+
+        // 5. Explicit integer coordinate pair still parses cleanly
+        val explicitPair = com.example.util.CoordinateParser.parse("38, 23")
+        assertNotNull("Explicit comma-separated integer pair must parse", explicitPair)
+        assertEquals(38.0, explicitPair!!.latitude, 0.0001)
+        assertEquals(23.0, explicitPair.longitude, 0.0001)
+    }
+
+    @Test
+    fun testSunCalculatorUtcMidnightWraparound() {
+        fun utcMillis(year: Int, month: Int, day: Int, hour: Int, minute: Int): Long {
+            return java.util.Calendar.getInstance(java.util.TimeZone.getTimeZone("UTC")).apply {
+                set(year, month - 1, day, hour, minute, 0)
+                set(java.util.Calendar.MILLISECOND, 0)
+            }.timeInMillis
+        }
+
+        // San Francisco (37.7749, -122.4194) in June: sunrise ~12:48 UTC, sunset ~03:35 UTC (wraps UTC midnight)
+        val sfMidday = SunCalculator.getSunTimes(37.7749, -122.4194, utcMillis(2026, 6, 21, 20, 0))
+        assertTrue("San Francisco at 13:00 local (20:00 UTC) must be daytime", sfMidday.isDaytime)
+
+        val sfMidnight = SunCalculator.getSunTimes(37.7749, -122.4194, utcMillis(2026, 6, 21, 7, 0))
+        assertFalse("San Francisco at 00:00 local (07:00 UTC) must be nighttime", sfMidnight.isDaytime)
+
+        // Tokyo (35.6762, 139.6503) in June: sunrise ~19:25 UTC, sunset ~10:00 UTC (wraps UTC midnight)
+        val tokyoMidday = SunCalculator.getSunTimes(35.6762, 139.6503, utcMillis(2026, 6, 21, 3, 0))
+        assertTrue("Tokyo at 12:00 local (03:00 UTC) must be daytime", tokyoMidday.isDaytime)
+
+        val tokyoMidnight = SunCalculator.getSunTimes(35.6762, 139.6503, utcMillis(2026, 6, 21, 15, 0))
+        assertFalse("Tokyo at 00:00 local (15:00 UTC) must be nighttime", tokyoMidnight.isDaytime)
+    }
+
+    @Test
+    fun testUpdateManagerVersionAndSecurityChecks() {
+        // Case-insensitive v/V prefix handling
+        assertTrue(com.example.util.UpdateManager.isNewerVersion("0.69", "V0.70"))
+        assertFalse(com.example.util.UpdateManager.isNewerVersion("V0.70", "0.70"))
+
+        // Mixed 2-part vs 3-part minor decimal versioning (0.8 = 0.80 > 0.75.1)
+        assertTrue(com.example.util.UpdateManager.isNewerVersion("0.75.1", "0.8"))
+        assertFalse(com.example.util.UpdateManager.isNewerVersion("0.8", "0.75.1"))
+
+        // Trusted update URL allowlist
+        assertTrue(
+            com.example.util.UpdateManager.isTrustedUpdateUrl(
+                "https://github.com/ChadRat/Pixel-Parking/releases/download/v0.70/app-release.apk"
+            )
+        )
+        assertTrue(
+            com.example.util.UpdateManager.isTrustedUpdateUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset-123/app.apk"
+            )
+        )
+        assertFalse(
+            com.example.util.UpdateManager.isTrustedUpdateUrl(
+                "http://github.com/ChadRat/Pixel-Parking/releases/download/v0.70/app-release.apk"
+            )
+        )
+        assertFalse(
+            com.example.util.UpdateManager.isTrustedUpdateUrl(
+                "https://evil.example.com/Pixel-Parking.apk"
+            )
+        )
+        assertFalse(
+            com.example.util.UpdateManager.isTrustedUpdateUrl(
+                "https://github.com/OtherUser/OtherRepo/releases/download/v1.0/app.apk"
+            )
+        )
+
+        // Notification IDs must not collide with ParkingNotificationHelper (1001..1008)
+        val parkingIds = setOf(
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_PARKED,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_SERVICE,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_GENERAL,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_TIMER_ALARM,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_TIMER_RUNNING,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_TIMER_STOPPED,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_AUTOPARK_SAVING,
+            com.example.notification.ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER
+        )
+        val updateIds = setOf(
+            com.example.util.UpdateManager.NOTIFICATION_ID_UPDATE_ALERT,
+            com.example.util.UpdateManager.NOTIFICATION_ID_PROGRESS,
+            com.example.util.UpdateManager.NOTIFICATION_ID_COMPLETED
+        )
+        assertTrue("Update notification IDs must not collide with parking notifications", parkingIds.intersect(updateIds).isEmpty())
+    }
+
+    @Test
+    fun testParkingRepositoryRound4SafetyFixes() = kotlinx.coroutines.runBlocking {
+        val spotList = mutableListOf<com.example.data.entity.ParkingSpot>()
+        var nextId = 1L
+        var legacyDeleteCalled = false
+
+        val fakeSpotDao = object : com.example.data.dao.ParkingSpotDao {
+            override fun getAllSpots() = kotlinx.coroutines.flow.flowOf(spotList.toList())
+            override suspend fun getAllSpotsDirect() = spotList.toList()
+            override fun getActiveSpot() = kotlinx.coroutines.flow.flowOf(spotList.firstOrNull { it.isActive })
+            override suspend fun getActiveSpotDirect() = spotList.firstOrNull { it.isActive }
+            override suspend fun getMostRecentSpotDirect() = spotList.lastOrNull()
+            override suspend fun getSpotById(id: Long) = spotList.firstOrNull { it.id == id }
+            override suspend fun insertSpot(spot: com.example.data.entity.ParkingSpot): Long {
+                val id = nextId++
+                spotList.add(spot.copy(id = id))
+                return id
+            }
+            override suspend fun insertAllSpots(spots: List<com.example.data.entity.ParkingSpot>) { spots.forEach { insertSpot(it) } }
+            override suspend fun updateSpot(spot: com.example.data.entity.ParkingSpot) {
+                val idx = spotList.indexOfFirst { it.id == spot.id }
+                if (idx != -1) spotList[idx] = spot
+            }
+            override suspend fun deactivateAllSpots() { spotList.replaceAll { it.copy(isActive = false) } }
+            override suspend fun deleteSpotById(id: Long) { spotList.removeIf { it.id == id } }
+            override suspend fun deleteLegacyDemoSpots() { legacyDeleteCalled = true }
+            override suspend fun clearAllSpots() { spotList.clear() }
+            override suspend fun clearSpotsExcept(excludedIds: List<Long>) { spotList.removeIf { !excludedIds.contains(it.id) } }
+        }
+
+        val fakeDeviceDao = object : com.example.data.dao.BluetoothCarDeviceDao {
+            override fun getAllDevices() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.entity.BluetoothCarDevice>())
+            override suspend fun getAllDevicesDirect() = emptyList<com.example.data.entity.BluetoothCarDevice>()
+            override fun getMonitoredDevices() = kotlinx.coroutines.flow.flowOf(emptyList<com.example.data.entity.BluetoothCarDevice>())
+            override suspend fun getMonitoredDevicesDirect() = emptyList<com.example.data.entity.BluetoothCarDevice>()
+            override fun getMonitoredDevicesBlocking() = emptyList<com.example.data.entity.BluetoothCarDevice>()
+            override suspend fun getSelectedMonitoredDevice(): com.example.data.entity.BluetoothCarDevice? = null
+            override fun getSelectedMonitoredDeviceFlow() = kotlinx.coroutines.flow.flowOf(null)
+            override suspend fun clearAllMonitoredStatus() {}
+            override suspend fun setSoleMonitoredDevice(address: String) {}
+            override suspend fun getDeviceByAddress(address: String): com.example.data.entity.BluetoothCarDevice? = null
+            override suspend fun getDeviceByNameOrOriginalName(name: String): com.example.data.entity.BluetoothCarDevice? = null
+            override suspend fun updateDeviceName(address: String, name: String) {}
+            override suspend fun updateDeviceNameAndOriginal(address: String, name: String, originalName: String) {}
+            override suspend fun setDeviceMonitoredState(address: String, isMonitored: Boolean) {}
+            override suspend fun insertOrUpdate(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun insertAllDevices(devices: List<com.example.data.entity.BluetoothCarDevice>) {}
+            override suspend fun update(device: com.example.data.entity.BluetoothCarDevice) {}
+            override suspend fun deleteDevice(address: String) {}
+            override suspend fun clearAllDevices() {}
+        }
+
+        val repository = com.example.data.repository.ParkingRepository(fakeSpotDao, fakeDeviceDao)
+        val now = System.currentTimeMillis()
+
+        // 1. Auto-save followed 2 seconds later by an explicit manual save at the same coords must NOT drop the manual save
+        val autoId = repository.saveNewParkingSpot(
+            com.example.data.entity.ParkingSpot(
+                latitude = 37.7749,
+                longitude = -122.4194,
+                spotName = "BMW X5",
+                address = "Market St, San Francisco",
+                isAutoSaved = true,
+                bluetoothDeviceAddress = "11:22:33:44:55:66",
+                timestamp = now
+            )
+        )
+        val manualId = repository.saveNewParkingSpot(
+            com.example.data.entity.ParkingSpot(
+                latitude = 37.7749,
+                longitude = -122.4194,
+                spotName = "Manual Garage Spot",
+                floorLevel = "Level B2",
+                isAutoSaved = false,
+                timestamp = now + 2_000L
+            )
+        )
+        assertTrue("Manual save must create a new distinct spot ID", manualId != autoId)
+        assertEquals(2, spotList.size)
+        assertEquals("Manual Garage Spot", spotList.first { it.isActive }.spotName)
+
+        // 2. seedInitialDataIfEmpty must NOT wipe real BMW/San Francisco user spots
+        repository.seedInitialDataIfEmpty()
+        assertFalse("seedInitialDataIfEmpty must not call destructive deleteLegacyDemoSpots", legacyDeleteCalled)
+        assertEquals(2, spotList.size)
+
+        // 3. updateSpotAndActivate must persist edits and activate the target spot atomically
+        val updatedReturned = repository.updateSpotAndActivate(
+            id = autoId,
+            name = "BMW X5 Edited",
+            floor = "P1",
+            note = "Near elevator",
+            photoUri = null,
+            updatePhoto = false
+        )
+        assertNotNull(updatedReturned)
+        val activeAfter = spotList.first { it.isActive }
+        assertEquals(autoId, activeAfter.id)
+        assertEquals("BMW X5 Edited", activeAfter.spotName)
+        assertEquals("Near elevator", activeAfter.note)
+        assertEquals("P1", activeAfter.floorLevel)
+        assertFalse(spotList.first { it.id == manualId }.isActive)
+    }
+
+    @Test
+    fun testAppStringsAndTimerDefaultsRound4() {
+        // Default spot name recognition includes legacy/fallback "Parked Car"
+        assertTrue(com.example.ui.i18n.isDefaultSpotName("Parked Car"))
+        assertTrue(com.example.ui.i18n.isDefaultSpotName("My Parked Car"))
+        assertFalse(com.example.ui.i18n.isDefaultSpotName("Airport Lot C"))
+
+        // Greek CAR BT pill label must be localized
+        val greekCarStrings = com.example.ui.i18n.getAppStrings(
+            com.example.ui.i18n.AppLanguage.GREEK,
+            com.example.ui.model.VehicleType.CAR
+        )
+        org.junit.Assert.assertNotEquals("Car BT", greekCarStrings.homeBtPillLabel)
+        assertEquals("Αυτοκίνητο BT", greekCarStrings.homeBtPillLabel)
+
+        // Consistent timer default reminders across ViewModel and AlarmReceiver
+        assertEquals("60,30,15", com.example.receiver.ParkingTimerAlarmReceiver.DEFAULT_TIMER_REMINDERS)
+    }
 }
 
 

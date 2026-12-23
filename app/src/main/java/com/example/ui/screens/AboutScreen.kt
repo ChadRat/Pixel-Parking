@@ -618,7 +618,7 @@ fun AboutContent(
                                                             },
                                                             shape = RoundedCornerShape(12.dp)
                                                         ) {
-                                                            Text("Browser")
+                                                            Text(if (isGreek) "Πρόγραμμα περιήγησης" else "Browser")
                                                         }
                                                     }
                                                 }
@@ -641,14 +641,18 @@ fun AboutContent(
                                                     fontWeight = FontWeight.SemiBold,
                                                     color = heroAccentColor
                                                 )
-                                                if (result.downloadUrl != null) {
+                                                if (result.downloadUrl != null && result.latestVersion == result.currentVersion) {
                                                     TextButton(
                                                         onClick = {
                                                             viewModel.downloadAndInstallUpdate(context, result.downloadUrl)
                                                         }
                                                     ) {
                                                         Text(
-                                                            text = "Re-download APK (v${result.currentVersion})",
+                                                            text = if (isGreek) {
+                                                                "Εκ νέου λήψη APK (v${result.latestVersion})"
+                                                            } else {
+                                                                "Re-download APK (v${result.latestVersion})"
+                                                            },
                                                             fontSize = 12.sp,
                                                             color = heroAccentColor
                                                         )
@@ -658,7 +662,7 @@ fun AboutContent(
                                         }
                                         is UpdateCheckResult.Error -> {
                                             Text(
-                                                text = "Check failed: ${result.message}",
+                                                text = if (isGreek) "Αποτυχία ελέγχου: ${result.message}" else "Check failed: ${result.message}",
                                                 fontSize = 12.5.sp,
                                                 fontWeight = FontWeight.Medium,
                                                 color = scheme.error,
@@ -694,7 +698,11 @@ fun AboutContent(
                             try {
                                 uriHandler.openUri("https://github.com/ChadRat/Pixel-Parking")
                             } catch (e: Exception) {
-                                Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (isGreek) "Αδυναμία ανοίγματος συνδέσμου" else "Could not open link",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                         testTag = "about_item_source_code"
@@ -806,7 +814,11 @@ fun AboutContent(
                             try {
                                 uriHandler.openUri("https://github.com/ChadRat/Pixel-Parking/issues")
                             } catch (e: Exception) {
-                                Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+                                Toast.makeText(
+                                    context,
+                                    if (isGreek) "Αδυναμία ανοίγματος συνδέσμου" else "Could not open link",
+                                    Toast.LENGTH_SHORT
+                                ).show()
                             }
                         },
                         testTag = "about_item_report_bug"
@@ -1017,7 +1029,11 @@ fun AboutContent(
                                 try {
                                     uriHandler.openUri("https://www.gnu.org/licenses/gpl-3.0.html")
                                 } catch (e: Exception) {
-                                    Toast.makeText(context, "Could not open link", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        if (isGreek) "Αδυναμία ανοίγματος συνδέσμου" else "Could not open link",
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             },
                             testTag = "license_item_gnu_org"

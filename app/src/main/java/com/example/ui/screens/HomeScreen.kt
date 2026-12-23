@@ -139,7 +139,7 @@ fun HomeScreen(
     val isCapyGameEnabled by viewModel.isDevCapyGameEnabled.collectAsStateWithLifecycle()
     val showTimerDialog by viewModel.showTimerDialog.collectAsStateWithLifecycle()
 
-    var showNewParkDialog by remember { mutableStateOf(false) }
+    var showNewParkDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var tapTimestamps by remember { mutableStateOf(emptyList<Long>()) }
     var activeEasterEggCar by remember { mutableStateOf<CapyCarType?>(null) }
 
@@ -248,7 +248,7 @@ fun HomeScreen(
                 onOpenTimer = { viewModel.openParkingTimer() },
                 onManualPark = { showNewParkDialog = true },
                 onFoundCar = { viewModel.markCarFound() },
-                onRefreshGps = { viewModel.refreshCurrentLocation() },
+                onRefreshGps = { viewModel.refreshCurrentLocation(forceFresh = true) },
                 onCarLongClick = if (carBadgeStyle == com.example.ui.components.CarBadgeStyle.CAPY && isCapyGameEnabled) { car -> activeEasterEggCar = car } else null
             )
         }
@@ -309,6 +309,8 @@ fun HomeScreen(
             viewModel = viewModel,
             onOpenTimer = { viewModel.openParkingTimer() },
             onDismiss = { showNewParkDialog = false },
+            onRefreshGps = { viewModel.refreshCurrentLocation(forceFresh = true) },
+            isRefreshingGps = isGpsRefreshing,
             onSave = { name, floor, note, customLat, customLng, customAddress, photoUri ->
                 viewModel.saveCurrentLocationAsParking(
                     spotName = name,
@@ -548,8 +550,11 @@ fun RecentSpotItem(
 ) {
     val strings = LocalAppStrings.current
     val deleteRed = Color(0xFF92312E)
-    val formattedTime = remember(spot.timestamp) {
-        SimpleDateFormat("h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
+    val appLocale = remember(strings.languageSection) {
+        if (strings.languageSection == "Γλώσσα") Locale("el", "GR") else Locale.US
+    }
+    val formattedTime = remember(spot.timestamp, appLocale) {
+        SimpleDateFormat("h:mm a", appLocale).format(Date(spot.timestamp))
     }
     val displayAddress = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {

@@ -71,15 +71,17 @@ fun WearWaypointShapes(
     // Calculate proximity scale: fills outer boundary as user gets closer
     // according to the percentage of distance that the user has completed.
     // 0% covered: 0.28f (base inner size) -> 100% covered: 1.0f (completely fills outer boundary)
-    var maxObservedDistance by remember(hasActiveTarget) { mutableFloatStateOf(distanceMeters) }
+    var maxObservedDistance by remember(hasActiveTarget) { mutableFloatStateOf(0f) }
     if (distanceMeters > maxObservedDistance) {
         maxObservedDistance = distanceMeters
     }
-    val fallbackProgress = if (maxObservedDistance <= 2.5f || distanceMeters <= 2.5f) {
-        1.0f
-    } else {
-        val effectiveMax = maxOf(maxObservedDistance, 15f)
-        ((effectiveMax - distanceMeters.coerceAtLeast(2.5f)) / (effectiveMax - 2.5f)).coerceIn(0f, 1f)
+    val fallbackProgress = when {
+        distanceMeters <= 0f -> 0f // Waiting for valid GPS fix; never show 100% arrived
+        distanceMeters <= 2.5f -> 1.0f
+        else -> {
+            val effectiveMax = maxOf(maxObservedDistance, 15f)
+            ((effectiveMax - distanceMeters.coerceAtLeast(2.5f)) / (effectiveMax - 2.5f)).coerceIn(0f, 1f)
+        }
     }
     val progress = distanceCoveredProgress?.coerceIn(0f, 1f) ?: fallbackProgress
 

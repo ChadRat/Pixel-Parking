@@ -62,7 +62,9 @@ class WaypointHapticService : Service() {
                     stopSelf()
                     return START_NOT_STICKY
                 }
-                val spotName = intent.getStringExtra(EXTRA_SPOT_NAME) ?: "Parked Car"
+                val strings = getAppStrings()
+                val isGreek = strings.languageSection == "Γλώσσα"
+                val spotName = intent.getStringExtra(EXTRA_SPOT_NAME) ?: strings.myParkedCar
                 val modeName = intent.getStringExtra(EXTRA_HAPTIC_MODE) ?: WaypointHapticMode.AUTO_ADAPTIVE.name
                 currentHapticMode = try {
                     WaypointHapticMode.valueOf(modeName)
@@ -72,7 +74,11 @@ class WaypointHapticService : Service() {
 
                 val notification = buildHapticServiceNotification(
                     spotName = spotName,
-                    distanceText = "Adaptive haptic navigation active (${hardwareProfile.actuatorType.name})"
+                    distanceText = if (isGreek) {
+                        "Ενεργή προσαρμοστική απτική πλοήγηση (${hardwareProfile.actuatorType.name})"
+                    } else {
+                        "Adaptive haptic navigation active (${hardwareProfile.actuatorType.name})"
+                    }
                 )
                 try {
                     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {

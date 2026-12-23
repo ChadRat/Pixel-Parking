@@ -9,6 +9,9 @@ import com.example.data.repository.ParkingRepository
 import com.example.sensor.LocationHelper
 import com.example.service.ParkingRadarService
 import com.example.service.WaypointHapticService
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.getAppStrings
+import com.example.ui.i18n.getSavedAppLanguage
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.wearable.MessageEvent
 import com.google.android.gms.wearable.WearableListenerService
@@ -26,7 +29,8 @@ class PhoneWearableListenerService : WearableListenerService() {
 
     override fun onMessageReceived(messageEvent: MessageEvent) {
         // Play Services already invokes onMessageReceived on a background Binder/handler thread.
-        // Executing synchronously inside runBlocking ensures the service stays bound until DB/sync completes.
+        // Executing synchronously inside runBlocking and awaiting suspending sync ensures the service
+        // stays bound until DB write and DataLayer sync complete.
         runBlocking(Dispatchers.IO) {
             try {
                 when (messageEvent.path) {
@@ -35,10 +39,10 @@ class PhoneWearableListenerService : WearableListenerService() {
                         val repository = resolveRepository()
                         val activeSpot = repository.getActiveSpotDirect()
                         val bridge = WearDataLayerBridge.getInstance(applicationContext)
-                        bridge.syncParkingSpot(activeSpot)
+                        bridge.syncParkingSpotNow(activeSpot)
                         val prefs = applicationContext.getSharedPreferences("pixel_parking_prefs", android.content.Context.MODE_PRIVATE)
                         val crownOnRight = prefs.getBoolean("wear_crown_on_right", true)
-                        bridge.syncCrownPosition(crownOnRight)
+                        bridge.syncCrownPositionNow(crownOnRight)
                     }
 
                     "/car_found", "/mark_found" -> {
@@ -47,16 +51,18 @@ class PhoneWearableListenerService : WearableListenerService() {
                         repository.deactivateActiveSpot()
                         ParkingRadarService.stop(applicationContext)
                         WaypointHapticService.stopHapticService(applicationContext)
-                        WearDataLayerBridge.getInstance(applicationContext).syncParkingSpot(null)
+                        WearDataLayerBridge.getInstance(applicationContext).syncParkingSpotNow(null)
                     }
 
                     "/save_spot" -> {
                         Log.d("PhoneWearableService", "Received save spot message from Wear OS node: ${messageEvent.sourceNodeId}")
                         val repository = resolveRepository()
+                        val strings = applicationContext.getAppStrings()
+                        val isGreek = applicationContext.getSavedAppLanguage() == AppLanguage.GREEK
                         var lat = 0.0
                         var lng = 0.0
                         var alt = 0.0
-                        var spotName = "Car"
+                        var spotName = strings.myParkedCar
                         try {
                             val payload = String(messageEvent.data, Charsets.UTF_8)
                             if (payload.isNotBlank()) {
@@ -69,7 +75,12 @@ class PhoneWearableListenerService : WearableListenerService() {
                                     alt = parts[2].toDoubleOrNull() ?: 0.0
                                 }
                                 if (parts.size >= 4 && parts[3].isNotBlank()) {
-                                    spotName = parts[3]
+                                    val incomingName = parts[3].trim()
+                                    if (!incomingName.equals("Saved Location", ignoreCase = true) &&
+                                        !incomingName.equals("Car", ignoreCase = true)
+                                    ) {
+                                        spotName = incomingName
+                                    }
                                 }
                             }
                         } catch (_: Exception) {}
@@ -77,7 +88,7 @@ class PhoneWearableListenerService : WearableListenerService() {
                         // Fallback to phone's fresh GPS location if watch coordinates were not available
                         if (lat == 0.0 && lng == 0.0) {
                             try {
-                                val freshLoc = LocationHelper.getCurrentLocation(applicationContext)
+                                val freshLoc = LocationHelper.getCurrentLocation(applicationContext, forceFresh = true)
                                     ?: LocationServices.getFusedLocationProviderClient(applicationContext).lastLocation.await()
                                 if (freshLoc != null) {
                                     lat = freshLoc.latitude
@@ -92,7 +103,7 @@ class PhoneWearableListenerService : WearableListenerService() {
                                 LocationHelper.getAddressFromCoordinates(applicationContext, lat, lng)
                             } catch (_: Exception) {
                                 null
-                            } ?: "Saved from Watch"
+                            } ?: if (isGreek) "Αποθήκευση από Ρολόι" else "Saved from Watch"
                             val newSpot = ParkingSpot(
                                 latitude = lat,
                                 longitude = lng,
@@ -103,10 +114,10 @@ class PhoneWearableListenerService : WearableListenerService() {
                                 isActive = true
                             )
                             val savedId = repository.saveNewParkingSpot(newSpot)
-                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpot(newSpot.copy(id = savedId))
+                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpotNow(newSpot.copy(id = savedId))
                         } else {
                             // Ensure watch stays consistent if neither watch nor phone could obtain a fix
-                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpot(repository.getActiveSpotDirect())
+                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpotNow(repository.getActiveSpotDirect())
                         }
                     }
 
@@ -117,7 +128,7 @@ class PhoneWearableListenerService : WearableListenerService() {
                         if (mostRecentSpot != null) {
                             repository.setActiveSpot(mostRecentSpot.id)
                             val activeSpot = repository.getActiveSpotDirect()
-                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpot(activeSpot)
+                            WearDataLayerBridge.getInstance(applicationContext).syncParkingSpotNow(activeSpot)
                             Log.d("PhoneWearableService", "Restored latest parking spot #${mostRecentSpot.id} for Wear OS")
                         } else {
                             Log.d("PhoneWearableService", "No previous parking spot found in history to restore")

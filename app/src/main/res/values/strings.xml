@@ -1,6 +1,4 @@
 <resources>
     <string name="app_name">Pixel Parking</string>
-    <string name="locations_map">Locations Map</string>
-    <string name="google_maps">Google Maps</string>
-    <string name="map">Map</string>
+    <string name="qs_tile_save_parking">Save Parking</string>
 </resources>

@@ -159,7 +159,7 @@ fun HistoryScreen(
         label = "search_button_rotation"
     )
     var showClearDialog by remember { mutableStateOf(false) }
-    var editingSpotId by remember { mutableStateOf<Long?>(null) }
+    var editingSpotId by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf<Long?>(null) }
 
     val pinnedSpotIds by viewModel.pinnedSpotIds.collectAsStateWithLifecycle()
 
@@ -488,6 +488,29 @@ fun HistoryScreen(
                     photoUri = photoUri,
                     updatePhoto = true
                 )
+            },
+            onSaveAndNavigateWaypoint = { name, floor, note, photoUri ->
+                viewModel.saveHistorySpotAndNavigateWaypoint(
+                    id = currentEditingSpot.id,
+                    name = name,
+                    floor = floor,
+                    note = note,
+                    photoUri = photoUri,
+                    updatePhoto = true
+                )
+                editingSpotId = null
+            },
+            onSaveAndNavigateMaps = { name, floor, note, photoUri ->
+                viewModel.saveHistorySpotAndOpenMaps(
+                    context = context,
+                    id = currentEditingSpot.id,
+                    name = name,
+                    floor = floor,
+                    note = note,
+                    photoUri = photoUri,
+                    updatePhoto = true
+                )
+                editingSpotId = null
             },
             onNavigateWaypoint = {
                 val latestSpot = spots.firstOrNull { it.id == currentEditingSpot.id } ?: currentEditingSpot
@@ -1021,8 +1044,11 @@ fun HistorySpotCardContent(
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
-    val dateStr = remember(spot.timestamp) {
-        SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
+    val appLocale = remember(strings.languageSection) {
+        if (strings.languageSection == "Γλώσσα") Locale("el", "GR") else Locale.US
+    }
+    val dateStr = remember(spot.timestamp, appLocale) {
+        SimpleDateFormat("MMM d, h:mm a", appLocale).format(Date(spot.timestamp))
     }
     val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {

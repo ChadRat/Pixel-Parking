@@ -178,7 +178,8 @@ class WalkAwayVerificationWorker(
             carAlt = carAlt,
             carAcc = carAcc,
             isSimulated = false,
-            walkingConfirmedAtTrigger = true
+            walkingConfirmedAtTrigger = true,
+            triggerTimeMs = now
         )
         return Result.success()
     }

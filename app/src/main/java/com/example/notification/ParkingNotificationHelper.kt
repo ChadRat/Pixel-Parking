@@ -69,12 +69,17 @@ object ParkingNotificationHelper {
                 description = strings.notificationChannelRadarDesc
             }
 
+            val isGreek = strings.languageSection == "Γλώσσα"
             val alarmChannel = NotificationChannel(
                 CHANNEL_TIMER_ALARM,
-                "Parking Timer Alarm",
+                if (isGreek) "Συναγερμός Χρονόμετρου Στάθμευσης" else "Parking Timer Alarm",
                 NotificationManager.IMPORTANCE_HIGH
             ).apply {
-                description = "Alerts when parking meter timer expires (audio managed by app alarm)"
+                description = if (isGreek) {
+                    "Ειδοποιήσεις όταν λήγει το χρονόμετρο στάθμευσης (ο ήχος ελέγχεται από την εφαρμογή)"
+                } else {
+                    "Alerts when parking meter timer expires (audio managed by app alarm)"
+                }
                 lockscreenVisibility = android.app.Notification.VISIBILITY_PUBLIC
                 enableLights(true)
                 setSound(null, null)
@@ -85,10 +90,14 @@ object ParkingNotificationHelper {
 
             val timerRunningChannel = NotificationChannel(
                 CHANNEL_TIMER_RUNNING,
-                "Ongoing Parking Timer",
+                if (isGreek) "Ενεργό Χρονόμετρο Στάθμευσης" else "Ongoing Parking Timer",
                 NotificationManager.IMPORTANCE_LOW
             ).apply {
-                description = "Continuous status of active parking timer"
+                description = if (isGreek) {
+                    "Συνεχής κατάσταση ενεργού χρονόμετρου στάθμευσης"
+                } else {
+                    "Continuous status of active parking timer"
+                }
                 setShowBadge(false)
             }
 
@@ -179,7 +188,7 @@ object ParkingNotificationHelper {
             .build()
     }
 
-    fun showCarParkedNotification(context: Context, spot: ParkingSpot) {
+    fun showCarParkedNotification(context: Context, spot: ParkingSpot, isSilentUpdate: Boolean = false) {
         createNotificationChannels(context)
         val strings = context.getAppStrings()
 
@@ -228,15 +237,18 @@ object ParkingNotificationHelper {
 
         val builder = NotificationCompat.Builder(context, CHANNEL_PARKING_ALERTS)
             .setSmallIcon(R.drawable.ic_notification_car)
-            .setPriority(NotificationCompat.PRIORITY_MAX)
+            .setPriority(if (isSilentUpdate) NotificationCompat.PRIORITY_DEFAULT else NotificationCompat.PRIORITY_MAX)
             .setCategory(NotificationCompat.CATEGORY_STATUS)
             .setVisibility(NotificationCompat.VISIBILITY_PUBLIC)
-            .setDefaults(NotificationCompat.DEFAULT_ALL)
             .setAutoCancel(true)
-            .setOnlyAlertOnce(false)
+            .setOnlyAlertOnce(isSilentUpdate)
+            .setSilent(isSilentUpdate)
             .setContentIntent(pendingContentIntent)
             .addAction(android.R.drawable.ic_dialog_map, strings.notificationActionGoogleMaps, pendingMapIntent)
             .addAction(android.R.drawable.ic_menu_compass, strings.notificationActionWaypointDirection, pendingCompassIntent)
+        if (!isSilentUpdate) {
+            builder.setDefaults(NotificationCompat.DEFAULT_ALL)
+        }
 
         if (spot.isUndergroundFallback) {
             val undergroundBody = when {
@@ -284,8 +296,8 @@ object ParkingNotificationHelper {
             e.printStackTrace()
         }
 
-        // If the notification text is currently coordinates, check if a street name can be resolved to upgrade the notification
-        if (LocationHelper.isCoordinatesString(spot.address) && (spot.latitude != 0.0 || spot.longitude != 0.0)) {
+        // If the notification text is currently coordinates, check if a street name can be resolved to upgrade the notification silently
+        if (!isSilentUpdate && LocationHelper.isCoordinatesString(spot.address) && (spot.latitude != 0.0 || spot.longitude != 0.0)) {
             CoroutineScope(Dispatchers.IO).launch {
                 try {
                     val resolved = LocationHelper.getStreetNameOrCoordinates(context, spot.latitude, spot.longitude)
@@ -297,7 +309,7 @@ object ParkingNotificationHelper {
                         try {
                             com.example.wear.WearDataLayerBridge.getInstance(context).syncParkingSpot(updatedSpot)
                         } catch (_: Throwable) {}
-                        showCarParkedNotification(context, updatedSpot)
+                        showCarParkedNotification(context, updatedSpot, isSilentUpdate = true)
                     }
                 } catch (_: Throwable) {}
             }

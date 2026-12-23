@@ -117,7 +117,7 @@ fun CompassRadarScreen(
     val context = LocalContext.current
     val strings = LocalAppStrings.current
     var showMenu by remember { mutableStateOf(false) }
-    var showEditNoteDialog by remember { mutableStateOf(false) }
+    var showEditNoteDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showNoSpotAlert by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showFarAwayMapPicker by remember { mutableStateOf(false) }
@@ -167,13 +167,18 @@ fun CompassRadarScreen(
     }
 
     val isAligned = effectiveIsAligned
-    val localeSep = java.text.DecimalFormatSymbols.getInstance().decimalSeparator
+    val appLocale = remember(isGreek) {
+        if (isGreek) java.util.Locale("el", "GR") else java.util.Locale.US
+    }
+    val localeSep = remember(appLocale) {
+        java.text.DecimalFormatSymbols.getInstance(appLocale).decimalSeparator
+    }
     val distanceUnit by viewModel.distanceUnit.collectAsStateWithLifecycle()
     val isImperial = appLanguage == com.example.ui.i18n.AppLanguage.ENGLISH && distanceUnit == com.example.sensor.DistanceUnit.IMPERIAL
 
     val distanceDisplay = if (isBtMode) {
         if (!btProximityState.hasSignalLock) {
-            "Scanning..."
+            if (isGreek) "Σάρωση..." else "Scanning..."
         } else if (isImperial) {
             val feet = btProximityState.distanceMeters * 3.28084f
             when {
@@ -680,7 +685,11 @@ fun CompassRadarScreen(
                                             if (viewModel.calibrateBtProximityAt1Meter()) {
                                                 Toast.makeText(
                                                     context,
-                                                    "Calibrated 1m reference (${btProximityState.smoothedRssi} dBm)",
+                                                    if (isGreek) {
+                                                        "Βαθμονομήθηκε αναφορά 1μ (${btProximityState.smoothedRssi} dBm)"
+                                                    } else {
+                                                        "Calibrated 1m reference (${btProximityState.smoothedRssi} dBm)"
+                                                    },
                                                     Toast.LENGTH_SHORT
                                                 ).show()
                                             }
@@ -690,7 +699,7 @@ fun CompassRadarScreen(
                                         modifier = Modifier.testTag("bt_proximity_calibrate_1m_btn")
                                     ) {
                                         Text(
-                                            text = "1m Cal",
+                                            text = if (isGreek) "1μ Βαθμ." else "1m Cal",
                                             style = MaterialTheme.typography.labelSmall,
                                             fontWeight = FontWeight.Bold,
                                             color = MaterialTheme.colorScheme.primary,
@@ -706,7 +715,7 @@ fun CompassRadarScreen(
                                 ) {
                                     Icon(
                                         imageVector = Icons.Default.Close,
-                                        contentDescription = "Exit Bluetooth Search",
+                                        contentDescription = if (isGreek) "Έξοδος από αναζήτηση Bluetooth" else "Exit Bluetooth Search",
                                         tint = MaterialTheme.colorScheme.onSurface,
                                         modifier = Modifier.size(18.dp)
                                     )
@@ -872,14 +881,9 @@ fun CompassRadarScreen(
                 modifier = Modifier.testTag("waypoint_meters_text")
             )
 
-            // CONFIGURED FLOOR (Displayed below the meters in active navigation)
+            // CONFIGURED FLOOR (Displayed below the meters in active navigation whenever a floor is configured)
             val configuredFloor = activeSpot?.floorLevel?.trim().orEmpty()
-            val isLegacyFarAwayDefaultFloor = activeSpot != null &&
-                activeSpot.isCustomFarAwayEntry &&
-                (configuredFloor == "Ground Level" || configuredFloor == "Ισόγειο") &&
-                (activeSpot.note == "Dev Custom Coordinates" || activeSpot.note.contains("Shared Maps Link", ignoreCase = true))
-            val isAutoBtOrWalkAway = activeSpot != null && (activeSpot.isBluetoothEntry || activeSpot.isGeofenceEntry || isLegacyFarAwayDefaultFloor)
-            if (!isBtMode && activeSpot != null && !isAutoBtOrWalkAway && isFloorConfigured(configuredFloor)) {
+            if (!isBtMode && activeSpot != null && isFloorConfigured(configuredFloor)) {
                 val displayFloor = localizeFloor(configuredFloor, strings)
                 Spacer(modifier = Modifier.height(4.dp))
                 Surface(
@@ -936,10 +940,24 @@ fun CompassRadarScreen(
             if (isBtMode && btProximityState.hasSignalLock) {
                 Spacer(modifier = Modifier.height(6.dp))
                 val confPct = (btProximityState.directionConfidence * 100f).toInt().coerceIn(0, 100)
+                val deltaFormatted = String.format(java.util.Locale.US, "%.1f", btProximityState.trendDeltaDbm)
+                    .replace('.', localeSep)
                 val trendDeltaText = when (btProximityState.trend) {
-                    com.example.sensor.BtProximityTrend.GETTING_CLOSER -> "Hotter (+${String.format(java.util.Locale.US, "%.1f", btProximityState.trendDeltaDbm)} dBm)"
-                    com.example.sensor.BtProximityTrend.MOVING_AWAY -> "Colder (${String.format(java.util.Locale.US, "%.1f", btProximityState.trendDeltaDbm)} dBm)"
-                    else -> "Direction confidence: $confPct%"
+                    com.example.sensor.BtProximityTrend.GETTING_CLOSER -> if (isGreek) {
+                        "Πιο κοντά (+$deltaFormatted dBm)"
+                    } else {
+                        "Hotter (+$deltaFormatted dBm)"
+                    }
+                    com.example.sensor.BtProximityTrend.MOVING_AWAY -> if (isGreek) {
+                        "Πιο μακριά ($deltaFormatted dBm)"
+                    } else {
+                        "Colder ($deltaFormatted dBm)"
+                    }
+                    else -> if (isGreek) {
+                        "Αξιοπιστία κατεύθυνσης: $confPct%"
+                    } else {
+                        "Direction confidence: $confPct%"
+                    }
                 }
                 Surface(
                     shape = CircleShape,
@@ -1175,7 +1193,7 @@ fun CompassRadarScreen(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Heading",
+                                text = if (isGreek) "Κατεύθυνση" else "Heading",
                                 style = MaterialTheme.typography.labelLarge,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )

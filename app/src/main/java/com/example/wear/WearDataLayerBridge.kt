@@ -68,33 +68,37 @@ class WearDataLayerBridge private constructor(private val context: Context) {
      */
     fun syncParkingSpot(spot: ParkingSpot?) {
         scope.launch {
-            dataWriteMutex.withLock {
-                try {
-                    val putDataMapReq = PutDataMapRequest.create(PATH_PARKING_SPOT).apply {
-                        val isActive = spot != null && spot.isActive
-                        dataMap.putBoolean("has_active_spot", isActive)
-                        dataMap.putDouble("latitude", spot?.latitude ?: 0.0)
-                        dataMap.putDouble("longitude", spot?.longitude ?: 0.0)
-                        dataMap.putDouble("altitude", spot?.altitude ?: 0.0)
-                        dataMap.putString("spot_name", spot?.note?.ifBlank { null } ?: spot?.spotName ?: spot?.bluetoothDeviceName ?: "Car")
-                        dataMap.putString("address", spot?.address ?: "")
-                        dataMap.putString("vehicle_name", spot?.bluetoothDeviceName ?: spot?.spotName ?: "")
-                        dataMap.putLong("timestamp", spot?.timestamp ?: 0L)
-                        dataMap.putLong("sync_timestamp", System.currentTimeMillis())
+            syncParkingSpotNow(spot)
+        }
+    }
 
-                        val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
-                        val crownOnRight = prefs.getBoolean("wear_crown_on_right", true)
-                        val aodBatteryMode = prefs.getString("aod_battery_mode", "PERCENTAGE") ?: "PERCENTAGE"
-                        dataMap.putBoolean("crown_on_right", crownOnRight)
-                        dataMap.putString("aod_battery_mode", aodBatteryMode)
-                    }
+    suspend fun syncParkingSpotNow(spot: ParkingSpot?) {
+        dataWriteMutex.withLock {
+            try {
+                val putDataMapReq = PutDataMapRequest.create(PATH_PARKING_SPOT).apply {
+                    val isActive = spot != null && spot.isActive
+                    dataMap.putBoolean("has_active_spot", isActive)
+                    dataMap.putDouble("latitude", spot?.latitude ?: 0.0)
+                    dataMap.putDouble("longitude", spot?.longitude ?: 0.0)
+                    dataMap.putDouble("altitude", spot?.altitude ?: 0.0)
+                    dataMap.putString("spot_name", spot?.note?.ifBlank { null } ?: spot?.spotName ?: spot?.bluetoothDeviceName ?: "Car")
+                    dataMap.putString("address", spot?.address ?: "")
+                    dataMap.putString("vehicle_name", spot?.bluetoothDeviceName ?: spot?.spotName ?: "")
+                    dataMap.putLong("timestamp", spot?.timestamp ?: 0L)
+                    dataMap.putLong("sync_timestamp", System.currentTimeMillis())
 
-                    val putDataReq = putDataMapReq.asPutDataRequest().setUrgent()
-                    dataClient.putDataItem(putDataReq).await()
-                    Log.d(TAG, "Successfully synced parking spot to Wear DataLayer: active=${spot?.isActive}, lat=${spot?.latitude}, lng=${spot?.longitude}")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not sync parking spot to Wear OS DataLayer: ${e.message}")
+                    val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+                    val crownOnRight = prefs.getBoolean("wear_crown_on_right", true)
+                    val aodBatteryMode = prefs.getString("aod_battery_mode", "PERCENTAGE") ?: "PERCENTAGE"
+                    dataMap.putBoolean("crown_on_right", crownOnRight)
+                    dataMap.putString("aod_battery_mode", aodBatteryMode)
                 }
+
+                val putDataReq = putDataMapReq.asPutDataRequest().setUrgent()
+                dataClient.putDataItem(putDataReq).await()
+                Log.d(TAG, "Successfully synced parking spot to Wear DataLayer: active=${spot?.isActive}, lat=${spot?.latitude}, lng=${spot?.longitude}")
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not sync parking spot to Wear OS DataLayer: ${e.message}")
             }
         }
     }
@@ -150,35 +154,39 @@ class WearDataLayerBridge private constructor(private val context: Context) {
      */
     fun syncCrownPosition(crownOnRight: Boolean) {
         scope.launch {
-            dataWriteMutex.withLock {
-                val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
-                val aodBatteryMode = prefs.getString("aod_battery_mode", "PERCENTAGE") ?: "PERCENTAGE"
-                // 1. Send instant direct message to all active nodes for real-time immediate update
-                try {
-                    val nodes = nodeClient.connectedNodes.await()
-                    cachedNodes = nodes
-                    lastNodesFetchMs = System.currentTimeMillis()
-                    val payload = "${if (crownOnRight) "1" else "0"},$aodBatteryMode".toByteArray(Charsets.UTF_8)
-                    nodes.forEach { node ->
-                        messageClient.sendMessage(node.id, PATH_CONFIG, payload)
-                    }
-                } catch (e: Exception) {
-                    Log.d(TAG, "Crown direct message notification skipped: ${e.message}")
-                }
+            syncCrownPositionNow(crownOnRight)
+        }
+    }
 
-                // 2. Persist in DataItem so it is saved and delivered even if watch connects later
-                try {
-                    val putDataMapReq = PutDataMapRequest.create(PATH_CONFIG).apply {
-                        dataMap.putBoolean("crown_on_right", crownOnRight)
-                        dataMap.putString("aod_battery_mode", aodBatteryMode)
-                        dataMap.putLong("sync_timestamp", System.currentTimeMillis())
-                    }
-                    val putDataReq = putDataMapReq.asPutDataRequest().setUrgent()
-                    dataClient.putDataItem(putDataReq).await()
-                    Log.d(TAG, "Synced crown position: crownOnRight=$crownOnRight, aodBatteryMode=$aodBatteryMode")
-                } catch (e: Exception) {
-                    Log.w(TAG, "Could not sync crown position: ${e.message}")
+    suspend fun syncCrownPositionNow(crownOnRight: Boolean) {
+        dataWriteMutex.withLock {
+            val prefs = context.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+            val aodBatteryMode = prefs.getString("aod_battery_mode", "PERCENTAGE") ?: "PERCENTAGE"
+            // 1. Send instant direct message to all active nodes for real-time immediate update
+            try {
+                val nodes = nodeClient.connectedNodes.await()
+                cachedNodes = nodes
+                lastNodesFetchMs = System.currentTimeMillis()
+                val payload = "${if (crownOnRight) "1" else "0"},$aodBatteryMode".toByteArray(Charsets.UTF_8)
+                nodes.forEach { node ->
+                    messageClient.sendMessage(node.id, PATH_CONFIG, payload).await()
                 }
+            } catch (e: Exception) {
+                Log.d(TAG, "Crown direct message notification skipped: ${e.message}")
+            }
+
+            // 2. Persist in DataItem so it is saved and delivered even if watch connects later
+            try {
+                val putDataMapReq = PutDataMapRequest.create(PATH_CONFIG).apply {
+                    dataMap.putBoolean("crown_on_right", crownOnRight)
+                    dataMap.putString("aod_battery_mode", aodBatteryMode)
+                    dataMap.putLong("sync_timestamp", System.currentTimeMillis())
+                }
+                val putDataReq = putDataMapReq.asPutDataRequest().setUrgent()
+                dataClient.putDataItem(putDataReq).await()
+                Log.d(TAG, "Synced crown position: crownOnRight=$crownOnRight, aodBatteryMode=$aodBatteryMode")
+            } catch (e: Exception) {
+                Log.w(TAG, "Could not sync crown position: ${e.message}")
             }
         }
     }

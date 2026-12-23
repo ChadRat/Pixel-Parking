@@ -189,7 +189,9 @@ fun EditSpotDialog(
     showHistoryNavigationActions: Boolean = false,
     onAutoSave: ((name: String, floor: String, note: String, photoUri: String?) -> Unit)? = null,
     onNavigateWaypoint: (() -> Unit)? = null,
-    onNavigateMaps: (() -> Unit)? = null
+    onNavigateMaps: (() -> Unit)? = null,
+    onSaveAndNavigateWaypoint: ((name: String, floor: String, note: String, photoUri: String?) -> Unit)? = null,
+    onSaveAndNavigateMaps: ((name: String, floor: String, note: String, photoUri: String?) -> Unit)? = null
 ) {
     val context = LocalContext.current
     val strings = LocalAppStrings.current
@@ -235,12 +237,9 @@ fun EditSpotDialog(
         }
     }
 
-    val initialFloor = remember(initialSpot?.floorLevel, initialSpot?.isCustomFarAwayEntry, initialSpot?.note, strings) {
+    val initialFloor = remember(initialSpot?.floorLevel, strings) {
         val raw = initialSpot?.floorLevel?.trim()
-        val isLegacyFarAwayDefaultFloor = initialSpot?.isCustomFarAwayEntry == true &&
-            (raw == "Ground Level" || raw == "Ισόγειο") &&
-            (initialSpot.note == "Dev Custom Coordinates" || initialSpot.note.contains("Shared Maps Link", ignoreCase = true))
-        if (raw.isNullOrBlank() || isLegacyFarAwayDefaultFloor || raw.equals("None", ignoreCase = true) || raw.equals("none", ignoreCase = true) || raw == "Κανένας" || raw == "Χωρίς όροφο") {
+        if (raw.isNullOrBlank() || raw.equals("None", ignoreCase = true) || raw.equals("none", ignoreCase = true) || raw == "Κανένας" || raw == "Χωρίς όροφο") {
             strings.floorNone
         } else {
             when (raw) {
@@ -274,7 +273,22 @@ fun EditSpotDialog(
         )
     }
     var lightboxInitialIndex by remember { mutableStateOf<Int?>(null) }
-    var pendingCameraTempFile by remember { mutableStateOf<File?>(null) }
+    var pendingCameraTempPath by rememberSaveable(initialSpot?.id) { mutableStateOf<String?>(null) }
+    var sessionAddedPhotoUrisEncoded by rememberSaveable(initialSpot?.id) { mutableStateOf("") }
+    var isImportingPhoto by remember { mutableStateOf(false) }
+    val latestEncodedPhotoUris by rememberUpdatedState(encodedPhotoUris)
+    val latestSessionAddedUris by rememberUpdatedState(sessionAddedPhotoUrisEncoded)
+    val savedOrCommittedRef = remember(initialSpot?.id) { BooleanArray(1) }
+
+    fun cleanupUncommittedSessionPhotos(committedEncoded: String?) {
+        val addedInSession = SpotPhotoStorage.parsePhotoUris(latestSessionAddedUris)
+        if (addedInSession.isEmpty()) return
+        val committedSet = SpotPhotoStorage.parsePhotoUris(committedEncoded).toSet()
+        val toDelete = addedInSession.filterNot { it in committedSet }
+        if (toDelete.isNotEmpty()) {
+            SpotPhotoStorage.deletePhotoFiles(context, toDelete)
+        }
+    }
 
     // Zero-permission Android Photo Picker supporting up to 3 images per entry
     val photoPickerLauncher = rememberLauncherForActivityResult(
@@ -282,33 +296,54 @@ fun EditSpotDialog(
     ) { pickedUris ->
         if (pickedUris.isNotEmpty()) {
             coroutineScope.launch {
-                val currentList = SpotPhotoStorage.parsePhotoUris(encodedPhotoUris)
-                val remainingSlots = (SpotPhotoStorage.MAX_PHOTOS_PER_SPOT - currentList.size).coerceAtLeast(0)
-                if (remainingSlots <= 0) {
-                    Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                val toImport = pickedUris.take(remainingSlots)
-                val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
+                isImportingPhoto = true
                 val imported = mutableListOf<String>()
-                for (uri in toImport) {
-                    val persisted = SpotPhotoStorage.persistPhotoFromUri(context, uri, compressTo70Percent = compress)
-                    if (persisted != null) {
-                        imported.add(persisted)
-                    }
-                }
-                if (imported.isNotEmpty()) {
-                    encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(currentList + imported) ?: ""
-                    photoSource = AttachedPhotoSource.GALLERY
-                    if (pickedUris.size > remainingSlots) {
+                var committed = false
+                try {
+                    val startCount = SpotPhotoStorage.parsePhotoUris(latestEncodedPhotoUris).size
+                    val remainingSlots = (SpotPhotoStorage.MAX_PHOTOS_PER_SPOT - startCount).coerceAtLeast(0)
+                    if (remainingSlots <= 0) {
                         Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                        return@launch
                     }
-                } else {
-                    Toast.makeText(
-                        context,
-                        if (strings.languageSection == "Γλώσσα") "Αδυναμία φόρτωσης εικόνας" else "Could not load selected image",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                    val toImport = pickedUris.take(remainingSlots)
+                    val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
+                    for (uri in toImport) {
+                        val persisted = SpotPhotoStorage.persistPhotoFromUri(context, uri, compressTo70Percent = compress)
+                        if (persisted != null) {
+                            imported.add(persisted)
+                        }
+                    }
+                    if (imported.isNotEmpty()) {
+                        // Re-read the latest encodedPhotoUris so concurrent removals are never clobbered
+                        val latestList = SpotPhotoStorage.parsePhotoUris(latestEncodedPhotoUris)
+                        val allowedNew = imported.take((SpotPhotoStorage.MAX_PHOTOS_PER_SPOT - latestList.size).coerceAtLeast(0))
+                        val droppedNew = imported.drop(allowedNew.size)
+                        if (droppedNew.isNotEmpty()) {
+                            SpotPhotoStorage.deletePhotoFiles(context, droppedNew)
+                        }
+                        if (allowedNew.isNotEmpty()) {
+                            encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(latestList + allowedNew) ?: ""
+                            val tracked = (SpotPhotoStorage.parsePhotoUris(latestSessionAddedUris) + allowedNew).distinct()
+                            sessionAddedPhotoUrisEncoded = tracked.joinToString("\n")
+                            photoSource = AttachedPhotoSource.GALLERY
+                            committed = true
+                        }
+                        if (pickedUris.size > remainingSlots) {
+                            Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (strings.languageSection == "Γλώσσα") "Αδυναμία φόρτωσης εικόνας" else "Could not load selected image",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } finally {
+                    if (!committed && imported.isNotEmpty()) {
+                        SpotPhotoStorage.deletePhotoFiles(context, imported)
+                    }
+                    isImportingPhoto = false
                 }
             }
         }
@@ -318,27 +353,48 @@ fun EditSpotDialog(
     val cameraCaptureLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.TakePicture()
     ) { success ->
-        val tempFile = pendingCameraTempFile
-        pendingCameraTempFile = null
+        val tempPath = pendingCameraTempPath
+        pendingCameraTempPath = null
+        val tempFile = tempPath?.let { File(it) }
         if (success && tempFile != null) {
             coroutineScope.launch {
-                val currentList = SpotPhotoStorage.parsePhotoUris(encodedPhotoUris)
-                if (currentList.size >= SpotPhotoStorage.MAX_PHOTOS_PER_SPOT) {
-                    runCatching { tempFile.delete() }
-                    Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
-                    return@launch
-                }
-                val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
-                val persisted = SpotPhotoStorage.persistPhotoFromCameraFile(context, tempFile, compressTo70Percent = compress)
-                if (persisted != null) {
-                    encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(currentList + persisted) ?: ""
-                    photoSource = AttachedPhotoSource.CAMERA
-                } else {
-                    Toast.makeText(
-                        context,
-                        if (strings.languageSection == "Γλώσσα") "Αδυναμία αποθήκευσης φωτογραφίας" else "Could not save captured photo",
-                        Toast.LENGTH_SHORT
-                    ).show()
+                isImportingPhoto = true
+                var persisted: String? = null
+                var committed = false
+                try {
+                    val startList = SpotPhotoStorage.parsePhotoUris(latestEncodedPhotoUris)
+                    if (startList.size >= SpotPhotoStorage.MAX_PHOTOS_PER_SPOT) {
+                        runCatching { tempFile.delete() }
+                        Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                        return@launch
+                    }
+                    val compress = SpotPhotoStorage.isImageCompressionEnabled(context)
+                    persisted = SpotPhotoStorage.persistPhotoFromCameraFile(context, tempFile, compressTo70Percent = compress)
+                    if (persisted != null) {
+                        // Re-read the latest encodedPhotoUris so concurrent removals are never clobbered
+                        val latestList = SpotPhotoStorage.parsePhotoUris(latestEncodedPhotoUris)
+                        if (latestList.size < SpotPhotoStorage.MAX_PHOTOS_PER_SPOT) {
+                            encodedPhotoUris = SpotPhotoStorage.encodePhotoUris(latestList + persisted!!) ?: ""
+                            val tracked = (SpotPhotoStorage.parsePhotoUris(latestSessionAddedUris) + persisted!!).distinct()
+                            sessionAddedPhotoUrisEncoded = tracked.joinToString("\n")
+                            photoSource = AttachedPhotoSource.CAMERA
+                            committed = true
+                        } else {
+                            SpotPhotoStorage.deletePhotoFiles(context, listOf(persisted!!))
+                            Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
+                        }
+                    } else {
+                        Toast.makeText(
+                            context,
+                            if (strings.languageSection == "Γλώσσα") "Αδυναμία αποθήκευσης φωτογραφίας" else "Could not save captured photo",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                } finally {
+                    if (!committed && persisted != null) {
+                        SpotPhotoStorage.deletePhotoFiles(context, listOf(persisted!!))
+                    }
+                    isImportingPhoto = false
                 }
             }
         } else if (tempFile != null) {
@@ -398,7 +454,11 @@ fun EditSpotDialog(
         val currentKey = listOf(spotName, floorToSave, note, encodedPhotosToSave ?: "")
         if (currentKey != lastSavedKey) {
             lastSavedKey = currentKey
+            savedOrCommittedRef[0] = true
+            cleanupUncommittedSessionPhotos(encodedPhotosToSave)
             onAutoSave(spotName, floorToSave, note, encodedPhotosToSave)
+        } else {
+            cleanupUncommittedSessionPhotos(initialEncodedPhotos)
         }
     }
 
@@ -409,6 +469,8 @@ fun EditSpotDialog(
         onDispose {
             if (!cancelledByUserRef[0]) {
                 latestFlushHistoryAutoSave()
+            } else {
+                cleanupUncommittedSessionPhotos(initialEncodedPhotos)
             }
         }
     }
@@ -416,8 +478,10 @@ fun EditSpotDialog(
     if (!isTimerOpen) {
         ModalBottomSheet(
             onDismissRequest = {
-                if (!cancelledByUserRef[0]) {
+                if (!cancelledByUserRef[0] && showHistoryNavigationActions) {
                     flushHistoryAutoSave()
+                } else if (!savedOrCommittedRef[0]) {
+                    cleanupUncommittedSessionPhotos(initialEncodedPhotos)
                 }
                 onDismiss()
             },
@@ -834,16 +898,17 @@ fun EditSpotDialog(
                     // Far Right Segment: Camera Icon Button (up to 3 images per entry)
                     Surface(
                         onClick = {
+                            if (isImportingPhoto) return@Surface
                             HapticHelper.performFloorButtonClick(context)
                             if (!canAddMorePhotos) {
                                 Toast.makeText(context, strings.maxPhotosReachedToast, Toast.LENGTH_SHORT).show()
                             } else {
                                 try {
                                     val (tempFile, contentUri) = SpotPhotoStorage.createCameraCaptureTarget(context)
-                                    pendingCameraTempFile = tempFile
+                                    pendingCameraTempPath = tempFile.absolutePath
                                     cameraCaptureLauncher.launch(contentUri)
                                 } catch (_: Throwable) {
-                                    pendingCameraTempFile = null
+                                    pendingCameraTempPath = null
                                     Toast.makeText(
                                         context,
                                         if (strings.languageSection == "Γλώσσα") "Η κάμερα δεν είναι διαθέσιμη" else "Camera unavailable on this device",
@@ -1238,6 +1303,7 @@ fun EditSpotDialog(
                             onClick = {
                                 HapticHelper.performFloorButtonClick(context)
                                 cancelledByUserRef[0] = true
+                                cleanupUncommittedSessionPhotos(initialEncodedPhotos)
                                 onDismiss()
                             },
                             shape = CircleShape,
@@ -1267,15 +1333,26 @@ fun EditSpotDialog(
                         ) {
                             Surface(
                                 onClick = {
+                                    if (isImportingPhoto) return@Surface
                                     HapticHelper.performFloorButtonClick(context)
-                                    flushHistoryAutoSave()
-                                    onNavigateWaypoint()
+                                    val floorToSave = normalizeFloorToSave(selectedFloor)
+                                    val encodedPhotosToSave = SpotPhotoStorage.encodePhotoUris(SpotPhotoStorage.parsePhotoUris(encodedPhotoUris))
+                                    if (onSaveAndNavigateWaypoint != null) {
+                                        lastSavedKey = listOf(spotName, floorToSave, note, encodedPhotosToSave ?: "")
+                                        savedOrCommittedRef[0] = true
+                                        cleanupUncommittedSessionPhotos(encodedPhotosToSave)
+                                        onSaveAndNavigateWaypoint(spotName, floorToSave, note, encodedPhotosToSave)
+                                    } else {
+                                        flushHistoryAutoSave()
+                                        onNavigateWaypoint()
+                                    }
                                 },
                                 shape = navLeftShape,
                                 color = navButtonContainerColor,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(actionBarHeight)
+                                    .alpha(if (isImportingPhoto) 0.55f else 1f)
                                     .testTag("edit_spot_history_waypoint_btn")
                             ) {
                                 Box(
@@ -1292,15 +1369,26 @@ fun EditSpotDialog(
 
                             Surface(
                                 onClick = {
+                                    if (isImportingPhoto) return@Surface
                                     HapticHelper.performFloorButtonClick(context)
-                                    flushHistoryAutoSave()
-                                    onNavigateMaps()
+                                    val floorToSave = normalizeFloorToSave(selectedFloor)
+                                    val encodedPhotosToSave = SpotPhotoStorage.encodePhotoUris(SpotPhotoStorage.parsePhotoUris(encodedPhotoUris))
+                                    if (onSaveAndNavigateMaps != null) {
+                                        lastSavedKey = listOf(spotName, floorToSave, note, encodedPhotosToSave ?: "")
+                                        savedOrCommittedRef[0] = true
+                                        cleanupUncommittedSessionPhotos(encodedPhotosToSave)
+                                        onSaveAndNavigateMaps(spotName, floorToSave, note, encodedPhotosToSave)
+                                    } else {
+                                        flushHistoryAutoSave()
+                                        onNavigateMaps()
+                                    }
                                 },
                                 shape = navRightShape,
                                 color = navButtonContainerColor,
                                 modifier = Modifier
                                     .weight(1f)
                                     .height(actionBarHeight)
+                                    .alpha(if (isImportingPhoto) 0.55f else 1f)
                                     .testTag("edit_spot_history_maps_btn")
                             ) {
                                 Box(
@@ -1325,7 +1413,11 @@ fun EditSpotDialog(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Button(
-                            onClick = onDismiss,
+                            onClick = {
+                                cancelledByUserRef[0] = true
+                                cleanupUncommittedSessionPhotos(initialEncodedPhotos)
+                                onDismiss()
+                            },
                             shape = RoundedCornerShape(24.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = MaterialTheme.colorScheme.secondaryContainer,
@@ -1340,16 +1432,15 @@ fun EditSpotDialog(
                         }
 
                         Button(
+                            enabled = !isImportingPhoto,
                             onClick = {
                                 val floorToSave = normalizeFloorToSave(selectedFloor)
                                 val encodedPhotosToSave = SpotPhotoStorage.encodePhotoUris(selectedPhotoUris)
-                                if (initialSpot != null) {
-                                    onSave(spotName, floorToSave, note, null, null, null, encodedPhotosToSave)
-                                } else if (currentLocation != null) {
-                                    onSave(spotName, floorToSave, note, currentLocation.latitude, currentLocation.longitude, currentAddress, encodedPhotosToSave)
-                                } else {
-                                    onSave(spotName, floorToSave, note, null, null, null, encodedPhotosToSave)
-                                }
+                                savedOrCommittedRef[0] = true
+                                cleanupUncommittedSessionPhotos(encodedPhotosToSave)
+                                // Pass null custom coords/address for manual saves so saveCurrentLocationAsParking()
+                                // performs fresh pinpoint GPS validation, underground detection, and fresh reverse geocoding.
+                                onSave(spotName, floorToSave, note, null, null, null, encodedPhotosToSave)
                                 onDismiss()
                             },
                             shape = RoundedCornerShape(24.dp),

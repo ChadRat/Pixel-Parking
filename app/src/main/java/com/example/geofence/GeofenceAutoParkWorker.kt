@@ -45,22 +45,33 @@ class GeofenceAutoParkWorker(
         const val KEY_UNDERGROUND_FALLBACK_ACTIVE = "underground_fallback_active"
         const val KEY_UNDERGROUND_ORIGINAL_ACC = "underground_original_acc"
         const val KEY_UNDERGROUND_FALLBACK_ACC = "underground_fallback_acc"
+        const val KEY_TRIGGER_TIME_MS = "trigger_time_ms"
         private const val EXPEDITED_NOTIFICATION_ID = 2001
     }
 
     override suspend fun getForegroundInfo(): ForegroundInfo {
         ParkingNotificationHelper.createNotificationChannels(context)
+        val strings = context.getAppStrings()
         val notification: Notification = NotificationCompat.Builder(context, ParkingNotificationHelper.CHANNEL_PARKING_ALERTS)
             .setSmallIcon(R.drawable.ic_notification_car)
-            .setContentText("Saving your parked car coordinates...")
+            .setContentText(strings.recordingGps)
             .setPriority(NotificationCompat.PRIORITY_LOW)
             .setOngoing(true)
             .build()
         return ForegroundInfo(EXPEDITED_NOTIFICATION_ID, notification)
     }
 
+    private fun clearFailedTriggerLockout(prefs: android.content.SharedPreferences, triggerTimeMs: Long) {
+        val lastAutoSave = prefs.getLong(GeofenceManager.KEY_LAST_AUTO_SAVE_TIME, 0L)
+        if (triggerTimeMs > 0L && kotlin.math.abs(lastAutoSave - triggerTimeMs) <= 5_000L) {
+            prefs.edit().remove(GeofenceManager.KEY_LAST_AUTO_SAVE_TIME).apply()
+        }
+        GeofenceManager.syncAdaptivePowerTier(context, forceHighPrecision = false)
+    }
+
     override suspend fun doWork(): Result {
         val prefs = context.getSharedPreferences(GeofenceManager.PREFS_NAME, Context.MODE_PRIVATE)
+        val triggerTimeMs = inputData.getLong(KEY_TRIGGER_TIME_MS, 0L)
         val isGeofenceEnabled = prefs.getBoolean(
             GeofenceManager.KEY_GEOFENCE_ENABLED,
             GeofenceManager.DEFAULT_GEOFENCE_ENABLED
@@ -101,6 +112,7 @@ class GeofenceAutoParkWorker(
                     carAcc = loc.accuracy
                 } else {
                     Log.w(TAG, "No valid car location fix available for Walk Away auto-park.")
+                    clearFailedTriggerLockout(prefs, triggerTimeMs)
                     return Result.failure()
                 }
             }
@@ -117,6 +129,7 @@ class GeofenceAutoParkWorker(
             )
             if (!safeguardPassed) {
                 Log.w(TAG, "Walk Away safeguard rejected trigger (invalid/stale coordinates or active driving speed).")
+                clearFailedTriggerLockout(prefs, triggerTimeMs)
                 return Result.failure()
             }
         }
@@ -221,8 +234,11 @@ class GeofenceAutoParkWorker(
             Log.w(TAG, "Error in geocoder background lookup: ${e.message}")
         }
 
-        // 4. Mark trip complete, cleanly wipe transient candidate parking state so future trips start pristine
-        GeofenceManager.clearCandidateParkingState(context)
+        // 4. Mark trip complete, cleanly wipe transient candidate parking state only if a new drive hasn't already started
+        val currentDriveStart = prefs.getLong(GeofenceManager.KEY_DRIVE_START_TIME, 0L)
+        if (triggerTimeMs <= 0L || currentDriveStart <= triggerTimeMs) {
+            GeofenceManager.clearCandidateParkingState(context)
+        }
 
         // 6. Sync active spot to Wear OS companion app
         try {

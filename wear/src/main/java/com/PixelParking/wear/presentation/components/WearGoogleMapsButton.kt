@@ -216,7 +216,11 @@ fun WearGoogleMapsButton(
                                 if (latestHasActiveTarget && (latestLat != 0.0 || latestLng != 0.0)) {
                                     launchGoogleMaps(context, latestLat, latestLng)
                                 } else {
-                                    Toast.makeText(context, "No parking coordinates synced", Toast.LENGTH_SHORT).show()
+                                    Toast.makeText(
+                                        context,
+                                        context.getString(com.PixelParking.wear.R.string.no_coords_synced),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
                                 }
                             }
                         }
@@ -248,7 +252,11 @@ fun WearGoogleMapsButton(
                 }
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isFoundCarMode) "Found Car" else "Google Maps",
+                    text = if (isFoundCarMode) {
+                        context.getString(com.PixelParking.wear.R.string.found_car)
+                    } else {
+                        context.getString(com.PixelParking.wear.R.string.google_maps_short)
+                    },
                     color = currentContentColor,
                     fontFamily = com.PixelParking.wear.theme.WearHeavyRoundFont,
                     fontSize = 15.sp,
@@ -279,7 +287,11 @@ private fun launchGoogleMaps(context: Context, lat: Double, lng: Double) {
         }
         context.startActivity(fallbackIntent)
     } catch (_: Exception) {
-        Toast.makeText(context, "Google Maps unavailable", Toast.LENGTH_SHORT).show()
+        Toast.makeText(
+            context,
+            context.getString(com.PixelParking.wear.R.string.google_maps_unavailable),
+            Toast.LENGTH_SHORT
+        ).show()
     }
 }
 

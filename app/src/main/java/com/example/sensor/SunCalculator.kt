@@ -91,8 +91,11 @@ object SunCalculator {
             if (latitude > 0 && dayOfYear in 80..264) true
             else if (latitude < 0 && (dayOfYear < 80 || dayOfYear > 264)) true
             else false
-        } else {
+        } else if (sunriseMillis <= sunsetMillis) {
             timestampMillis in sunriseMillis until sunsetMillis
+        } else {
+            // Local daytime spans UTC midnight (e.g. Americas, East Asia, Australia)
+            timestampMillis >= sunriseMillis || timestampMillis < sunsetMillis
         }
 
         return SunTimes(

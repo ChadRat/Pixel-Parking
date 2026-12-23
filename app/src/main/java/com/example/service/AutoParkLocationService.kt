@@ -71,8 +71,10 @@ class AutoParkLocationService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (!hasRequiredPermissionsForMonitoring(this)) {
-            Log.w(TAG, "AutoParkLocationService started without required location permissions; stopping service.")
+        if (!hasRequiredPermissionsForMonitoring(this) && !hasBluetoothConnectPermission(this)) {
+            Log.w(TAG, "AutoParkLocationService started without required permissions; stopping service.")
+            isMonitoring = false
+            isWatching = false
             stopSelf()
             return START_NOT_STICKY
         }
@@ -80,10 +82,12 @@ class AutoParkLocationService : Service() {
         if (intent == null) {
             if (isMonitoringEnabled(this)) {
                 // System restarted service after memory pressure; restore persistent monitoring
-                isMonitoring = true
                 ParkingNotificationHelper.createNotificationChannels(this)
                 val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this, if (isWatching) watchedCarName else null)
-                startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
+                if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)) {
+                    return START_NOT_STICKY
+                }
+                isMonitoring = true
                 return START_STICKY
             }
             stopSelf()
@@ -92,19 +96,23 @@ class AutoParkLocationService : Service() {
 
         when (intent.action) {
             ACTION_START_MONITORING -> {
-                isMonitoring = true
                 ParkingNotificationHelper.createNotificationChannels(this)
                 val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(
                     this,
                     if (isWatching) watchedCarName else null
                 )
-                startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
+                if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)) {
+                    return START_NOT_STICKY
+                }
+                isMonitoring = true
                 return START_STICKY
             }
 
             ACTION_STOP_MONITORING -> {
                 isMonitoring = false
                 isWatching = false
+                watchedCarName = null
+                watchedCarAddress = null
                 UndergroundEntranceTracker.stopDrivingMonitor(this)
                 safeCleanupAndStop()
                 return START_NOT_STICKY
@@ -119,7 +127,13 @@ class AutoParkLocationService : Service() {
 
                 ParkingNotificationHelper.createNotificationChannels(this)
                 val watchingNotification = ParkingNotificationHelper.buildCarConnectionNotification(this, carName)
-                startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, watchingNotification)
+                if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, watchingNotification)) {
+                    // Keep watchedCarAddress/isWatching in memory for BT-off detection, but do not leak driving monitor or stay START_STICKY
+                    isWatching = true
+                    watchedCarName = carName
+                    watchedCarAddress = carAddress
+                    return START_NOT_STICKY
+                }
 
                 UndergroundEntranceTracker.clearPendingEntrance(this)
                 UndergroundEntranceTracker.startDrivingMonitor(this)
@@ -128,10 +142,14 @@ class AutoParkLocationService : Service() {
 
             ACTION_STOP_WATCHING -> {
                 isWatching = false
+                watchedCarName = null
+                watchedCarAddress = null
                 UndergroundEntranceTracker.stopDrivingMonitor(this)
                 if (isMonitoringEnabled(this)) {
                     val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this, null)
-                    startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
+                    if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)) {
+                        return START_NOT_STICKY
+                    }
                     return START_STICKY
                 } else {
                     safeCleanupAndStop()
@@ -140,10 +158,12 @@ class AutoParkLocationService : Service() {
             }
 
             ACTION_HANDLE_DISCONNECT -> {
-                acquireDisconnectWakeLock()
                 ParkingNotificationHelper.createNotificationChannels(this)
                 val initialNotification = buildInitialSavingNotification()
-                startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_AUTOPARK_SAVING, initialNotification)
+                if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_AUTOPARK_SAVING, initialNotification)) {
+                    return START_NOT_STICKY
+                }
+                acquireDisconnectWakeLock()
 
                 serviceScope.launch {
                     com.example.geofence.GeofenceManager.markBluetoothSaveInProgress(this@AutoParkLocationService)
@@ -155,6 +175,8 @@ class AutoParkLocationService : Service() {
                         com.example.geofence.GeofenceManager.clearBluetoothSaveInProgress(this@AutoParkLocationService)
                         releaseDisconnectWakeLock()
                         isWatching = false
+                        watchedCarName = null
+                        watchedCarAddress = null
                         if (isMonitoringEnabled(this@AutoParkLocationService)) {
                             val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this@AutoParkLocationService, null)
                             startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
@@ -163,14 +185,16 @@ class AutoParkLocationService : Service() {
                         }
                     }
                 }
-                return START_STICKY
+                return START_NOT_STICKY
             }
 
             else -> {
                 if (isMonitoringEnabled(this)) {
-                    isMonitoring = true
                     val monitorNotification = ParkingNotificationHelper.buildPersistentMonitorNotification(this, null)
-                    startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)
+                    if (!startForegroundWithTypes(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, monitorNotification)) {
+                        return START_NOT_STICKY
+                    }
+                    isMonitoring = true
                     return START_STICKY
                 }
                 stopSelf()
@@ -182,7 +206,12 @@ class AutoParkLocationService : Service() {
     override fun onTaskRemoved(rootIntent: Intent?) {
         super.onTaskRemoved(rootIntent)
         Log.d(TAG, "onTaskRemoved: App task swiped from recents; persistent monitor remaining active.")
-        if (isMonitoringEnabled(this) && hasRequiredPermissionsForMonitoring(this)) {
+        // On Android 12+ (API 31+), scheduling PendingIntent.getForegroundService() from AlarmManager
+        // is restricted and throws ForegroundServiceStartNotAllowedException. Rely on stopWithTask="false" + START_STICKY.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S &&
+            isMonitoringEnabled(this) &&
+            hasRequiredPermissionsForMonitoring(this)
+        ) {
             val restartIntent = Intent(applicationContext, AutoParkLocationService::class.java).apply {
                 action = ACTION_START_MONITORING
             }
@@ -214,16 +243,10 @@ class AutoParkLocationService : Service() {
 
     private fun startForegroundWithTypes(notificationId: Int, notification: Notification): Boolean {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-            val hasFine = androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.ACCESS_FINE_LOCATION
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
-            val hasCoarse = androidx.core.content.ContextCompat.checkSelfPermission(
-                this,
-                android.Manifest.permission.ACCESS_COARSE_LOCATION
-            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            val hasLoc = hasRequiredPermissionsForMonitoring(this)
+            val hasBt = hasBluetoothConnectPermission(this)
 
-            if (hasFine || hasCoarse) {
+            if (hasLoc) {
                 try {
                     androidx.core.app.ServiceCompat.startForeground(
                         this,
@@ -233,12 +256,24 @@ class AutoParkLocationService : Service() {
                     )
                     return true
                 } catch (e: SecurityException) {
-                    Log.w(TAG, "SecurityException starting foreground with location type", e)
+                    Log.w(TAG, "SecurityException starting foreground with location type; trying connectedDevice fallback", e)
                 } catch (e: Throwable) {
                     Log.w(TAG, "Error starting foreground with location type", e)
                 }
-            } else {
-                Log.w(TAG, "Location permissions not granted when starting foreground")
+            }
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && hasBt) {
+                try {
+                    androidx.core.app.ServiceCompat.startForeground(
+                        this,
+                        notificationId,
+                        notification,
+                        android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+                    )
+                    return true
+                } catch (e: Throwable) {
+                    Log.w(TAG, "Error starting foreground with connectedDevice type", e)
+                }
             }
         } else {
             try {
@@ -285,30 +320,7 @@ class AutoParkLocationService : Service() {
 
         val isSimulatedDisconnect = intent.getBooleanExtra("is_simulated", false)
 
-        var allMonitored = repository.getMonitoredDevicesDirect()
-        if (allMonitored.isEmpty()) {
-            val allDevices = repository.getAllDevicesDirect()
-            val candidateCar = allDevices.firstOrNull { dev ->
-                dev.deviceType == "Car" || BluetoothDisconnectReceiver.hasVehicleKeywords(dev.name) || BluetoothDisconnectReceiver.hasVehicleKeywords(dev.originalName)
-            } ?: allDevices.firstOrNull()
-
-            if (candidateCar != null) {
-                Log.d(TAG, "AutoParkLocationService: Auto-monitoring '${candidateCar.name}' for disconnect auto-save.")
-                repository.setDeviceMonitored(candidateCar.address, true)
-                allMonitored = listOf(candidateCar.copy(isMonitoredCar = true))
-            } else {
-                val newCar = BluetoothCarDevice(
-                    address = rawAddress ?: "00:00:00:00:00:00",
-                    name = rawName ?: "Car Bluetooth",
-                    originalName = rawName ?: "Car Bluetooth",
-                    deviceType = "Car",
-                    isMonitoredCar = true,
-                    lastConnectedTimestamp = System.currentTimeMillis()
-                )
-                repository.registerBluetoothDevice(newCar, setAsPrimary = true)
-                allMonitored = listOf(newCar)
-            }
-        }
+        val allMonitored = repository.getMonitoredDevicesDirect()
 
         val resolvedVehicle: BluetoothCarDevice? = if (isSimulatedDisconnect) {
             repository.findMatchingMonitoredDevice(rawAddress, rawName)
@@ -318,13 +330,16 @@ class AutoParkLocationService : Service() {
                 ?: allMonitored.firstOrNull()
         } else if (!rawAddress.isNullOrBlank() || !rawName.isNullOrBlank()) {
             repository.findMatchingMonitoredDevice(rawAddress, rawName)
-                ?: if (allMonitored.size == 1) allMonitored.first() else null
-                ?: allMonitored.firstOrNull()
         } else {
-            allMonitored.firstOrNull()
+            null
         }
 
-        val targetVehicle = resolvedVehicle ?: allMonitored.firstOrNull() ?: BluetoothCarDevice(
+        if (!isSimulatedDisconnect && resolvedVehicle == null) {
+            Log.d(TAG, "AutoParkLocationService: Ignored disconnect for non-monitored device ($rawAddress, $rawName).")
+            return
+        }
+
+        val targetVehicle = resolvedVehicle ?: BluetoothCarDevice(
             name = rawName ?: "Car Bluetooth",
             originalName = rawName ?: "Car Bluetooth",
             address = rawAddress ?: "00:00:00:00:00:00",
@@ -492,7 +507,7 @@ class AutoParkLocationService : Service() {
                 address = address
             )
             repository.updateParkingSpot(updatedSpot)
-            ParkingNotificationHelper.showCarParkedNotification(this, updatedSpot)
+            ParkingNotificationHelper.showCarParkedNotification(this, updatedSpot, isSilentUpdate = true)
             try { com.example.wear.WearDataLayerBridge.getInstance(this).syncParkingSpot(updatedSpot) } catch (_: Throwable) {}
             try { com.example.geofence.GeofenceManager.recordBluetoothSpotSaved(this, updatedSpot.timestamp, bestRefinedLat, bestRefinedLng) } catch (_: Throwable) {}
             Log.d(TAG, "Stage 2 refinement committed for spot $savedSpotId: $address (±${bestRefinedAcc}m)")
@@ -593,6 +608,17 @@ class AutoParkLocationService : Service() {
             ) == android.content.pm.PackageManager.PERMISSION_GRANTED
         }
 
+        fun hasBluetoothConnectPermission(context: Context): Boolean {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                androidx.core.content.ContextCompat.checkSelfPermission(
+                    context,
+                    android.Manifest.permission.BLUETOOTH_CONNECT
+                ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            } else {
+                true
+            }
+        }
+
         fun isMonitoringEnabled(context: Context): Boolean {
             return try {
                 val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
@@ -614,8 +640,8 @@ class AutoParkLocationService : Service() {
 
         fun startMonitoring(context: Context) {
             if (!isMonitoringEnabled(context)) return
-            if (!hasRequiredPermissionsForMonitoring(context)) {
-                Log.d(TAG, "Skipping startMonitoring: required location permissions not yet granted.")
+            if (!hasRequiredPermissionsForMonitoring(context) && !hasBluetoothConnectPermission(context)) {
+                Log.d(TAG, "Skipping startMonitoring: required permissions not yet granted.")
                 return
             }
             try {
@@ -631,6 +657,8 @@ class AutoParkLocationService : Service() {
         fun stopMonitoring(context: Context) {
             isMonitoring = false
             isWatching = false
+            watchedCarName = null
+            watchedCarAddress = null
             try {
                 UndergroundEntranceTracker.stopDrivingMonitor(context)
             } catch (_: Throwable) {}
@@ -639,9 +667,28 @@ class AutoParkLocationService : Service() {
             } catch (_: Throwable) {}
         }
 
+        fun refreshActiveNotification(context: Context) {
+            if (!isMonitoring && !isWatching) return
+            try {
+                val nm = context.getSystemService(Context.NOTIFICATION_SERVICE) as? android.app.NotificationManager
+                    ?: return
+                val notification = if (isWatching && !watchedCarName.isNullOrBlank()) {
+                    ParkingNotificationHelper.buildCarConnectionNotification(context, watchedCarName!!)
+                } else {
+                    ParkingNotificationHelper.buildPersistentMonitorNotification(context, watchedCarName)
+                }
+                nm.notify(ParkingNotificationHelper.NOTIFICATION_ID_CAR_WATCHER, notification)
+            } catch (_: Throwable) {}
+        }
+
         fun startWatching(context: Context, carName: String, carAddress: String?) {
-            if (!hasRequiredPermissionsForMonitoring(context)) {
-                Log.d(TAG, "Skipping startWatching: required location permissions not yet granted.")
+            // Record active connection in memory immediately so BT-off detection works even if background FGS is restricted
+            isWatching = true
+            watchedCarName = carName
+            watchedCarAddress = carAddress
+
+            if (!hasRequiredPermissionsForMonitoring(context) && !hasBluetoothConnectPermission(context)) {
+                Log.d(TAG, "Skipping startWatching FGS: required permissions not yet granted.")
                 return
             }
             try {
@@ -663,6 +710,8 @@ class AutoParkLocationService : Service() {
         fun stopWatching(context: Context) {
             val wasRunning = isWatching || isMonitoring
             isWatching = false
+            watchedCarName = null
+            watchedCarAddress = null
             try {
                 UndergroundEntranceTracker.stopDrivingMonitor(context)
             } catch (_: Throwable) {}

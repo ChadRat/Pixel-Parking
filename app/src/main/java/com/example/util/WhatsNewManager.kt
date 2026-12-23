@@ -19,6 +19,7 @@ object WhatsNewManager {
 
     private const val PREFS_NAME = "pixel_parking_whats_new"
     private const val KEY_LAST_SEEN_MESSAGE = "last_seen_message"
+    private const val KEY_LAST_SEEN_CANONICAL_ID = "last_seen_canonical_id"
     private const val KEY_LAST_SEEN_VERSION_CODE = "last_seen_version_code"
     private const val KEY_CUSTOM_DEV_MESSAGE = "custom_dev_message"
     private const val KEY_PENDING_SHOW = "pending_show"
@@ -34,6 +35,20 @@ object WhatsNewManager {
         extraBufferCapacity = 1
     )
     val showWhatsNewEvent = _showWhatsNewEvent.asSharedFlow()
+
+    /**
+     * Language-independent identifier for the currently active release note so switching
+     * between English and Greek does not falsely mark the message as unseen.
+     */
+    fun getCanonicalMessageId(context: Context): String {
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val customDev = prefs.getString(KEY_CUSTOM_DEV_MESSAGE, null)
+        return if (!customDev.isNullOrBlank()) {
+            "custom:$customDev"
+        } else {
+            "default:${com.example.BuildConfig.VERSION_CODE}:$CURRENT_MESSAGE"
+        }
+    }
 
     /**
      * Retrieves the active message. If a developer custom message is configured, it is returned;
@@ -62,10 +77,20 @@ object WhatsNewManager {
     }
 
     /**
-     * Checks if the What's New message differs from what was last marked seen.
+     * Checks if the What's New message differs from what was last marked seen (language-independent).
      */
     fun hasMessageChanged(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val currentId = getCanonicalMessageId(context)
+        val lastSeenId = prefs.getString(KEY_LAST_SEEN_CANONICAL_ID, null)
+        if (lastSeenId != null) {
+            return lastSeenId != currentId
+        }
+        val lastSeenVersion = prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, -1)
+        if (lastSeenVersion == com.example.BuildConfig.VERSION_CODE) {
+            val customDev = prefs.getString(KEY_CUSTOM_DEV_MESSAGE, null)
+            if (customDev.isNullOrBlank()) return false
+        }
         val activeMsg = getActiveMessage(context)
         val lastSeen = prefs.getString(KEY_LAST_SEEN_MESSAGE, null)
         return lastSeen != activeMsg
@@ -84,24 +109,17 @@ object WhatsNewManager {
      */
     fun checkShouldShowAfterUpdate(context: Context): Boolean {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val activeMsg = getActiveMessage(context)
-        val lastSeenMsg = prefs.getString(KEY_LAST_SEEN_MESSAGE, null)
         val lastSeenVersionCode = prefs.getInt(KEY_LAST_SEEN_VERSION_CODE, -1)
         val currentVersionCode = com.example.BuildConfig.VERSION_CODE
         val pending = prefs.getBoolean(KEY_PENDING_SHOW, false)
 
-        if (pending && lastSeenMsg != activeMsg) {
-            prefs.edit().putBoolean(KEY_PENDING_SHOW, false).apply()
-            return true
-        }
-
-        // Check if this run is an update
-        if (lastSeenVersionCode != currentVersionCode && lastSeenMsg != activeMsg) {
-            prefs.edit().putBoolean(KEY_PENDING_SHOW, false).apply()
-            return true
-        }
-
         if (pending) {
+            prefs.edit().putBoolean(KEY_PENDING_SHOW, false).apply()
+            return true
+        }
+
+        // Show once when upgrading to a new versionCode (or when canonical release note changed)
+        if (lastSeenVersionCode != currentVersionCode) {
             prefs.edit().putBoolean(KEY_PENDING_SHOW, false).apply()
             return true
         }
@@ -117,6 +135,7 @@ object WhatsNewManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .putString(KEY_LAST_SEEN_MESSAGE, message)
+            .putString(KEY_LAST_SEEN_CANONICAL_ID, getCanonicalMessageId(context))
             .putInt(KEY_LAST_SEEN_VERSION_CODE, com.example.BuildConfig.VERSION_CODE)
             .putBoolean(KEY_PENDING_SHOW, false)
             .apply()
@@ -126,6 +145,7 @@ object WhatsNewManager {
         val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         prefs.edit()
             .remove(KEY_LAST_SEEN_MESSAGE)
+            .remove(KEY_LAST_SEEN_CANONICAL_ID)
             .remove(KEY_LAST_SEEN_VERSION_CODE)
             .remove(KEY_PENDING_SHOW)
             .apply()

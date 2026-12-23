@@ -2906,8 +2906,11 @@ private fun HistoryMapSpotSheetCard(
         }
     }
 
-    val timeStr = remember(spot.timestamp) {
-        SimpleDateFormat("MMM d, h:mm a", Locale.getDefault()).format(Date(spot.timestamp))
+    val appLocale = remember(isGreek) {
+        if (isGreek) Locale("el", "GR") else Locale.US
+    }
+    val timeStr = remember(spot.timestamp, appLocale) {
+        SimpleDateFormat("MMM d, h:mm a", appLocale).format(Date(spot.timestamp))
     }
     val displayTitle = remember(spot.address, spot.spotName, spot.latitude, spot.longitude) {
         if (spot.address.isNotBlank() && spot.address != "Fetching address..." && spot.address != "Address not found") {

@@ -537,4 +537,126 @@ class ExampleRobolectricTest {
     org.junit.Assert.assertTrue("Antipodal distance must be finite", dist.isFinite())
     org.junit.Assert.assertTrue("Antipodal distance must be ~20,000 km", dist > 19_900_000f)
   }
+
+  @Test
+  fun `test CoordinateParser parses geo URI with percent-encoded multi-word label`() {
+    val parsed = com.example.util.CoordinateParser.parse(
+      "geo:37.9838,23.7275?q=37.9838,23.7275(Syntagma%20Square)"
+    )
+    org.junit.Assert.assertNotNull("geo: URI with encoded label must parse", parsed)
+    assertEquals(37.9838, parsed!!.latitude, 0.0001)
+    assertEquals(23.7275, parsed.longitude, 0.0001)
+    assertEquals("Syntagma Square", parsed.label)
+  }
+
+  @Test
+  fun `test UpdateManager selectPhoneApkDownloadUrl excludes wear and non-apk assets`() {
+    val assets = org.json.JSONArray().apply {
+      put(org.json.JSONObject().apply {
+        put("name", "checksums.sha256")
+        put("browser_download_url", "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/checksums.sha256")
+      })
+      put(org.json.JSONObject().apply {
+        put("name", "pixel-parking-wear-release.apk")
+        put("browser_download_url", "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/pixel-parking-wear-release.apk")
+      })
+      put(org.json.JSONObject().apply {
+        put("name", "pixel-parking-app-release.apk")
+        put("browser_download_url", "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/pixel-parking-app-release.apk")
+      })
+    }
+    assertEquals(
+      "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/pixel-parking-app-release.apk",
+      com.example.util.UpdateManager.selectPhoneApkDownloadUrl(assets)
+    )
+
+    // Release with only Wear APK + zip must return empty string (never install Wear APK or zip on phone)
+    val wearOnlyAssets = org.json.JSONArray().apply {
+      put(org.json.JSONObject().apply {
+        put("name", "pixel-parking-wear.apk")
+        put("browser_download_url", "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/pixel-parking-wear.apk")
+      })
+      put(org.json.JSONObject().apply {
+        put("name", "source.zip")
+        put("browser_download_url", "https://github.com/ChadRat/Pixel-Parking/releases/download/v1.0/source.zip")
+      })
+    }
+    assertEquals("", com.example.util.UpdateManager.selectPhoneApkDownloadUrl(wearOnlyAssets))
+  }
+
+  @Test
+  fun `test BluetoothDeviceHelper returns null when BT off and uses cache safely on main thread`() {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val btManager = app.getSystemService(Context.BLUETOOTH_SERVICE) as? android.bluetooth.BluetoothManager
+    val adapter = btManager?.adapter
+    if (adapter != null) {
+      org.robolectric.Shadows.shadowOf(adapter).setEnabled(false)
+      val bonded = com.example.util.BluetoothDeviceHelper.getSystemBondedDevices(app)
+      org.junit.Assert.assertNull("Disabled Bluetooth adapter must return null instead of empty list", bonded)
+    }
+
+    // Update monitored cache and verify main-thread call does not throw Room main-thread exception
+    com.example.util.BluetoothDeviceHelper.updateMonitoredDevicesCache(app, listOf("11:22:33:44:55:66"))
+    val cached = com.example.util.BluetoothDeviceHelper.getCachedMonitoredAddresses(app)
+    assertEquals(setOf("11:22:33:44:55:66"), cached)
+    val connected = com.example.util.BluetoothDeviceHelper.isAnyCarBluetoothConnected(app)
+    org.junit.Assert.assertFalse(connected)
+  }
+
+  @Test
+  fun `test SpotPhotoStorage deletes unreferenced photos and cleans up failed camera temp file`(): Unit = kotlinx.coroutines.runBlocking {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val photosDir = java.io.File(app.filesDir, "spot_photos").apply { mkdirs() }
+    val keptFile = java.io.File(photosDir, "kept_test.jpg").apply { writeBytes(byteArrayOf(1, 2, 3)) }
+    val orphanFile = java.io.File(photosDir, "orphan_test.jpg").apply { writeBytes(byteArrayOf(4, 5, 6)) }
+    val explicitDeleteFile = java.io.File(photosDir, "explicit_delete.jpg").apply { writeBytes(byteArrayOf(7, 8, 9)) }
+
+    com.example.util.SpotPhotoStorage.deletePhotoFiles(
+      app,
+      listOf(android.net.Uri.fromFile(explicitDeleteFile).toString())
+    )
+    org.junit.Assert.assertFalse("Explicitly deleted photo file must be removed", explicitDeleteFile.exists())
+    org.junit.Assert.assertTrue("Unrelated photo file must remain", keptFile.exists())
+
+    com.example.util.SpotPhotoStorage.cleanupOrphanedPhotos(
+      app,
+      listOf(android.net.Uri.fromFile(keptFile).toString())
+    )
+    org.junit.Assert.assertTrue("Referenced photo file must remain after orphan cleanup", keptFile.exists())
+    org.junit.Assert.assertFalse("Orphaned photo file must be deleted", orphanFile.exists())
+
+    // 0-byte temp file must still be deleted in finally block
+    val emptyTemp = java.io.File(app.cacheDir, "empty_camera_temp.jpg").apply { createNewFile() }
+    org.junit.Assert.assertTrue(emptyTemp.exists())
+    val persisted = com.example.util.SpotPhotoStorage.persistPhotoFromCameraFile(app, emptyTemp)
+    org.junit.Assert.assertNull(persisted)
+    org.junit.Assert.assertFalse("Empty temp camera file must be deleted in finally", emptyTemp.exists())
+
+    keptFile.delete()
+    Unit
+  }
+
+  @Test
+  fun `test WhatsNewManager stays seen across English and Greek language switch`() {
+    val app = ApplicationProvider.getApplicationContext<AutoParkApplication>()
+    val mainPrefs = app.getSharedPreferences("pixel_parking_prefs", Context.MODE_PRIVATE)
+    mainPrefs.edit().putString("app_language", com.example.ui.i18n.AppLanguage.ENGLISH.name).commit()
+    com.example.util.WhatsNewManager.resetToDefaultMessage(app)
+    com.example.util.WhatsNewManager.resetSeenState(app)
+
+    val enMsg = com.example.util.WhatsNewManager.getActiveMessage(
+      app,
+      com.example.ui.i18n.getAppStrings(com.example.ui.i18n.AppLanguage.ENGLISH)
+    )
+    com.example.util.WhatsNewManager.markMessageSeen(app, enMsg)
+    org.junit.Assert.assertFalse(com.example.util.WhatsNewManager.hasMessageChanged(app))
+
+    // Switch language to Greek — canonical release note did NOT change, so hasMessageChanged must stay false
+    mainPrefs.edit().putString("app_language", com.example.ui.i18n.AppLanguage.GREEK.name).commit()
+    org.junit.Assert.assertFalse(
+      "Switching app language must not cause What's New to reappear",
+      com.example.util.WhatsNewManager.hasMessageChanged(app)
+    )
+  }
 }
+

@@ -150,7 +150,9 @@ class MainActivity : ComponentActivity() {
         com.example.util.UpdateManager.scheduleDailyUpdateCheck(this)
         com.example.util.UpdateManager.checkForUpdates(this, isAutomatic = true, language = viewModel.appLanguage.value)
 
-        handleIntent(intent)
+        if (savedInstanceState == null) {
+            handleIntent(intent)
+        }
 
         setContent {
             val themeMode by viewModel.themeMode.collectAsStateWithLifecycle()
@@ -270,6 +272,7 @@ class MainActivity : ComponentActivity() {
 
     private fun handleIntent(intent: Intent?) {
         if (intent == null) return
+        val isLaunchedFromHistory = (intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY) != 0
         when (intent.getStringExtra("action")) {
             "open_radar" -> viewModel.selectTab(AppTab.COMPASS_RADAR)
             "open_home" -> viewModel.selectTab(AppTab.DASHBOARD)
@@ -282,6 +285,10 @@ class MainActivity : ComponentActivity() {
         
         if (intent.action == android.service.quicksettings.TileService.ACTION_QS_TILE_PREFERENCES) {
             viewModel.handleQsTileLongPress()
+        }
+
+        if (isLaunchedFromHistory) {
+            return
         }
 
         // Handle shared coordinates via Android Share Sheet (ACTION_SEND)
@@ -365,9 +372,10 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     }
 
     val pagerState = rememberPagerState(
-        initialPage = 0,
+        initialPage = mainTabs.indexOf(selectedTab).coerceAtLeast(0),
         pageCount = { mainTabs.size }
     )
+    val latestSelectedTab by androidx.compose.runtime.rememberUpdatedState(selectedTab)
 
     // Listen for internal notification-bar dismiss events from lockscreen or notification tray
     DisposableEffect(Unit) {
@@ -395,7 +403,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     // Handle system device back button for GPS dialog, Vehicle Selection, What's New window, or screen navigation
     BackHandler(enabled = gpsSignalError != null || showVehicleSelection || showWhatsNew || viewModel.canNavigateBack || selectedTab != AppTab.DASHBOARD) {
         if (gpsSignalError != null) {
-            viewModel.dismissGpsSignalErrorDialog()
+            viewModel.dismissGpsSignalErrorDialog(cleanupPendingPhotos = true)
         } else if (showVehicleSelection) {
             viewModel.dismissVehicleSelectionSheet()
         } else if (showWhatsNew) {
@@ -490,16 +498,22 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         }
     }
 
-    // Sync ViewModel selectedTab ONLY when user swipe gesture has completely settled
+    // Sync ViewModel selectedTab ONLY when user swipe gesture has completely settled onto a new main tab
     LaunchedEffect(pagerState) {
+        var isFirstEmission = true
         snapshotFlow { pagerState.settledPage }
             .collect { settledIndex ->
+                if (isFirstEmission) {
+                    isFirstEmission = false
+                    return@collect
+                }
                 isNavBarVisible = true
                 val settledTab = mainTabs.getOrNull(settledIndex)
                 if (settledTab == AppTab.COMPASS_RADAR) {
                     registerWaypointInteraction()
                 }
-                if (settledTab != null && selectedTab != settledTab && selectedTab != AppTab.BLUETOOTH_AUTO) {
+                val currentTab = latestSelectedTab
+                if (settledTab != null && currentTab in mainTabs && currentTab != settledTab) {
                     viewModel.selectTab(settledTab)
                 }
             }
@@ -749,7 +763,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         val dialogStrings = LocalAppStrings.current
         GpsSignalErrorDialog(
             errorInfo = errorInfo,
-            onDismiss = { viewModel.dismissGpsSignalErrorDialog() },
+            onDismiss = { viewModel.dismissGpsSignalErrorDialog(cleanupPendingPhotos = true) },
             onTryAgain = {
                 viewModel.dismissGpsSignalErrorDialog()
                 viewModel.refreshCurrentLocation(forceFresh = true) {

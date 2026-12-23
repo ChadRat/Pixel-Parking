@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Pixel Parking</string>
-    <string name="open_in_google_maps">Open in Google Maps</string>
-    <string name="no_parking_spot">No Active Parking Spot</string>
+    <string name="found_car">Found Car</string>
+    <string name="google_maps_short">Google Maps</string>
+    <string name="no_coords_synced">No parking coordinates synced</string>
+    <string name="google_maps_unavailable">Google Maps unavailable</string>
+    <string name="saved_location">Saved Location</string>
 </resources>

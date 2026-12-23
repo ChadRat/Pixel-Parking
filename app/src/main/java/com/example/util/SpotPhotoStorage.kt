@@ -129,8 +129,60 @@ object SpotPhotoStorage {
     }
 
     /**
+     * Deletes app-owned photo files under filesDir/spot_photos matching the given URI strings.
+     */
+    fun deletePhotoFiles(context: Context, uris: Collection<String>) {
+        if (uris.isEmpty()) return
+        val photosDirCanonical = runCatching { File(context.filesDir, PHOTOS_DIR).canonicalFile }.getOrNull() ?: return
+        val prefix = photosDirCanonical.path + File.separator
+        for (raw in uris) {
+            for (single in parsePhotoUris(raw)) {
+                runCatching {
+                    val parsed = Uri.parse(single)
+                    val path = if (parsed.scheme == "file" || parsed.scheme == null) (parsed.path ?: single) else null
+                    if (!path.isNullOrBlank()) {
+                        val file = File(path).canonicalFile
+                        if (file.path.startsWith(prefix) && file.isFile) {
+                            file.delete()
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /**
+     * Deletes any files inside filesDir/spot_photos that are not referenced by any remaining spot URI.
+     */
+    fun cleanupOrphanedPhotos(context: Context, referencedEncodedUris: Collection<String?>) {
+        val photosDir = File(context.filesDir, PHOTOS_DIR)
+        if (!photosDir.exists() || !photosDir.isDirectory) return
+        val referencedCanonicalPaths = mutableSetOf<String>()
+        for (encoded in referencedEncodedUris) {
+            for (single in parsePhotoUris(encoded)) {
+                runCatching {
+                    val parsed = Uri.parse(single)
+                    val path = if (parsed.scheme == "file" || parsed.scheme == null) (parsed.path ?: single) else null
+                    if (!path.isNullOrBlank()) {
+                        referencedCanonicalPaths.add(File(path).canonicalPath)
+                    }
+                }
+            }
+        }
+        photosDir.listFiles()?.forEach { file ->
+            if (file.isFile) {
+                runCatching {
+                    if (!referencedCanonicalPaths.contains(file.canonicalPath)) {
+                        file.delete()
+                    }
+                }
+            }
+        }
+    }
+
+    /**
      * Imports a newly captured camera File into permanent app-private storage, applies EXIF rotation,
-     * applies 70% JPEG compression if enabled, and deletes the temporary capture file.
+     * applies 70% JPEG compression if enabled, and always deletes the temporary capture file.
      */
     suspend fun persistPhotoFromCameraFile(
         context: Context,
@@ -159,7 +211,6 @@ object SpotPhotoStorage {
                         output.flush()
                     }
                 }
-                runCatching { tempFile.delete() }
                 return@withContext Uri.fromFile(outFile).toString()
             }
 
@@ -173,16 +224,16 @@ object SpotPhotoStorage {
             val decoded = BitmapFactory.decodeFile(tempFile.absolutePath, decodeOpts)
                 ?: return@withContext null
 
-            val result = saveNormalizedBitmap(
+            saveNormalizedBitmap(
                 context = context,
                 decoded = decoded,
                 orientation = orientation,
                 compressTo70Percent = compressTo70Percent
             )
-            runCatching { tempFile.delete() }
-            result
         } catch (_: Throwable) {
             null
+        } finally {
+            runCatching { tempFile.delete() }
         }
     }
 

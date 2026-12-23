@@ -214,6 +214,8 @@ class WearSensorManager(context: Context) : SensorEventListener {
             )
         } else if (lastRawPhoneDist != null && lastRawPhoneAngle != null) {
             applyPhoneTelemetry(lastRawPhoneDist!!, lastRawPhoneAngle!!)
+        } else {
+            _telemetry.value = WearTelemetry(hasTarget = false, relativeArrowAngle = 0f)
         }
     }
 }

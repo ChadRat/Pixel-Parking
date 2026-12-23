@@ -28,6 +28,8 @@ import android.os.Looper
 import android.util.Log
 import androidx.core.content.ContextCompat
 import com.example.data.entity.BluetoothCarDevice
+import com.example.ui.i18n.AppLanguage
+import com.example.ui.i18n.getSavedAppLanguage
 import com.example.util.HapticHelper
 import com.example.util.HapticProfile
 import kotlinx.coroutines.CoroutineScope
@@ -674,22 +676,37 @@ class BluetoothProximityManager(
         }
         previousSignalTier = tier
 
-        val distStr = if (distance < 1.0f) {
-            String.format(Locale.US, "%.1fm", distance)
+        val isGreek = context.getSavedAppLanguage() == AppLanguage.GREEK
+        val distStr = if (isGreek) {
+            String.format(Locale("el", "GR"), "%.1fμ", distance)
         } else {
             String.format(Locale.US, "%.1fm", distance)
         }
 
-        val status = when {
-            tier == BtSignalTier.IMMEDIATE -> "Right here • $distStr (${smoothed.toInt()} dBm)"
-            tier == BtSignalTier.VERY_CLOSE && trend == BtProximityTrend.GETTING_CLOSER -> "Almost there! Getting closer • $distStr"
-            tier == BtSignalTier.VERY_CLOSE -> "Very close • $distStr (${smoothed.toInt()} dBm)"
-            trend == BtProximityTrend.GETTING_CLOSER -> "Getting closer • Keep going ($distStr)"
-            trend == BtProximityTrend.MOVING_AWAY -> "Signal fading • Try turning around ($distStr)"
-            tier == BtSignalTier.CLOSE -> "Close by • $distStr"
-            tier == BtSignalTier.MODERATE -> "Signal locked • Walk a few steps ($distStr)"
-            tier == BtSignalTier.WEAK -> "Weak signal • Move around to strengthen"
-            else -> "Searching for Bluetooth signal..."
+        val status = if (isGreek) {
+            when {
+                tier == BtSignalTier.IMMEDIATE -> "Ακριβώς εδώ • $distStr (${smoothed.toInt()} dBm)"
+                tier == BtSignalTier.VERY_CLOSE && trend == BtProximityTrend.GETTING_CLOSER -> "Σχεδόν φτάσατε! Πλησιάζετε • $distStr"
+                tier == BtSignalTier.VERY_CLOSE -> "Πολύ κοντά • $distStr (${smoothed.toInt()} dBm)"
+                trend == BtProximityTrend.GETTING_CLOSER -> "Πλησιάζετε • Συνεχίστε ($distStr)"
+                trend == BtProximityTrend.MOVING_AWAY -> "Το σήμα εξασθενεί • Δοκιμάστε να γυρίσετε ($distStr)"
+                tier == BtSignalTier.CLOSE -> "Κοντά • $distStr"
+                tier == BtSignalTier.MODERATE -> "Κλείδωμα σήματος • Κάντε μερικά βήματα ($distStr)"
+                tier == BtSignalTier.WEAK -> "Αδύναμο σήμα • Μετακινηθείτε για ενίσχυση"
+                else -> "Αναζήτηση σήματος Bluetooth..."
+            }
+        } else {
+            when {
+                tier == BtSignalTier.IMMEDIATE -> "Right here • $distStr (${smoothed.toInt()} dBm)"
+                tier == BtSignalTier.VERY_CLOSE && trend == BtProximityTrend.GETTING_CLOSER -> "Almost there! Getting closer • $distStr"
+                tier == BtSignalTier.VERY_CLOSE -> "Very close • $distStr (${smoothed.toInt()} dBm)"
+                trend == BtProximityTrend.GETTING_CLOSER -> "Getting closer • Keep going ($distStr)"
+                trend == BtProximityTrend.MOVING_AWAY -> "Signal fading • Try turning around ($distStr)"
+                tier == BtSignalTier.CLOSE -> "Close by • $distStr"
+                tier == BtSignalTier.MODERATE -> "Signal locked • Walk a few steps ($distStr)"
+                tier == BtSignalTier.WEAK -> "Weak signal • Move around to strengthen"
+                else -> "Searching for Bluetooth signal..."
+            }
         }
 
         val sparkSnapshot = synchronized(rssiSparkline) { rssiSparkline.toList() }
