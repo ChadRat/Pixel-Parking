@@ -507,7 +507,6 @@ object ParkingNotificationHelper {
             .setAutoCancel(false)
             .setContentIntent(contentPendingIntent)
             .setDeleteIntent(dismissPendingIntent)
-            .setFullScreenIntent(contentPendingIntent, true)
             .addAction(
                 android.R.drawable.ic_menu_close_clear_cancel,
                 strings.dismissAlarm,

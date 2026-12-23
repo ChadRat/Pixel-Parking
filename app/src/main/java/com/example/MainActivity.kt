@@ -114,15 +114,11 @@ import kotlinx.coroutines.launch
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.IntentFilter
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.runtime.DisposableEffect
-import androidx.compose.ui.zIndex
 import androidx.core.content.ContextCompat
 import com.example.receiver.ParkingAlarmDismissReceiver
 import com.example.ui.components.AnimatedNavIcon
 import com.example.ui.components.GpsSignalErrorDialog
-import com.example.ui.components.ParkingAlarmAlertDialog
-import com.example.ui.components.ParkingAlarmNotificationBanner
 import com.example.ui.components.WhatsNewSheet
 import com.example.ui.i18n.LocalAppStrings
 import com.example.ui.i18n.getAppStrings
@@ -232,28 +228,6 @@ class MainActivity : ComponentActivity() {
         handleIntent(intent)
     }
 
-    internal fun updateAlarmLockscreenFlags(enabled: Boolean) {
-        try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
-                setShowWhenLocked(enabled)
-                setTurnScreenOn(enabled)
-            } else {
-                @Suppress("DEPRECATION")
-                if (enabled) {
-                    window.addFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                            android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                    )
-                } else {
-                    window.clearFlags(
-                        android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or
-                            android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON
-                    )
-                }
-            }
-        } catch (_: Exception) {}
-    }
-
     private fun configureHighRefreshRate() {
         try {
             // On Android 11+ (API 30+), avoid pinning preferredDisplayModeId to a fixed 120Hz mode so LTPO OLED
@@ -277,7 +251,6 @@ class MainActivity : ComponentActivity() {
             "open_radar" -> viewModel.selectTab(AppTab.COMPASS_RADAR)
             "open_home" -> viewModel.selectTab(AppTab.DASHBOARD)
             "timer_expired" -> {
-                updateAlarmLockscreenFlags(true)
                 viewModel.selectTab(AppTab.DASHBOARD)
                 viewModel.syncTimerStateFromPrefs()
             }
@@ -342,7 +315,6 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     val compassState by viewModel.compassState.collectAsStateWithLifecycle()
     val telemetry by viewModel.navigationTelemetry.collectAsStateWithLifecycle()
     val showTimerDialog by viewModel.showTimerDialog.collectAsStateWithLifecycle()
-    val isAlarmActive by viewModel.isAlarmActive.collectAsStateWithLifecycle()
     val showWhatsNew by viewModel.showWhatsNew.collectAsStateWithLifecycle()
     val whatsNewMessage by viewModel.whatsNewMessage.collectAsStateWithLifecycle()
     val showVehicleSelection by viewModel.showVehicleSelection.collectAsStateWithLifecycle()
@@ -350,10 +322,6 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     val currentVehicleType by viewModel.vehicleType.collectAsStateWithLifecycle()
     val gpsSignalError by viewModel.gpsSignalErrorInfo.collectAsStateWithLifecycle()
     val isEditSpotSheetOpen by viewModel.isEditSpotSheetOpen.collectAsStateWithLifecycle()
-
-    LaunchedEffect(isAlarmActive) {
-        (context as? MainActivity)?.updateAlarmLockscreenFlags(isAlarmActive)
-    }
 
     val blurRadius by animateDpAsState(
         targetValue = if (gpsSignalError != null || showWhatsNew || showVehicleSelection || selectedTab == AppTab.BLUETOOTH_AUTO || selectedTab == AppTab.ABOUT || isEditSpotSheetOpen) 20.dp else 0.dp,
@@ -711,27 +679,6 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
             AboutScreen(
                 viewModel = viewModel,
                 onBack = { viewModel.selectTab(AppTab.SETTINGS) }
-            )
-        }
-    }
-
-    // Active Parking Timer Expiration Alarm Banner (floats cleanly at top above all screens)
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .zIndex(20f)
-    ) {
-        AnimatedVisibility(
-            visible = isAlarmActive,
-            enter = slideInVertically { -it - 80 } + fadeIn(),
-            exit = slideOutVertically { -it - 80 } + fadeOut(),
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp)
-        ) {
-            ParkingAlarmNotificationBanner(
-                onDismiss = { viewModel.dismissTimerAlarm() }
             )
         }
     }
