@@ -17,6 +17,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -88,6 +90,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -232,6 +235,8 @@ fun HistoryHeatmapMapScreen(
     val appLanguage by viewModel.appLanguage.collectAsState()
     val isGreek = appLanguage == AppLanguage.GREEK
     val currentLocation by viewModel.currentLocation.collectAsState()
+    val compassState by viewModel.compassState.collectAsState()
+    val isDeviceLockedForNav = com.example.LocalIsDeviceLockedForNav.current
     val coroutineScope = rememberCoroutineScope()
 
     val densityForInit = LocalDensity.current
@@ -340,6 +345,100 @@ fun HistoryHeatmapMapScreen(
 
     val currentSpots by rememberUpdatedState(spots)
     val currentShowMoreMenu by rememberUpdatedState(showMoreMenu)
+
+    // --- IN-APP HISTORY MAP NAVIGATION STATE (Bidirectional A* Route Finder + Google Maps HUD + Pixel OLED Lockscreen) ---
+    var navPhase by remember { mutableStateOf(com.example.navigation.InAppNavigationPhase.IDLE) }
+    var navTravelMode by remember { mutableStateOf(com.example.navigation.NavTravelMode.DRIVING) }
+    var navRoute by remember { mutableStateOf<com.example.navigation.ComputedRoute?>(null) }
+    var navCumDist by remember { mutableStateOf(DoubleArray(0)) }
+    var navLiveState by remember { mutableStateOf(com.example.navigation.LiveNavigationState()) }
+    var navTargetSpot by remember { mutableStateOf<ParkingSpot?>(null) }
+    var navPendingOrigin by remember { mutableStateOf<com.example.navigation.NavLatLng?>(null) }
+    var navPendingDest by remember { mutableStateOf<com.example.navigation.NavLatLng?>(null) }
+    var navSearchJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var navRerouteJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
+    var lastRerouteMs by remember { mutableLongStateOf(0L) }
+    var isNavFollowingUser by remember { mutableStateOf(true) }
+    var isNavOverviewMode by remember { mutableStateOf(false) }
+    var isNavVoiceMuted by remember { mutableStateOf(false) }
+    var showNavStepsSheet by remember { mutableStateOf(false) }
+    var isManualOledMode by remember { mutableStateOf(false) }
+    var showBetaNavDisclaimer by remember { mutableStateOf(false) }
+    val navLiveSearchBuffer = remember { com.example.navigation.LiveStreetSearchBuffer() }
+    val navLiveSearchGenState = remember { mutableIntStateOf(0) }
+    val navMainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
+    val navSearchProgressState = remember { mutableFloatStateOf(0f) }
+    val navPulseSecState = remember { mutableFloatStateOf(0f) }
+    val currentNavPhase by rememberUpdatedState(navPhase)
+
+    val voiceGuide = remember(isGreek) {
+        com.example.navigation.NavigationVoiceGuide(context, isGreek)
+    }
+    LaunchedEffect(isNavVoiceMuted) {
+        voiceGuide.isMuted = isNavVoiceMuted
+    }
+    DisposableEffect(voiceGuide) {
+        onDispose {
+            voiceGuide.shutdown()
+        }
+    }
+
+    // Keep ViewModel high-accuracy GPS & MainActivity lockscreen flags synced while navigating
+    DisposableEffect(navPhase) {
+        val active = navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING ||
+            navPhase == com.example.navigation.InAppNavigationPhase.ARRIVED
+        viewModel.setInAppMapNavigationActive(active)
+        onDispose {
+            if (active) {
+                viewModel.setInAppMapNavigationActive(false)
+            }
+        }
+    }
+
+    // Smooth pulse clock while searching, previewing, or navigating (throttled to ~30fps during
+    // SEARCHING_ROUTE so Skia never wastes GPU cycles re-rasterizing the street web at 120fps)
+    LaunchedEffect(navPhase) {
+        if (navPhase != com.example.navigation.InAppNavigationPhase.IDLE) {
+            val startNanos = withFrameNanos { it }
+            val throttleMs = if (navPhase == com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE) 33L else 0L
+            while (isActive) {
+                if (throttleMs > 0L) delay(throttleMs)
+                withFrameNanos { nowNanos ->
+                    navPulseSecState.floatValue = (nowNanos - startNanos) / 1_000_000_000f
+                }
+            }
+        }
+    }
+
+    fun stopInAppNavigation() {
+        navSearchJob?.cancel()
+        navRerouteJob?.cancel()
+        voiceGuide.reset()
+        navPhase = com.example.navigation.InAppNavigationPhase.IDLE
+        navRoute = null
+        navCumDist = DoubleArray(0)
+        navLiveState = com.example.navigation.LiveNavigationState()
+        navPendingOrigin = null
+        navPendingDest = null
+        isNavFollowingUser = true
+        isNavOverviewMode = false
+        showNavStepsSheet = false
+        isManualOledMode = false
+        navLiveSearchBuffer.reset()
+        navLiveSearchGenState.intValue++
+        navSearchProgressState.floatValue = 0f
+        viewModel.setInAppMapNavigationActive(false)
+    }
+
+    BackHandler(enabled = navPhase != com.example.navigation.InAppNavigationPhase.IDLE) {
+        if (isManualOledMode && !isDeviceLockedForNav) {
+            isManualOledMode = false
+        } else if (showNavStepsSheet) {
+            showNavStepsSheet = false
+        } else {
+            stopInAppNavigation()
+        }
+    }
 
     val colorScheme = MaterialTheme.colorScheme
     val m3Primary = colorScheme.primary
@@ -756,9 +855,16 @@ fun HistoryHeatmapMapScreen(
     val isCameraAnimatingState = remember { mutableStateOf(false) }
 
     // Smooth 120fps camera flight helper with scale-integrated Mercator trajectory & parabolic zoom arc
-    fun animateCameraTo(targetLat: Double, targetLng: Double, targetZoom: Float, isMyLocationFlight: Boolean = false) {
+    fun animateCameraTo(
+        targetLat: Double,
+        targetLng: Double,
+        targetZoom: Float,
+        isMyLocationFlight: Boolean = false,
+        allowWideRouteZoom: Boolean = false
+    ) {
         if (!targetLat.isFinite() || !targetLng.isFinite() || !targetZoom.isFinite()) return
-        val minZoomTarget = computeMinZoomFor500Km(targetLat, maxBarPxForInit)
+        val baseMinZoom = computeMinZoomFor500Km(targetLat, maxBarPxForInit)
+        val minZoomTarget = if (allowWideRouteZoom) min(baseMinZoom, 2.5f) else baseMinZoom
         val clampedTargetZoom = targetZoom.coerceIn(minZoomTarget, 22.5f)
 
         // Pre-schedule high-definition raster tiles and vector HD cells for the target destination immediately!
@@ -847,7 +953,8 @@ fun HistoryHeatmapMapScreen(
 
                     val interpLat = startLat + (targetLat - startLat) * panT
                     val interpLng = startLng + (targetLng - startLng) * panT
-                    val minZoomAtLat = computeMinZoomFor500Km(interpLat, maxBarPxForInit)
+                    val baseMinZoomAtLat = computeMinZoomFor500Km(interpLat, maxBarPxForInit)
+                    val minZoomAtLat = if (allowWideRouteZoom) min(baseMinZoomAtLat, 2.5f) else baseMinZoomAtLat
                     val interpZoom = (startZoom + (clampedTargetZoom - startZoom) * u.toFloat() + currentArcOffset)
                         .coerceIn(minZoomAtLat, 22.5f)
 
@@ -1108,7 +1215,9 @@ fun HistoryHeatmapMapScreen(
                     screenHeightPx = screenHeightPx,
                     spots = currentSpots
                 )
-                if (vp.exactZoom >= 14.8f) {
+                if (vp.exactZoom >= 14.8f &&
+                    currentNavPhase != com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE
+                ) {
                     HighZoomVectorEngine.scheduleViewport(
                         cacheDir = context.cacheDir,
                         centerLat = vp.centerLat,
@@ -1137,6 +1246,10 @@ fun HistoryHeatmapMapScreen(
 
                     fun applyMapTransform(centroid: Offset, pan: Offset, gestureZoom: Float) {
                         hasUserInteractedWithMap = true
+                        if (currentNavPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING) {
+                            isNavFollowingUser = false
+                            isNavOverviewMode = false
+                        }
                         if (cameraAnimJob?.isActive == true) {
                             cameraAnimJob?.cancel()
                             isCameraAnimatingState.value = false
@@ -1415,12 +1528,15 @@ fun HistoryHeatmapMapScreen(
                                         (dx * dx + dy * dy) <= hitRadiusPx * hitRadiusPx
                                     }
 
-                                    if (tappedSpot != null) {
-                                        selectedSpot = tappedSpot
-                                        val targetZ = max(cZoom + 2.0f, 19.0f).coerceAtMost(22.0f)
-                                        animateCameraTo(tappedSpot.latitude, tappedSpot.longitude, targetZ)
-                                    } else {
-                                        selectedSpot = null
+                                    if (currentNavPhase == com.example.navigation.InAppNavigationPhase.IDLE) {
+                                        if (tappedSpot != null) {
+                                            selectedSpot = tappedSpot
+                                            isSheetExpanded = false
+                                            val targetZ = max(cZoom + 2.0f, 17.8f).coerceAtMost(21.0f)
+                                            animateCameraTo(tappedSpot.latitude, tappedSpot.longitude, targetZ)
+                                        } else {
+                                            selectedSpot = null
+                                        }
                                     }
                                 }
                             }
@@ -1617,6 +1733,248 @@ fun HistoryHeatmapMapScreen(
             }
         }
 
+        // Dedicated 120fps Live Bidirectional Street Search & Navigation Overlay Canvas
+        com.example.ui.components.HistoryMapRouteCanvasOverlay(
+            phase = navPhase,
+            route = navRoute,
+            liveNavState = navLiveState,
+            pendingOrigin = navPendingOrigin,
+            pendingDestination = navPendingDest,
+            liveSearchBuffer = navLiveSearchBuffer,
+            liveSearchGenerationState = navLiveSearchGenState,
+            searchAnimProgressState = navSearchProgressState,
+            pulseTimeSecState = navPulseSecState,
+            centerLatState = centerLatState,
+            centerLngState = centerLngState,
+            zoomState = zoomState,
+            viewportCenterX = mapCenterX,
+            viewportCenterY = mapCenterY,
+            isDark = isDark
+        )
+
+        // Route Finder & Live Navigation Orchestration Helpers (placed inside BoxWithConstraints for viewport metrics)
+        fun framePointsInCamera(points: List<com.example.navigation.NavLatLng>, bottomReserveDp: Float = 260f) {
+            if (points.isEmpty()) return
+            val topPadPx = with(density) { 100.dp.toPx() }
+            val bottomPadPx = with(density) { bottomReserveDp.dp.toPx() }
+            val horizPadPx = with(density) { 46.dp.toPx() }
+            val (cLat, cLng, cZoom) = com.example.navigation.NavGeoMath.computeRouteCameraBounds(
+                points = points,
+                viewportWidthPx = mapCanvasSizePx.width.coerceAtLeast(360f),
+                viewportHeightPx = mapCanvasSizePx.height.coerceAtLeast(640f),
+                topPaddingPx = topPadPx,
+                bottomPaddingPx = bottomPadPx,
+                horizontalPaddingPx = horizPadPx
+            )
+            animateCameraTo(cLat, cLng, cZoom, allowWideRouteZoom = true)
+        }
+
+        // Silently pre-warm real OpenStreetMap streets the instant a spot is tapped so tapping
+        // "Navigate Here" starts drawing real blue street webbing immediately at 0 ms!
+        LaunchedEffect(selectedSpot?.id, navTravelMode) {
+            val spot = selectedSpot ?: return@LaunchedEffect
+            val loc = currentLocation
+                ?: com.example.sensor.LocationHelper.lastKnownLocation
+                ?: com.example.sensor.LocationHelper.getPersistedLocation(context)
+            val origin = if (loc != null && loc.latitude != 0.0 && loc.latitude.isFinite() && loc.longitude.isFinite()) {
+                com.example.navigation.NavLatLng(loc.latitude, loc.longitude)
+            } else {
+                com.example.navigation.NavLatLng(centerLatState.doubleValue, centerLngState.doubleValue)
+            }
+            val dest = com.example.navigation.NavLatLng(spot.latitude, spot.longitude)
+            com.example.navigation.OsmStreetGraphEngine.prewarmForSelectedSpot(
+                origin = origin,
+                destination = dest,
+                travelMode = navTravelMode
+            )
+        }
+
+        fun launchQuickestRouteSearch(spot: ParkingSpot, mode: com.example.navigation.NavTravelMode) {
+            navSearchJob?.cancel()
+            navRerouteJob?.cancel()
+            val loc = currentLocation
+                ?: com.example.sensor.LocationHelper.lastKnownLocation
+                ?: com.example.sensor.LocationHelper.getPersistedLocation(context)
+            val origin = if (loc != null && loc.latitude != 0.0 && loc.latitude.isFinite() && loc.longitude.isFinite()) {
+                com.example.navigation.NavLatLng(loc.latitude, loc.longitude)
+            } else {
+                com.example.navigation.NavLatLng(centerLatState.doubleValue, centerLngState.doubleValue)
+            }
+            val dest = com.example.navigation.NavLatLng(spot.latitude, spot.longitude)
+            val destTitle = when {
+                spot.address.isNotBlank() &&
+                    spot.address != "Fetching address..." &&
+                    spot.address != "Address not found" -> spot.address
+                !com.example.ui.i18n.isDefaultSpotName(spot.spotName) -> spot.spotName
+                else -> String.format(Locale.US, "%.5f, %.5f", spot.latitude, spot.longitude)
+            }
+
+            navTargetSpot = spot
+            navTravelMode = mode
+            navPendingOrigin = origin
+            navPendingDest = dest
+            navRoute = null
+            navLiveSearchBuffer.reset()
+            navLiveSearchGenState.intValue++
+            navSearchProgressState.floatValue = 0f
+            isSheetExpanded = false
+            pickerModeActive = false
+            navPhase = com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE
+
+            // Immediately frame origin & destination so the user watches every street expand from both ends
+            framePointsInCamera(listOf(origin, dest), bottomReserveDp = 260f)
+
+            val movingHeading = loc?.takeIf {
+                it.hasBearing() && it.hasSpeed() && it.speed > 1.5f && it.bearing.isFinite()
+            }?.bearing
+
+            navSearchJob = coroutineScope.launch {
+                val redrawQueued = AtomicBoolean(false)
+                val computed = com.example.navigation.FastRouteFinderEngine.findQuickestRoute(
+                    origin = origin,
+                    destination = dest,
+                    destinationTitle = destTitle,
+                    travelMode = mode,
+                    isGreek = isGreek,
+                    originHeadingDegrees = movingHeading,
+                    liveBuffer = navLiveSearchBuffer,
+                    onLiveUpdate = {
+                        if (redrawQueued.compareAndSet(false, true)) {
+                            navMainHandler.post {
+                                redrawQueued.set(false)
+                                navLiveSearchGenState.intValue++
+                            }
+                        }
+                    }
+                )
+                navRoute = computed
+                navCumDist = com.example.navigation.NavGeoMath.cumulativeDistances(computed.polylinePoints)
+                framePointsInCamera(computed.polylinePoints, bottomReserveDp = 290f)
+
+                // Both road ends have met! Trace the winning quickest route in green and dissolve the blue street web
+                val animStart = withFrameNanos { it }
+                val durationNanos = 880_000_000L
+                while (isActive) {
+                    val elapsed = withFrameNanos { it - animStart }
+                    val t = (elapsed.toFloat() / durationNanos.toFloat()).coerceIn(0f, 1f)
+                    navSearchProgressState.floatValue = t
+                    if (t >= 1f) break
+                }
+
+                com.example.util.HapticHelper.performFloorButtonClick(context)
+                navPhase = com.example.navigation.InAppNavigationPhase.ROUTE_PREVIEW
+            }
+        }
+
+        fun beginActiveTurnByTurnNavigation() {
+            val route = navRoute ?: return
+            com.example.util.HapticHelper.performVehicleConfirmHaptic(context)
+            navPhase = com.example.navigation.InAppNavigationPhase.NAVIGATING
+            isNavFollowingUser = true
+            isNavOverviewMode = false
+            showNavStepsSheet = false
+            isManualOledMode = false
+            lastRerouteMs = System.currentTimeMillis()
+
+            val initialLoc = currentLocation
+                ?: com.example.sensor.LocationHelper.lastKnownLocation
+                ?: android.location.Location("init").apply {
+                    latitude = route.origin.lat
+                    longitude = route.origin.lng
+                }
+            val initialState = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+                location = initialLoc,
+                compassAzimuthDeg = compassState.azimuthDegrees,
+                route = route,
+                cumDist = navCumDist,
+                previousState = com.example.navigation.LiveNavigationState()
+            )
+            navLiveState = initialState
+            voiceGuide.reset()
+            voiceGuide.announceStart(route)
+
+            val focusPt = initialState.userSnappedPoint ?: route.origin
+            animateCameraTo(focusPt.lat, focusPt.lng, 17.8f, isMyLocationFlight = true)
+        }
+
+        fun confirmAndStartNavigation() {
+            if (navRoute == null) return
+            if (!com.example.ui.components.BetaNavDisclaimerPrefs.isAcknowledged(context)) {
+                showBetaNavDisclaimer = true
+                return
+            }
+            beginActiveTurnByTurnNavigation()
+        }
+
+        // Live GPS + Compass turn-by-turn tracking, follow-camera, voice prompts, and auto-rerouting
+        LaunchedEffect(currentLocation, compassState.azimuthDegrees, navPhase, navRoute) {
+            if (navPhase != com.example.navigation.InAppNavigationPhase.NAVIGATING) return@LaunchedEffect
+            val route = navRoute ?: return@LaunchedEffect
+            val loc = currentLocation ?: return@LaunchedEffect
+            if (!loc.latitude.isFinite() || !loc.longitude.isFinite() || loc.latitude == 0.0) return@LaunchedEffect
+
+            val updated = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+                location = loc,
+                compassAzimuthDeg = compassState.azimuthDegrees,
+                route = route,
+                cumDist = navCumDist,
+                previousState = navLiveState
+            )
+            navLiveState = updated
+            voiceGuide.announceProgress(route, updated)
+
+            if (updated.hasArrived) {
+                com.example.util.HapticHelper.performVehicleConfirmHaptic(context)
+                navPhase = com.example.navigation.InAppNavigationPhase.ARRIVED
+                return@LaunchedEffect
+            }
+
+            // Smooth follow-me camera update when following user & not in overview or locked OLED mode
+            if (isNavFollowingUser && !isNavOverviewMode && !isDeviceLockedForNav && !isManualOledMode) {
+                val targetPt = updated.userSnappedPoint ?: com.example.navigation.NavLatLng(loc.latitude, loc.longitude)
+                if (cameraAnimJob?.isActive != true) {
+                    centerLatState.doubleValue = centerLatState.doubleValue + (targetPt.lat - centerLatState.doubleValue) * 0.32
+                    centerLngState.doubleValue = centerLngState.doubleValue + (targetPt.lng - centerLngState.doubleValue) * 0.32
+                    if (zoomState.floatValue < 16.4f) {
+                        zoomState.floatValue = zoomState.floatValue + (17.6f - zoomState.floatValue) * 0.25f
+                    }
+                }
+            }
+
+            // Automatic off-route rerouting (throttled to prevent rapid network churn)
+            val nowMs = System.currentTimeMillis()
+            if (updated.isOffRoute && !updated.isRerouting && (nowMs - lastRerouteMs) > 8500L) {
+                lastRerouteMs = nowMs
+                navLiveState = updated.copy(isRerouting = true)
+                voiceGuide.announceRerouting()
+                navRerouteJob?.cancel()
+                navRerouteJob = coroutineScope.launch {
+                    val rerouteHeading = loc.takeIf {
+                        it.hasBearing() && it.hasSpeed() && it.speed > 1.5f && it.bearing.isFinite()
+                    }?.bearing
+                    val newRoute = com.example.navigation.FastRouteFinderEngine.findQuickestRoute(
+                        origin = com.example.navigation.NavLatLng(loc.latitude, loc.longitude),
+                        destination = route.destination,
+                        destinationTitle = route.destinationTitle,
+                        travelMode = route.travelMode,
+                        isGreek = isGreek,
+                        originHeadingDegrees = rerouteHeading
+                    )
+                    if (navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING) {
+                        navRoute = newRoute
+                        navCumDist = com.example.navigation.NavGeoMath.cumulativeDistances(newRoute.polylinePoints)
+                        navLiveState = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+                            location = loc,
+                            compassAzimuthDeg = compassState.azimuthDegrees,
+                            route = newRoute,
+                            cumDist = navCumDist,
+                            previousState = com.example.navigation.LiveNavigationState(isRerouting = false)
+                        )
+                    }
+                }
+            }
+        }
+
         // UNIFIED LIQUID-GLASS TOP CONTROLS WITH CELL-DIVISION (MITOSIS) & MORPHING CHOREOGRAPHY
         // 1. Open 3-dot menu: cell divides from 3-dot button into a smaller circle, then smoothly expands
         //    into the "Add a spot to the map" pill (text fades in smoothly after expansion).
@@ -1761,7 +2119,7 @@ fun HistoryHeatmapMapScreen(
         // (1) Liquid mitosis bridge + morphing pill (behind 3-dot button so cell buds from / merges into it seamlessly)
         // (2) Back button (top-left) & 3-Dot button (top-right)
         // No touch blocker covers empty map area so the user can freely drag & zoom the map at all times!
-        Box(
+        if (navPhase == com.example.navigation.InAppNavigationPhase.IDLE) Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
@@ -2190,7 +2548,7 @@ fun HistoryHeatmapMapScreen(
         // FLOATING GPS RECENTER / FIT BUTTON (Bottom-Right just above the Bottom Sheet)
         val myLocationSpinAnim = remember { Animatable(0f) }
         val myLocationScaleAnim = remember { Animatable(1f) }
-        Surface(
+        if (navPhase == com.example.navigation.InAppNavigationPhase.IDLE) Surface(
             onClick = {
                 coroutineScope.launch {
                     launch {
@@ -2380,7 +2738,57 @@ fun HistoryHeatmapMapScreen(
                 }
             }
         }
-        MapScaleBarGlassOverlay()
+        if (navPhase == com.example.navigation.InAppNavigationPhase.IDLE) {
+            MapScaleBarGlassOverlay()
+        }
+
+        // FLOATING SELECTED HISTORY SPOT CARD (Appears when clicking an entry on the History Map -> offers In-App Navigation)
+        AnimatedVisibility(
+            visible = navPhase == com.example.navigation.InAppNavigationPhase.IDLE &&
+                !pickerModeActive &&
+                selectedSpot != null,
+            enter = slideInVertically { it / 2 } + fadeIn(),
+            exit = slideOutVertically { it / 2 } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .padding(start = 14.dp, end = 14.dp, bottom = sheetHeight + 12.dp)
+        ) {
+            selectedSpot?.let { spot ->
+                val userLoc = currentLocation
+                    ?: com.example.sensor.LocationHelper.lastKnownLocation
+                    ?: com.example.sensor.LocationHelper.getPersistedLocation(context)
+                val distMeters = remember(spot.id, userLoc?.latitude, userLoc?.longitude) {
+                    userLoc?.takeIf { it.latitude != 0.0 && it.latitude.isFinite() }?.let {
+                        com.example.navigation.NavGeoMath.haversineMeters(
+                            it.latitude,
+                            it.longitude,
+                            spot.latitude,
+                            spot.longitude
+                        )
+                    }
+                }
+                com.example.ui.components.HistoryMapSelectedSpotNavCard(
+                    spot = spot,
+                    distanceFromUserMeters = distMeters,
+                    isGreek = isGreek,
+                    isDark = isDark,
+                    isOled = isOled,
+                    isFunIcons = isDevFunSettingsIcons,
+                    onStartInAppRouteSearch = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        launchQuickestRouteSearch(spot, navTravelMode)
+                    },
+                    onOpenWaypointRadar = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        viewModel.setActiveNavigationTarget(spot)
+                        onBack()
+                    },
+                    onDismiss = {
+                        selectedSpot = null
+                    }
+                )
+            }
+        }
 
         // FLOATING LONG-PRESSED SPOT SELECTION / ADDITION CARD (Styled to match Settings / Edit Menu UI)
         AnimatedVisibility(
@@ -2685,7 +3093,7 @@ fun HistoryHeatmapMapScreen(
         }
 
         // GOOGLE PHOTOS-STYLE BOTTOM SHEET (Shows visible spot count, date range, and grouped list when expanded)
-        Surface(
+        if (navPhase == com.example.navigation.InAppNavigationPhase.IDLE) Surface(
             shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
             color = sheetBgColor,
             shadowElevation = 16.dp,
@@ -2830,7 +3238,8 @@ fun HistoryHeatmapMapScreen(
                                     isOled = isOled,
                                     onFocusOnMap = {
                                         selectedSpot = spot
-                                        animateCameraTo(spot.latitude, spot.longitude, max(zoomState.floatValue, 16.0f))
+                                        isSheetExpanded = false
+                                        animateCameraTo(spot.latitude, spot.longitude, max(zoomState.floatValue, 16.8f))
                                     },
                                     onNavigateWaypoint = {
                                         viewModel.setActiveNavigationTarget(spot)
@@ -2854,6 +3263,209 @@ fun HistoryHeatmapMapScreen(
                     }
                 }
             }
+        }
+
+        // --- IN-APP NAVIGATION OVERLAYS (Search Pill, Route Confirmation, Google Maps Turn-by-Turn HUD, Pixel OLED Lockscreen) ---
+
+        // 1. Route Searching Top Status Pill
+        AnimatedVisibility(
+            visible = navPhase == com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .padding(top = 12.dp, start = 16.dp, end = 16.dp)
+        ) {
+            com.example.ui.components.RouteSearchingStatusPill(
+                isGreek = isGreek,
+                isOled = isOled,
+                onCancel = { stopInAppNavigation() }
+            )
+        }
+
+        // 2. Quickest Route Confirmation Sheet (shown once ONLY the quickest route line remains)
+        AnimatedVisibility(
+            visible = navPhase == com.example.navigation.InAppNavigationPhase.ROUTE_PREVIEW && navRoute != null,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            navRoute?.let { route ->
+                com.example.ui.components.RouteConfirmationSheetCard(
+                    route = route,
+                    travelMode = navTravelMode,
+                    isGreek = isGreek,
+                    isDark = isDark,
+                    isOled = isOled,
+                    isFunIcons = isDevFunSettingsIcons,
+                    onSelectTravelMode = { newMode ->
+                        if (newMode != navTravelMode) {
+                            com.example.util.HapticHelper.performFloorButtonClick(context)
+                            navTargetSpot?.let { target ->
+                                launchQuickestRouteSearch(target, newMode)
+                            }
+                        }
+                    },
+                    onCancel = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        stopInAppNavigation()
+                    },
+                    onConfirmStart = {
+                        confirmAndStartNavigation()
+                    }
+                )
+            }
+        }
+
+        // 3. Active Google Maps-Style Turn-by-Turn HUD
+        val isNavigatingActive = (navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING ||
+            navPhase == com.example.navigation.InAppNavigationPhase.ARRIVED) && navRoute != null
+        val showPixelOledOverlay = isNavigatingActive && (isDeviceLockedForNav || isManualOledMode)
+
+        AnimatedVisibility(
+            visible = isNavigatingActive && !showPixelOledOverlay,
+            enter = slideInVertically { -it } + fadeIn(),
+            exit = slideOutVertically { -it } + fadeOut(),
+            modifier = Modifier.align(Alignment.TopCenter)
+        ) {
+            navRoute?.let { route ->
+                com.example.ui.components.ActiveNavigationTopBanner(
+                    route = route,
+                    liveState = navLiveState,
+                    isGreek = isGreek,
+                    isOled = isOled
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isNavigatingActive && !showPixelOledOverlay,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.CenterEnd)
+                .padding(end = 14.dp)
+        ) {
+            com.example.ui.components.ActiveNavigationSideControls(
+                isVoiceMuted = isNavVoiceMuted,
+                isOverviewMode = isNavOverviewMode,
+                isGreek = isGreek,
+                isOled = isOled,
+                onToggleVoiceMute = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    isNavVoiceMuted = !isNavVoiceMuted
+                },
+                onToggleOverview = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    isNavOverviewMode = !isNavOverviewMode
+                    if (isNavOverviewMode) {
+                        isNavFollowingUser = false
+                        navRoute?.let { r -> framePointsInCamera(r.polylinePoints, bottomReserveDp = 160f) }
+                    } else {
+                        isNavFollowingUser = true
+                        val pt = navLiveState.userSnappedPoint ?: navRoute?.origin
+                        if (pt != null) {
+                            animateCameraTo(pt.lat, pt.lng, 17.8f, isMyLocationFlight = true)
+                        }
+                    }
+                },
+                onEnterOledMode = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    isManualOledMode = true
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isNavigatingActive && !showPixelOledOverlay && !isNavFollowingUser,
+            enter = fadeIn(),
+            exit = fadeOut(),
+            modifier = Modifier
+                .align(Alignment.BottomStart)
+                .navigationBarsPadding()
+                .padding(start = 16.dp, bottom = 104.dp)
+        ) {
+            com.example.ui.components.ActiveNavigationRecenterPill(
+                isGreek = isGreek,
+                isOled = isOled,
+                onRecenter = {
+                    com.example.util.HapticHelper.performFloorButtonClick(context)
+                    isNavFollowingUser = true
+                    isNavOverviewMode = false
+                    val pt = navLiveState.userSnappedPoint
+                        ?: currentLocation?.let { com.example.navigation.NavLatLng(it.latitude, it.longitude) }
+                        ?: navRoute?.origin
+                    if (pt != null) {
+                        animateCameraTo(pt.lat, pt.lng, 17.8f, isMyLocationFlight = true)
+                    }
+                }
+            )
+        }
+
+        AnimatedVisibility(
+            visible = isNavigatingActive && !showPixelOledOverlay,
+            enter = slideInVertically { it } + fadeIn(),
+            exit = slideOutVertically { it } + fadeOut(),
+            modifier = Modifier.align(Alignment.BottomCenter)
+        ) {
+            navRoute?.let { route ->
+                com.example.ui.components.ActiveNavigationBottomBar(
+                    route = route,
+                    liveState = navLiveState,
+                    showStepsSheet = showNavStepsSheet,
+                    isGreek = isGreek,
+                    isOled = isOled,
+                    onToggleStepsSheet = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        showNavStepsSheet = !showNavStepsSheet
+                    },
+                    onExitNavigation = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        stopInAppNavigation()
+                    }
+                )
+            }
+        }
+
+        // 4. Google Pixel 11-style Pure Black (#000000) OLED Contrast Lockscreen Navigation Mode
+        AnimatedVisibility(
+            visible = showPixelOledOverlay,
+            enter = fadeIn(animationSpec = tween(220)),
+            exit = fadeOut(animationSpec = tween(220)),
+            modifier = Modifier.fillMaxSize()
+        ) {
+            navRoute?.let { route ->
+                com.example.ui.components.PixelOledLockscreenNavOverlay(
+                    route = route,
+                    liveState = navLiveState,
+                    isDeviceLocked = isDeviceLockedForNav,
+                    isGreek = isGreek,
+                    onExitOledPreview = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        isManualOledMode = false
+                    },
+                    onExitNavigation = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        stopInAppNavigation()
+                    }
+                )
+            }
+        }
+
+        // 5. One-time Beta Navigation Safety Disclaimer Dialog (10-second animated Acknowledge button)
+        if (showBetaNavDisclaimer) {
+            com.example.ui.components.BetaNavigationDisclaimerDialog(
+                isGreek = isGreek,
+                isOled = isOled,
+                onAcknowledge = {
+                    com.example.ui.components.BetaNavDisclaimerPrefs.markAcknowledged(context)
+                    showBetaNavDisclaimer = false
+                    beginActiveTurnByTurnNavigation()
+                },
+                onCancel = {
+                    showBetaNavDisclaimer = false
+                }
+            )
         }
 
         // (Unified liquid-glass 3-dot menu & select-a-spot pill is rendered inside the top controls overlay above)

@@ -1,0 +1,775 @@
+package com.example.ui.components
+
+import android.graphics.Paint
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DoubleState
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.IntState
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.PathEffect
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.drawscope.DrawScope
+import androidx.compose.ui.graphics.drawscope.Fill
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.rotate
+import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.graphics.toArgb
+import androidx.compose.ui.unit.dp
+import com.example.navigation.ComputedRoute
+import com.example.navigation.InAppNavigationPhase
+import com.example.navigation.LiveNavigationState
+import com.example.navigation.LiveStreetSearchBuffer
+import com.example.navigation.NavLatLng
+import com.example.ui.screens.latLngToScreenPx
+import kotlin.math.atan2
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Reusable zero-allocation Skia vertex & Paint cache for rendering up to 24,000 real street
+ * segments in TWO single `nativeCanvas.drawLines()` calls with screen-space sub-pixel culling
+ * and zero GC pressure so dense cities never lag the device.
+ */
+private class StreetWebRenderCache {
+    val linePts = FloatArray(LiveStreetSearchBuffer.MAX_VISUAL_SEGMENTS * 4)
+    val tipPts = FloatArray(48 * 2)
+    var lineFloatCount: Int = 0
+    var tipFloatCount: Int = 0
+
+    var lastBuffer: LiveStreetSearchBuffer? = null
+    var lastCount: Int = -1
+    var lastLat: Double = Double.NaN
+    var lastLng: Double = Double.NaN
+    var lastZoom: Float = Float.NaN
+    var lastVpCx: Float = Float.NaN
+    var lastVpCy: Float = Float.NaN
+    var lastW: Float = Float.NaN
+    var lastH: Float = Float.NaN
+
+    // BUTT cap on outer bloom renders 2.5x faster on mobile GPUs while core line keeps crisp ROUND caps
+    val outerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.BUTT
+    }
+    val corePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    val tipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+
+    fun updateProjectionIfNeeded(
+        buffer: LiveStreetSearchBuffer,
+        segCount: Int,
+        centerLat: Double,
+        centerLng: Double,
+        zoom: Float,
+        viewportCenterX: Float,
+        viewportCenterY: Float,
+        canvasW: Float,
+        canvasH: Float
+    ) {
+        if (lastBuffer === buffer &&
+            lastCount == segCount &&
+            lastLat == centerLat &&
+            lastLng == centerLng &&
+            lastZoom == zoom &&
+            lastVpCx == viewportCenterX &&
+            lastVpCy == viewportCenterY &&
+            lastW == canvasW &&
+            lastH == canvasH
+        ) {
+            return
+        }
+        lastBuffer = buffer
+        lastCount = segCount
+        lastLat = centerLat
+        lastLng = centerLng
+        lastZoom = zoom
+        lastVpCx = viewportCenterX
+        lastVpCy = viewportCenterY
+        lastW = canvasW
+        lastH = canvasH
+
+        if (segCount <= 0) {
+            lineFloatCount = 0
+            tipFloatCount = 0
+            return
+        }
+
+        val worldSize = 256.0 * 2.0.pow(zoom.toDouble())
+        val centerNormX = LiveStreetSearchBuffer.lngToNormX(centerLng)
+        val centerNormY = LiveStreetSearchBuffer.latToNormY(centerLat)
+        val bx1 = buffer.x1
+        val by1 = buffer.y1
+        val bx2 = buffer.x2
+        val by2 = buffer.y2
+        val marginPx = 64f
+        val maxX = canvasW + marginPx
+        val maxY = canvasH + marginPx
+        val tipThreshold = (segCount - 48).coerceAtLeast(0)
+        // Skip invisible sub-pixel micro-segments on zoomed-out views for massive GPU savings
+        val minVisiblePx = if (segCount > 4_000) 1.5f else 0.9f
+
+        var outIdx = 0
+        var tipIdx = 0
+        val pts = linePts
+        val tips = tipPts
+
+        for (i in 0 until segCount) {
+            val sx1 = viewportCenterX + ((bx1[i] - centerNormX) * worldSize).toFloat()
+            val sy1 = viewportCenterY + ((by1[i] - centerNormY) * worldSize).toFloat()
+            val sx2 = viewportCenterX + ((bx2[i] - centerNormX) * worldSize).toFloat()
+            val sy2 = viewportCenterY + ((by2[i] - centerNormY) * worldSize).toFloat()
+
+            if ((sx1 < -marginPx && sx2 < -marginPx) || (sx1 > maxX && sx2 > maxX) ||
+                (sy1 < -marginPx && sy2 < -marginPx) || (sy1 > maxY && sy2 > maxY)
+            ) {
+                continue
+            }
+
+            val dx = sx2 - sx1
+            val dy = sy2 - sy1
+            val manhattanPx = (if (dx >= 0f) dx else -dx) + (if (dy >= 0f) dy else -dy)
+            if (manhattanPx < minVisiblePx) {
+                continue
+            }
+
+            pts[outIdx] = sx1
+            pts[outIdx + 1] = sy1
+            pts[outIdx + 2] = sx2
+            pts[outIdx + 3] = sy2
+            outIdx += 4
+
+            if (i >= tipThreshold && tipIdx + 1 < tips.size) {
+                tips[tipIdx] = sx2
+                tips[tipIdx + 1] = sy2
+                tipIdx += 2
+            }
+        }
+        lineFloatCount = outIdx
+        tipFloatCount = tipIdx
+    }
+}
+
+/**
+ * Dedicated 120fps Canvas overlay for the History Map In-App Navigation system.
+ * Reads camera states, live Bidirectional A* flat Mercator street buffer, and animation progress
+ * purely inside DrawScope with batched native Skia `drawLines()` calls so gestures and real-time
+ * street exploration run with zero UI recomposition and zero device lag.
+ */
+@Composable
+fun HistoryMapRouteCanvasOverlay(
+    phase: InAppNavigationPhase,
+    route: ComputedRoute?,
+    liveNavState: LiveNavigationState,
+    pendingOrigin: NavLatLng?,
+    pendingDestination: NavLatLng?,
+    liveSearchBuffer: LiveStreetSearchBuffer,
+    liveSearchGenerationState: IntState,
+    searchAnimProgressState: FloatState,
+    pulseTimeSecState: FloatState,
+    centerLatState: DoubleState,
+    centerLngState: DoubleState,
+    zoomState: FloatState,
+    viewportCenterX: Float,
+    viewportCenterY: Float,
+    isDark: Boolean,
+    modifier: Modifier = Modifier
+) {
+    if (phase == InAppNavigationPhase.IDLE) return
+
+    val routePath = remember { Path() }
+    val traveledPath = remember { Path() }
+    val arrowPath = remember { Path() }
+    val webRenderCache = remember { StreetWebRenderCache() }
+
+    Canvas(modifier = modifier.fillMaxSize()) {
+        val drawLat = centerLatState.doubleValue
+        val drawLng = centerLngState.doubleValue
+        val drawZoom = zoomState.floatValue
+        val searchProgress = searchAnimProgressState.floatValue.coerceIn(0f, 1f)
+        val pulseSec = pulseTimeSecState.floatValue
+        val liveGen = liveSearchGenerationState.intValue
+
+        fun project(lat: Double, lng: Double): Offset = latLngToScreenPx(
+            lat = lat,
+            lng = lng,
+            centerLat = drawLat,
+            centerLng = drawLng,
+            zoom = drawZoom,
+            viewportCenterX = viewportCenterX,
+            viewportCenterY = viewportCenterY
+        )
+
+        // LIVE REAL-TIME MULTI-HUB DIRECTIONAL STREET EXPLORATION (while Bidirectional A* is running!)
+        if (phase == InAppNavigationPhase.SEARCHING_ROUTE && route == null) {
+            if (liveGen >= 0) {
+                val segCount = liveSearchBuffer.size()
+                val hubs = liveSearchBuffer.relayHubs
+                if (segCount > 0) {
+                    drawBatchedStreetWeb(
+                        buffer = liveSearchBuffer,
+                        segCount = segCount,
+                        cache = webRenderCache,
+                        globalFade = 1f,
+                        highlightRecentTips = true,
+                        isDark = isDark,
+                        centerLat = drawLat,
+                        centerLng = drawLng,
+                        zoom = drawZoom,
+                        viewportCenterX = viewportCenterX,
+                        viewportCenterY = viewportCenterY
+                    )
+                } else {
+                    // Instant Frame-1 luminous street-scan rings around pins & relay hubs while
+                    // real surrounding street geometry streams in
+                    pendingOrigin?.let { o ->
+                        drawInitialStreetScanRings(project(o.lat, o.lng), pulseSec, isDark)
+                    }
+                    pendingDestination?.let { d ->
+                        drawInitialStreetScanRings(project(d.lat, d.lng), pulseSec + 0.35f, isDark)
+                    }
+                    hubs.forEachIndexed { idx, hub ->
+                        drawInitialStreetScanRings(project(hub.lat, hub.lng), pulseSec + 0.18f * (idx + 1), isDark)
+                    }
+                }
+                val meets = liveSearchBuffer.meetingPoints
+                if (meets.isNotEmpty()) {
+                    for (meet in meets) {
+                        drawMeetingFlash(project(meet.lat, meet.lng), alpha = 0.92f, pulseSec = pulseSec)
+                    }
+                } else {
+                    liveSearchBuffer.meetingPoint?.let { meet ->
+                        drawMeetingFlash(project(meet.lat, meet.lng), alpha = 0.92f, pulseSec = pulseSec)
+                    }
+                }
+                hubs.forEachIndexed { idx, hub ->
+                    drawRelayHubBeacon(
+                        center = project(hub.lat, hub.lng),
+                        pulseSec = pulseSec + idx * 0.27f,
+                        alpha = 1f
+                    )
+                }
+            }
+            pendingOrigin?.let { o ->
+                drawOriginBeacon(project(o.lat, o.lng), pulseSec)
+            }
+            pendingDestination?.let { d ->
+                drawDestinationBeacon(project(d.lat, d.lng), pulseSec)
+            }
+            return@Canvas
+        }
+
+        val resolvedRoute = route ?: return@Canvas
+        val originPt = project(resolvedRoute.origin.lat, resolvedRoute.origin.lng)
+        val destPt = project(resolvedRoute.destination.lat, resolvedRoute.destination.lng)
+
+        when (phase) {
+            InAppNavigationPhase.SEARCHING_ROUTE -> {
+                // Two road ends have met!
+                // 0.00..0.55: Trace the discovered quickest route smoothly in emerald-green
+                // 0.45..1.00: Dissolve the blue explored streets smoothly away so ONLY the quickest route stays
+                val blueGlobalFade = when {
+                    searchProgress < 0.45f -> 1f
+                    else -> (1f - ((searchProgress - 0.45f) / 0.55f)).coerceIn(0f, 1f)
+                }
+
+                val segCount = liveSearchBuffer.size()
+                if (blueGlobalFade > 0.01f && segCount > 0) {
+                    drawBatchedStreetWeb(
+                        buffer = liveSearchBuffer,
+                        segCount = segCount,
+                        cache = webRenderCache,
+                        globalFade = blueGlobalFade,
+                        highlightRecentTips = false,
+                        isDark = isDark,
+                        centerLat = drawLat,
+                        centerLng = drawLng,
+                        zoom = drawZoom,
+                        viewportCenterX = viewportCenterX,
+                        viewportCenterY = viewportCenterY
+                    )
+                }
+
+                // Fade intermediate relay hub beacons smoothly alongside the blue street web
+                if (blueGlobalFade > 0.02f) {
+                    liveSearchBuffer.relayHubs.forEachIndexed { idx, hub ->
+                        drawRelayHubBeacon(
+                            center = project(hub.lat, hub.lng),
+                            pulseSec = pulseSec + idx * 0.27f,
+                            alpha = blueGlobalFade
+                        )
+                    }
+                }
+
+                // Meeting collision flashes wherever adjacent road fronts joined
+                val flashAlpha = (1f - (searchProgress / 0.52f)).coerceIn(0f, 1f)
+                if (flashAlpha > 0.02f) {
+                    val meets = liveSearchBuffer.meetingPoints
+                    if (meets.isNotEmpty()) {
+                        for (meet in meets) {
+                            drawMeetingFlash(project(meet.lat, meet.lng), alpha = flashAlpha, pulseSec = pulseSec)
+                        }
+                    } else {
+                        resolvedRoute.meetingPoint?.let { meet ->
+                            drawMeetingFlash(project(meet.lat, meet.lng), alpha = flashAlpha, pulseSec = pulseSec)
+                        }
+                    }
+                }
+
+                // Luminous winning quickest route shoots cleanly along the exact met path
+                val greenReveal = (searchProgress / 0.58f).coerceIn(0f, 1f)
+                if (greenReveal > 0f) {
+                    drawQuickestRoutePolyline(
+                        points = resolvedRoute.polylinePoints,
+                        revealFraction = greenReveal,
+                        project = ::project,
+                        pathBuffer = routePath,
+                        isDark = isDark,
+                        primaryGlowColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFB300) else Color(0xFF00E676),
+                        coreColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFE082) else Color(0xFF5CFFA8),
+                        outlineColor = if (resolvedRoute.isOfflineFallback) Color(0xFF7A4F00) else Color(0xFF005C2E),
+                        isDashed = resolvedRoute.isOfflineFallback
+                    )
+                }
+
+                drawOriginBeacon(originPt, pulseSec)
+                drawDestinationBeacon(destPt, pulseSec)
+            }
+
+            InAppNavigationPhase.ROUTE_PREVIEW -> {
+                // ONLY the quickest route line remains — crisp emerald-green glow (or dashed amber if offline)
+                drawQuickestRoutePolyline(
+                    points = resolvedRoute.polylinePoints,
+                    revealFraction = 1f,
+                    project = ::project,
+                    pathBuffer = routePath,
+                    isDark = isDark,
+                    primaryGlowColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFB300) else Color(0xFF00E676),
+                    coreColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFE082) else Color(0xFF39F38D),
+                    outlineColor = if (resolvedRoute.isOfflineFallback) Color(0xFF7A4F00) else Color(0xFF066335),
+                    isDashed = resolvedRoute.isOfflineFallback
+                )
+                if (!resolvedRoute.isOfflineFallback) {
+                    drawDirectionChevrons(
+                        points = resolvedRoute.polylinePoints,
+                        startIdx = 0,
+                        project = ::project,
+                        chevronColor = Color.White.copy(alpha = 0.85f)
+                    )
+                }
+                drawOriginBeacon(originPt, pulseSec)
+                drawDestinationBeacon(destPt, pulseSec)
+            }
+
+            InAppNavigationPhase.NAVIGATING, InAppNavigationPhase.ARRIVED -> {
+                val splitIdx = liveNavState.traveledSegmentIndex.coerceIn(0, (resolvedRoute.polylinePoints.size - 1).coerceAtLeast(0))
+
+                // 1. Traveled path (muted translucent slate so remaining path pops cleanly)
+                if (splitIdx > 0 && resolvedRoute.polylinePoints.size >= 2) {
+                    traveledPath.reset()
+                    val firstPt = project(resolvedRoute.polylinePoints[0].lat, resolvedRoute.polylinePoints[0].lng)
+                    traveledPath.moveTo(firstPt.x, firstPt.y)
+                    for (i in 1..splitIdx) {
+                        val p = project(resolvedRoute.polylinePoints[i].lat, resolvedRoute.polylinePoints[i].lng)
+                        traveledPath.lineTo(p.x, p.y)
+                    }
+                    liveNavState.userSnappedPoint?.let { sp ->
+                        val spPt = project(sp.lat, sp.lng)
+                        traveledPath.lineTo(spPt.x, spPt.y)
+                    }
+                    drawPath(
+                        path = traveledPath,
+                        color = if (isDark) Color(0xFF6B7B8F).copy(alpha = 0.45f) else Color(0xFF94A3B8).copy(alpha = 0.55f),
+                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
+
+                // 2. Active remaining quickest route (Google Maps luminous navigation blue-cyan with crisp border)
+                val remainingPoints = buildList {
+                    liveNavState.userSnappedPoint?.let { add(it) }
+                    for (i in (splitIdx + 1) until resolvedRoute.polylinePoints.size) {
+                        add(resolvedRoute.polylinePoints[i])
+                    }
+                }
+                if (remainingPoints.size >= 2) {
+                    drawQuickestRoutePolyline(
+                        points = remainingPoints,
+                        revealFraction = 1f,
+                        project = ::project,
+                        pathBuffer = routePath,
+                        isDark = isDark,
+                        primaryGlowColor = Color(0xFF1A73E8),
+                        coreColor = Color(0xFF4BA3FF),
+                        outlineColor = Color(0xFF0D47A1),
+                        isDashed = resolvedRoute.isOfflineFallback
+                    )
+                    if (!resolvedRoute.isOfflineFallback) {
+                        drawDirectionChevrons(
+                            points = remainingPoints,
+                            startIdx = 0,
+                            project = ::project,
+                            chevronColor = Color.White.copy(alpha = 0.92f)
+                        )
+                    }
+                }
+
+                // 3. Destination pin
+                drawDestinationBeacon(destPt, pulseSec)
+
+                // 4. Google Maps-style live directional navigation arrow puck
+                val navUserLoc = liveNavState.userSnappedPoint ?: resolvedRoute.origin
+                val puckPt = project(navUserLoc.lat, navUserLoc.lng)
+                drawNavigationChevronPuck(
+                    center = puckPt,
+                    headingDegrees = liveNavState.headingDegrees,
+                    pulseSec = pulseSec,
+                    arrowPath = arrowPath
+                )
+            }
+
+            InAppNavigationPhase.IDLE -> Unit
+        }
+    }
+}
+
+private fun DrawScope.drawBatchedStreetWeb(
+    buffer: LiveStreetSearchBuffer,
+    segCount: Int,
+    cache: StreetWebRenderCache,
+    globalFade: Float,
+    highlightRecentTips: Boolean,
+    isDark: Boolean,
+    centerLat: Double,
+    centerLng: Double,
+    zoom: Float,
+    viewportCenterX: Float,
+    viewportCenterY: Float
+) {
+    if (segCount <= 0 || globalFade <= 0.005f) return
+
+    cache.updateProjectionIfNeeded(
+        buffer = buffer,
+        segCount = segCount,
+        centerLat = centerLat,
+        centerLng = centerLng,
+        zoom = zoom,
+        viewportCenterX = viewportCenterX,
+        viewportCenterY = viewportCenterY,
+        canvasW = size.width,
+        canvasH = size.height
+    )
+    val lineFloats = cache.lineFloatCount
+    if (lineFloats < 4) return
+
+    val outerAlpha = (if (isDark) 0.30f else 0.24f) * globalFade
+    val coreAlpha = (if (isDark) 0.88f else 0.82f) * globalFade
+
+    cache.outerPaint.color = Color(0xFF157EFB).copy(alpha = outerAlpha).toArgb()
+    cache.outerPaint.strokeWidth = 4.4.dp.toPx()
+
+    cache.corePaint.color = Color(0xFF3EC1FF).copy(alpha = coreAlpha).toArgb()
+    cache.corePaint.strokeWidth = 2.0.dp.toPx()
+
+    val native = drawContext.canvas.nativeCanvas
+    native.drawLines(cache.linePts, 0, lineFloats, cache.outerPaint)
+    native.drawLines(cache.linePts, 0, lineFloats, cache.corePaint)
+
+    if (highlightRecentTips && cache.tipFloatCount >= 2) {
+        cache.tipPaint.color = Color(0xFFB3EEFF).copy(alpha = 0.95f * globalFade).toArgb()
+        cache.tipPaint.strokeWidth = 4.6.dp.toPx()
+        native.drawPoints(cache.tipPts, 0, cache.tipFloatCount, cache.tipPaint)
+    }
+}
+
+private fun DrawScope.drawInitialStreetScanRings(
+    center: Offset,
+    pulseSec: Float,
+    isDark: Boolean
+) {
+    val ringColor = if (isDark) Color(0xFF38B6FF) else Color(0xFF157EFB)
+    val maxR = 46.dp.toPx()
+    val strokePx = 2.2.dp.toPx()
+    for (k in 0..1) {
+        val phase = ((pulseSec * 1.35f + k * 0.5f) % 1f)
+        val radius = 10.dp.toPx() + maxR * phase
+        val alpha = (1f - phase) * (1f - phase) * (if (isDark) 0.72f else 0.58f)
+        if (alpha > 0.02f) {
+            drawCircle(
+                color = ringColor.copy(alpha = alpha * 0.22f),
+                radius = radius,
+                center = center
+            )
+            drawCircle(
+                color = ringColor.copy(alpha = alpha),
+                radius = radius,
+                center = center,
+                style = Stroke(width = strokePx)
+            )
+        }
+    }
+}
+
+private fun DrawScope.drawMeetingFlash(center: Offset, alpha: Float, pulseSec: Float) {
+    val pulse = 0.5f + 0.5f * sin(pulseSec * 8f)
+    val r = (16.dp.toPx() + 10.dp.toPx() * pulse)
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF00E676).copy(alpha = 0.65f * alpha),
+                Color(0xFF38B6FF).copy(alpha = 0.28f * alpha),
+                Color.Transparent
+            ),
+            center = center,
+            radius = r
+        ),
+        radius = r,
+        center = center
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.9f * alpha),
+        radius = 4.5.dp.toPx(),
+        center = center
+    )
+}
+
+private fun DrawScope.drawRelayHubBeacon(center: Offset, pulseSec: Float, alpha: Float) {
+    val pulse = ((pulseSec * 1.05f) % 1f)
+    val haloRadius = (9.dp.toPx() + 13.dp.toPx() * pulse)
+    val haloAlpha = (1f - pulse) * 0.45f * alpha
+    drawCircle(
+        color = Color(0xFF38B6FF).copy(alpha = haloAlpha),
+        radius = haloRadius,
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFF38B6FF).copy(alpha = 0.28f * alpha),
+        radius = 10.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color.White.copy(alpha = 0.95f * alpha),
+        radius = 5.6.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFF157EFB).copy(alpha = alpha),
+        radius = 3.6.dp.toPx(),
+        center = center
+    )
+}
+
+private fun DrawScope.drawQuickestRoutePolyline(
+    points: List<NavLatLng>,
+    revealFraction: Float,
+    project: (Double, Double) -> Offset,
+    pathBuffer: Path,
+    isDark: Boolean,
+    primaryGlowColor: Color,
+    coreColor: Color,
+    outlineColor: Color,
+    isDashed: Boolean = false
+) {
+    if (points.size < 2 || revealFraction <= 0f) return
+    val maxIdxFloat = (points.size - 1) * revealFraction.coerceIn(0f, 1f)
+    val fullEndIdx = maxIdxFloat.toInt().coerceIn(0, points.lastIndex)
+    val partialT = maxIdxFloat - fullEndIdx
+
+    pathBuffer.reset()
+    val p0 = project(points[0].lat, points[0].lng)
+    pathBuffer.moveTo(p0.x, p0.y)
+    for (i in 1..fullEndIdx) {
+        val pi = project(points[i].lat, points[i].lng)
+        pathBuffer.lineTo(pi.x, pi.y)
+    }
+    if (partialT > 0.001f && fullEndIdx < points.lastIndex) {
+        val a = project(points[fullEndIdx].lat, points[fullEndIdx].lng)
+        val b = project(points[fullEndIdx + 1].lat, points[fullEndIdx + 1].lng)
+        pathBuffer.lineTo(a.x + (b.x - a.x) * partialT, a.y + (b.y - a.y) * partialT)
+    }
+
+    val dashEffect = if (isDashed) {
+        PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 10.dp.toPx()), 0f)
+    } else {
+        null
+    }
+
+    // Soft outer bloom glow
+    drawPath(
+        path = pathBuffer,
+        color = primaryGlowColor.copy(alpha = if (isDark) 0.34f else 0.24f),
+        style = Stroke(width = 14.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashEffect)
+    )
+    // Crisp high-contrast border casing
+    drawPath(
+        path = pathBuffer,
+        color = outlineColor.copy(alpha = 0.92f),
+        style = Stroke(width = 8.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashEffect)
+    )
+    // Luminous primary route fill
+    drawPath(
+        path = pathBuffer,
+        color = primaryGlowColor,
+        style = Stroke(width = 5.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashEffect)
+    )
+    // Bright inner core highlight
+    drawPath(
+        path = pathBuffer,
+        color = coreColor.copy(alpha = 0.85f),
+        style = Stroke(width = 2.4.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round, pathEffect = dashEffect)
+    )
+}
+
+private fun DrawScope.drawDirectionChevrons(
+    points: List<NavLatLng>,
+    startIdx: Int,
+    project: (Double, Double) -> Offset,
+    chevronColor: Color
+) {
+    if (points.size < 2) return
+    val spacingPx = 56.dp.toPx()
+    val armPx = 3.2.dp.toPx()
+    val strokePx = 1.6.dp.toPx()
+    var accumulated = spacingPx * 0.5f
+
+    for (i in startIdx until points.lastIndex) {
+        val a = project(points[i].lat, points[i].lng)
+        val b = project(points[i + 1].lat, points[i + 1].lng)
+        val segLen = hypot(b.x - a.x, b.y - a.y)
+        if (segLen < 2f) continue
+        val angleRad = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+
+        var pos = spacingPx - accumulated
+        while (pos < segLen) {
+            val t = pos / segLen
+            val cx = a.x + (b.x - a.x) * t
+            val cy = a.y + (b.y - a.y) * t
+            if (cx in -20f..(size.width + 20f) && cy in -20f..(size.height + 20f)) {
+                val backLeftX = cx - cos(angleRad - 0.65).toFloat() * armPx
+                val backLeftY = cy - sin(angleRad - 0.65).toFloat() * armPx
+                val backRightX = cx - cos(angleRad + 0.65).toFloat() * armPx
+                val backRightY = cy - sin(angleRad + 0.65).toFloat() * armPx
+                drawLine(chevronColor, Offset(backLeftX, backLeftY), Offset(cx, cy), strokePx, StrokeCap.Round)
+                drawLine(chevronColor, Offset(backRightX, backRightY), Offset(cx, cy), strokePx, StrokeCap.Round)
+            }
+            pos += spacingPx
+        }
+        accumulated = (accumulated + segLen) % spacingPx
+    }
+}
+
+private fun DrawScope.drawOriginBeacon(center: Offset, pulseSec: Float) {
+    val pulse = ((pulseSec * 0.9f) % 1f)
+    val haloRadius = (11.dp.toPx() + 14.dp.toPx() * pulse)
+    val haloAlpha = (1f - pulse) * 0.42f
+    drawCircle(
+        color = Color(0xFF00E676).copy(alpha = haloAlpha),
+        radius = haloRadius,
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFF00E676).copy(alpha = 0.30f),
+        radius = 12.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color.White,
+        radius = 7.5.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFF00E676),
+        radius = 5.2.dp.toPx(),
+        center = center
+    )
+}
+
+private fun DrawScope.drawDestinationBeacon(center: Offset, pulseSec: Float) {
+    val pulse = ((pulseSec * 0.85f + 0.4f) % 1f)
+    val haloRadius = (12.dp.toPx() + 14.dp.toPx() * pulse)
+    val haloAlpha = (1f - pulse) * 0.40f
+    drawCircle(
+        color = Color(0xFFFF3B30).copy(alpha = haloAlpha),
+        radius = haloRadius,
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFFFF3B30).copy(alpha = 0.28f),
+        radius = 12.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color.White,
+        radius = 8.dp.toPx(),
+        center = center
+    )
+    drawCircle(
+        color = Color(0xFFFF3B30),
+        radius = 5.5.dp.toPx(),
+        center = center
+    )
+}
+
+private fun DrawScope.drawNavigationChevronPuck(
+    center: Offset,
+    headingDegrees: Float,
+    pulseSec: Float,
+    arrowPath: Path
+) {
+    val pulse = 0.5f + 0.5f * sin(pulseSec * 3.2f)
+    // Soft directional radar glow
+    drawCircle(
+        brush = Brush.radialGradient(
+            colors = listOf(
+                Color(0xFF4285F4).copy(alpha = 0.38f + 0.10f * pulse),
+                Color(0xFF4285F4).copy(alpha = 0f)
+            ),
+            center = center,
+            radius = 28.dp.toPx()
+        ),
+        radius = 28.dp.toPx(),
+        center = center
+    )
+
+    // Crisp white navigation puck disc
+    drawCircle(
+        color = Color(0xFF0B1220).copy(alpha = 0.35f),
+        radius = 17.5.dp.toPx(),
+        center = Offset(center.x, center.y + 1.5.dp.toPx())
+    )
+    drawCircle(
+        color = Color.White,
+        radius = 16.dp.toPx(),
+        center = center
+    )
+
+    // Rotated Google Maps directional navigation arrow inside puck
+    val r = 10.5.dp.toPx()
+    rotate(degrees = headingDegrees, pivot = center) {
+        arrowPath.reset()
+        arrowPath.moveTo(center.x, center.y - r)
+        arrowPath.lineTo(center.x + r * 0.78f, center.y + r * 0.78f)
+        arrowPath.lineTo(center.x, center.y + r * 0.32f)
+        arrowPath.lineTo(center.x - r * 0.78f, center.y + r * 0.78f)
+        arrowPath.close()
+
+        drawPath(
+            path = arrowPath,
+            color = Color(0xFF1A73E8),
+            style = Fill
+        )
+    }
+}

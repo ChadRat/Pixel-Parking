@@ -133,12 +133,69 @@ import com.example.ui.theme.MyApplicationTheme
 import com.example.ui.viewmodel.AppTab
 import com.example.ui.viewmodel.ParkingViewModel
 
+import android.app.KeyguardManager
+import android.view.WindowManager
+import androidx.compose.runtime.compositionLocalOf
+
+val LocalIsDeviceLockedForNav = compositionLocalOf { false }
+
 class MainActivity : ComponentActivity() {
 
     private val viewModel: ParkingViewModel by viewModels()
+    private val isDeviceLockedState = mutableStateOf(false)
+    private var lockStateReceiver: BroadcastReceiver? = null
+
+    private fun refreshKeyguardLockState() {
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        isDeviceLockedState.value = km?.isKeyguardLocked == true
+    }
+
+    private fun updateNavigationLockscreenFlags(navActive: Boolean, isLocked: Boolean) {
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                setShowWhenLocked(navActive)
+                setTurnScreenOn(false)
+            } else {
+                @Suppress("DEPRECATION")
+                if (navActive) {
+                    window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+                } else {
+                    window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED)
+                }
+            }
+            if (navActive && !isLocked) {
+                window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            } else {
+                window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            }
+        } catch (_: Exception) {}
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        refreshKeyguardLockState()
+        val lockFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_USER_PRESENT)
+        }
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(ctx: Context?, intent: Intent?) {
+                when (intent?.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        if (viewModel.isInAppMapNavigationActive.value) {
+                            isDeviceLockedState.value = true
+                        } else {
+                            refreshKeyguardLockState()
+                        }
+                    }
+                    Intent.ACTION_SCREEN_ON -> refreshKeyguardLockState()
+                    Intent.ACTION_USER_PRESENT -> isDeviceLockedState.value = false
+                }
+            }
+        }
+        lockStateReceiver = receiver
+        ContextCompat.registerReceiver(this, receiver, lockFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
         com.example.ui.components.CarBluetoothBannerSession.resetSession()
         enableEdgeToEdge()
         configureHighRefreshRate()
@@ -164,10 +221,17 @@ class MainActivity : ComponentActivity() {
             val isFadeThemeTransitionEnabled by viewModel.isDevFadeThemeTransitionEnabled.collectAsStateWithLifecycle()
             val isDynamicArtworkEnabled by viewModel.isDevDynamicArtworkEnabled.collectAsStateWithLifecycle()
             val isArtwork3dHueShiftEnabled by viewModel.isDevArtwork3dHueShiftEnabled.collectAsStateWithLifecycle()
+            val isInAppMapNavActive by viewModel.isInAppMapNavigationActive.collectAsStateWithLifecycle()
+            val isDeviceLocked = isDeviceLockedState.value
             val strings = remember(appLanguage, vehicleType) { getAppStrings(appLanguage, vehicleType) }
+
+            LaunchedEffect(isInAppMapNavActive, isDeviceLocked) {
+                updateNavigationLockscreenFlags(isInAppMapNavActive, isDeviceLocked)
+            }
 
             CompositionLocalProvider(
                 LocalAppStrings provides strings,
+                LocalIsDeviceLockedForNav provides isDeviceLocked,
                 com.example.util.LocalDisableSmoothScroll provides isSimpleScrollEnabled
             ) {
                 MyApplicationTheme(
@@ -195,6 +259,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        refreshKeyguardLockState()
         configureHighRefreshRate()
         if (com.example.service.AutoParkLocationService.isMonitoringEnabled(this)) {
             com.example.service.AutoParkLocationService.startMonitoring(this)
@@ -206,16 +271,30 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
+        val keepNavAlive = viewModel.isInAppMapNavigationActive.value
         if (!isChangingConfigurations) {
             com.example.ui.components.CarBluetoothBannerSession.resetSession()
             viewModel.onAppBackgrounded()
         }
-        com.example.ui.screens.MapTileEngine.clearMemoryCache()
-        com.example.ui.screens.HighZoomVectorEngine.trimMemory(keepAll = false)
+        if (!keepNavAlive) {
+            com.example.ui.screens.MapTileEngine.clearMemoryCache()
+            com.example.ui.screens.HighZoomVectorEngine.trimMemory(keepAll = false)
+        }
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        lockStateReceiver?.let {
+            runCatching { unregisterReceiver(it) }
+        }
+        lockStateReceiver = null
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) {
+            refreshKeyguardLockState()
+        }
     }
 
     override fun onAttachedToWindow() {

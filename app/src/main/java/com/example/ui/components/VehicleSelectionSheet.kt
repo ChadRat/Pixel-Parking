@@ -19,6 +19,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
@@ -147,12 +148,12 @@ private val HD_HERO_HONDA_LIGHT_DRAWABLES = intArrayOf(
 )
 
 /**
- * 20-step synchronized showcase schedule (two passes of the 10-car order) advancing every 5 seconds:
+ * 20-step synchronized showcase schedule (two passes of the 10-car order) advancing every 3 seconds:
  * Order: Minimal Car -> Mitsubishi Colt -> Toyota Auris -> Toyota Corolla -> Suzuki Swift ->
  *        Hyundai i20 -> Toyota Yaris -> Mitsubishi Lancer Evo X -> Mitsubishi Lancer Evo IX -> VW Polo.
  * - Opens on Minimal Car + Minimal Motorcycle, followed immediately by Mitsubishi Colt + Honda Motorcycle.
  * - Hyundai i20 appears 6th in line (index 5 in each pass).
- * - Pass 1 strictly alternates Minimal / Honda every 5 seconds across all 10 vehicles.
+ * - Pass 1 strictly alternates Minimal / Honda every 3 seconds across all 10 vehicles.
  * - Pass 2 keeps the exact same car order while showing the alternate motorcycle on non-locked cars.
  * - Minimal Car (index 1) always pairs with the Minimal motorcycle; Mitsubishi Colt (index 6) always pairs
  *   with the Honda motorcycle.
@@ -356,8 +357,9 @@ private fun buildLightModeBtMatchedColorFilter(
 /**
  * Vehicle Type Selection Bottom Sheet.
  * Features the exact wavy hero banner (at 1120x704 HD in both Dark Mode and Light Mode, clipped
- * cleanly at native vector DPI with Material You harmonization), synchronized 5-second car cycling,
- * HD vehicle choice cards, and automatic saving as soon as the sheet is dismissed.
+ * cleanly at native vector DPI with Material You harmonization), synchronized 3-second car cycling
+ * (with tap-to-cycle on the hero banner), HD vehicle choice cards, and automatic saving as soon as
+ * the sheet is dismissed.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -383,13 +385,12 @@ fun VehicleSelectionSheet(
         mutableStateOf(if (isFirstTimePrompt) false else initialVehicleType.includesMotorcycle)
     }
 
-    // Synchronized 5-second showcase cycle keeping Car, Motorcycle, and Hero Banner in exact lockstep
+    // Synchronized 3-second showcase cycle keeping Car, Motorcycle, and Hero Banner in exact lockstep.
+    // Keyed on cycleStep so manually tapping the hero banner resets the 3-second timer cleanly.
     var cycleStep by remember { mutableIntStateOf(0) }
-    LaunchedEffect(Unit) {
-        while (true) {
-            delay(5000L)
-            cycleStep = (cycleStep + 1) % SYNC_CYCLE_CAR_INDICES.size
-        }
+    LaunchedEffect(cycleStep) {
+        delay(3000L)
+        cycleStep = (cycleStep + 1) % SYNC_CYCLE_CAR_INDICES.size
     }
     val activeCarIndex = SYNC_CYCLE_CAR_INDICES[cycleStep]
     val isHondaMoto = SYNC_CYCLE_IS_HONDA[cycleStep]
@@ -495,11 +496,34 @@ fun VehicleSelectionSheet(
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // 1. Exact Wavy Hero Banner (1120x704 HD Dark/Light + silky native vector wavy clip)
+            val heroInteractionSource = remember { MutableInteractionSource() }
+            val isHeroPressed by heroInteractionSource.collectIsPressedAsState()
+            val heroScale by animateFloatAsState(
+                targetValue = if (isHeroPressed) 0.965f else 1f,
+                animationSpec = spring(
+                    dampingRatio = Spring.DampingRatioMediumBouncy,
+                    stiffness = Spring.StiffnessMediumLow
+                ),
+                label = "vehicle_hero_scale"
+            )
             Box(
                 modifier = Modifier
                     .fillMaxWidth(0.70f)
                     .widthIn(max = 272.dp)
-                    .aspectRatio(1120f / 704f),
+                    .aspectRatio(1120f / 704f)
+                    .graphicsLayer {
+                        scaleX = heroScale
+                        scaleY = heroScale
+                    }
+                    .testTag("vehicle_hero_banner")
+                    .clickable(
+                        interactionSource = heroInteractionSource,
+                        indication = null,
+                        onClick = {
+                            HapticHelper.performFloorButtonClick(context)
+                            cycleStep = (cycleStep + 1) % SYNC_CYCLE_CAR_INDICES.size
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
                 AnimatedContent(
@@ -510,7 +534,11 @@ fun VehicleSelectionSheet(
                     },
                     modifier = Modifier
                         .fillMaxSize()
-                        .clip(HeroWavyBannerShape),
+                        .clip(HeroWavyBannerShape)
+                        .indication(
+                            interactionSource = heroInteractionSource,
+                            indication = androidx.compose.material3.ripple()
+                        ),
                     label = "vehicle_hero_car_cycle"
                 ) { step ->
                     val stepCarIdx = SYNC_CYCLE_CAR_INDICES[step]

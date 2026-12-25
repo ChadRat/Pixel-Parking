@@ -231,6 +231,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     val isRadarServiceRunning: StateFlow<Boolean> = ParkingRadarService.isRunningFlow
 
+    private val _isInAppMapNavigationActive = MutableStateFlow(false)
+    val isInAppMapNavigationActive: StateFlow<Boolean> = _isInAppMapNavigationActive.asStateFlow()
+
     // Developer Options State
     private val _isDeveloperUnlocked = MutableStateFlow(prefs.getBoolean("dev_mode_unlocked", false))
     val isDeveloperUnlocked: StateFlow<Boolean> = _isDeveloperUnlocked.asStateFlow()
@@ -871,6 +874,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun resolveDesiredLocationTier(): Int {
+        if (_isInAppMapNavigationActive.value) return LOCATION_TIER_HIGH_ACCURACY
         if (!isAppInForeground) return LOCATION_TIER_OFF
         if (_selectedTab.value == AppTab.COMPASS_RADAR) {
             val hasActiveNavigationTarget = (activeSpot.value ?: latestActiveSpot) != null || btProximityState.value.isSearching
@@ -887,18 +891,32 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             updateDaytimeState()
         }
         syncForegroundLocationTier()
-        if (_selectedTab.value == AppTab.COMPASS_RADAR) {
+        if (_selectedTab.value == AppTab.COMPASS_RADAR || _isInAppMapNavigationActive.value) {
             startCompass()
         }
     }
 
     fun onAppBackgrounded() {
         isAppInForeground = false
-        stopLocationTracking()
-        stopCompass()
+        if (!_isInAppMapNavigationActive.value) {
+            stopLocationTracking()
+            stopCompass()
+        }
         // Stop high-draw BLE/Classic scanners & accelerometer immediately when backgrounded
         bluetoothProximityManager.stopNearbyScan()
         bluetoothProximityManager.stopProximityFinder()
+    }
+
+    fun setInAppMapNavigationActive(active: Boolean) {
+        if (_isInAppMapNavigationActive.value != active) {
+            _isInAppMapNavigationActive.value = active
+            syncForegroundLocationTier()
+            if (active) {
+                startCompass()
+            } else if (_selectedTab.value != AppTab.COMPASS_RADAR) {
+                stopCompass()
+            }
+        }
     }
 
     fun setHistoryMapOpen(open: Boolean) {
