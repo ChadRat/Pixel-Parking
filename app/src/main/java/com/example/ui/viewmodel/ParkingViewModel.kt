@@ -216,6 +216,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private var activeLocationTier: Int = LOCATION_TIER_OFF
     private var isAppInForeground: Boolean = false
     private var isHistoryMapOpen: Boolean = false
+    private var reverseGeocodeJob: kotlinx.coroutines.Job? = null
 
     private val _selectedTab = MutableStateFlow(AppTab.DASHBOARD)
     val selectedTab: StateFlow<AppTab> = _selectedTab.asStateFlow()
@@ -224,6 +225,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         private const val LOCATION_TIER_OFF = 0
         private const val LOCATION_TIER_BALANCED = 1
         private const val LOCATION_TIER_HIGH_ACCURACY = 2
+        private const val LOCATION_TIER_NAVIGATION = 3
     }
 
     private val _isGpsRefreshing = MutableStateFlow(false)
@@ -874,7 +876,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun resolveDesiredLocationTier(): Int {
-        if (_isInAppMapNavigationActive.value) return LOCATION_TIER_HIGH_ACCURACY
+        if (_isInAppMapNavigationActive.value) return LOCATION_TIER_NAVIGATION
         if (!isAppInForeground) return LOCATION_TIER_OFF
         if (_selectedTab.value == AppTab.COMPASS_RADAR) {
             val hasActiveNavigationTarget = (activeSpot.value ?: latestActiveSpot) != null || btProximityState.value.isSearching
@@ -896,9 +898,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    fun onAppBackgrounded() {
+    fun onAppBackgrounded(keepNavigationAliveForLockscreen: Boolean = false) {
         isAppInForeground = false
-        if (!_isInAppMapNavigationActive.value) {
+        if (!keepNavigationAliveForLockscreen) {
             stopLocationTracking()
             stopCompass()
         }
@@ -913,7 +915,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             syncForegroundLocationTier()
             if (active) {
                 startCompass()
-            } else if (_selectedTab.value != AppTab.COMPASS_RADAR) {
+            } else if (!isAppInForeground || _selectedTab.value != AppTab.COMPASS_RADAR) {
                 stopCompass()
             }
         }
@@ -940,6 +942,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         if (desiredTier == LOCATION_TIER_OFF) return
 
         val (intervalMs, priority, minDistMeters, maxDelayMs) = when (desiredTier) {
+            LOCATION_TIER_NAVIGATION -> Quad(
+                1_000L,
+                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                0f,
+                0L
+            )
             LOCATION_TIER_HIGH_ACCURACY -> Quad(
                 2_500L,
                 com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
@@ -979,23 +987,27 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                     feedUndergroundTracker = false
                 )
             }
-            val nowMs = System.currentTimeMillis()
-            val movedEnough = lastGeocodedLat.isNaN() ||
-                LocationHelper.calculateDistanceMeters(
-                    lastGeocodedLat,
-                    lastGeocodedLng,
-                    loc.latitude,
-                    loc.longitude
-                ) >= 25f
-            val addressNeedsResolution = _currentAddress.value.isBlank() ||
-                LocationHelper.isCoordinatesString(_currentAddress.value)
-            if (movedEnough || (addressNeedsResolution && (nowMs - lastGeocodedTimeMs) >= 60_000L)) {
-                lastGeocodedLat = loc.latitude
-                lastGeocodedLng = loc.longitude
-                lastGeocodedTimeMs = nowMs
-                viewModelScope.launch(Dispatchers.IO) {
-                    val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
-                    _currentAddress.value = addr
+            // Skip background reverse-geocoding while actively driving/navigating on the map
+            if (!_isInAppMapNavigationActive.value) {
+                val nowMs = System.currentTimeMillis()
+                val movedEnough = lastGeocodedLat.isNaN() ||
+                    LocationHelper.calculateDistanceMeters(
+                        lastGeocodedLat,
+                        lastGeocodedLng,
+                        loc.latitude,
+                        loc.longitude
+                    ) >= 25f
+                val addressNeedsResolution = _currentAddress.value.isBlank() ||
+                    LocationHelper.isCoordinatesString(_currentAddress.value)
+                if (movedEnough || (addressNeedsResolution && (nowMs - lastGeocodedTimeMs) >= 60_000L)) {
+                    lastGeocodedLat = loc.latitude
+                    lastGeocodedLng = loc.longitude
+                    lastGeocodedTimeMs = nowMs
+                    reverseGeocodeJob?.cancel()
+                    reverseGeocodeJob = viewModelScope.launch(Dispatchers.IO) {
+                        val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
+                        _currentAddress.value = addr
+                    }
                 }
             }
         }
@@ -1132,7 +1144,9 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
             if (tab == AppTab.COMPASS_RADAR) {
                 startCompass()
             } else if (current == AppTab.COMPASS_RADAR) {
-                stopCompass()
+                if (!_isInAppMapNavigationActive.value) {
+                    stopCompass()
+                }
                 if (btProximityState.value.isSearching) {
                     stopBtProximityFinder()
                 }

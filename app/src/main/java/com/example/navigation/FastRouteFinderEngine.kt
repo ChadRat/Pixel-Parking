@@ -1,9 +1,11 @@
 package com.example.navigation
 
 import android.util.Log
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
@@ -19,6 +21,7 @@ import java.net.HttpURLConnection
 import java.net.URL
 import java.util.Locale
 import java.util.PriorityQueue
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.hypot
@@ -30,20 +33,18 @@ import kotlin.math.min
  *
  * Lifecycle (starts drawing on real roads immediately at t = 0 ms at ANY distance on Earth):
  * 1. Immediately inspects prewarmed/cached OSM datasets and local `HighZoomVectorEngine.cellCache`
- *    streets so the live blue road web begins spreading on Frame 1 (even if only one end is locally
- *    cached yet!).
+ *    streets so the live blue road web begins spreading on Frame 1 (visual preview only when not
+ *    a full verified cache hit).
  * 2. In parallel at t = 0 ms, races:
- *    - A lightweight distance-scaled endpoint street fetch (~180-350 ms anywhere on Earth) so BOTH
- *      ends begin drawing real surrounding streets almost instantaneously,
  *    - The full corridor Overpass mirror race (reusing any in-flight spot-tap prewarm!),
- *    - Real-road OSRM routing (for Driving highway-rule certification & long-distance highway stitching).
- * 3. Executes real Bidirectional A* / Dijkstra along actual OSM streets until the two road ends
- *    visibly meet at a real intersection.
+ *    - Real-road OSRM routing (for Driving highway-rule certification & long-distance corridor support).
+ * 3. Executes admissible, consistent Bidirectional A* along actual OSM streets until the two fronts
+ *    provably converge on the quickest legal route.
  * 4. Adapts and isolates the winning route according to travel mode:
- *    - [NavTravelMode.WALKING]: Keeps the exact quickest route where the two road ends met
- *      (ignoring car highway/one-way rules, utilizing pedestrian streets, footpaths, and steps).
- *    - [NavTravelMode.DRIVING]: Expands along legal drivable roads and adapts to the quickest
- *      route that strictly obeys all highway rules, one-way streets, barriers, and turn signs.
+ *    - [NavTravelMode.WALKING]: Keeps the exact quickest walkable route (ignoring car one-way rules,
+ *      excluding motorways, utilizing pedestrian streets, footpaths, and steps).
+ *    - [NavTravelMode.DRIVING]: Expands along legal drivable roads and enforces one-way streets,
+ *      barriers, and turn restrictions.
  */
 object FastRouteFinderEngine {
     private const val TAG = "FastRouteFinderEngine"
@@ -57,33 +58,6 @@ object FastRouteFinderEngine {
         val viaWayId: Long
     ) : Comparable<BiSearchEntry> {
         override fun compareTo(other: BiSearchEntry): Int = priority.compareTo(other.priority)
-    }
-
-    private suspend fun awaitWhichFinishesFirst(
-        endpointDeferred: Deferred<OsmRawRoadDataset?>,
-        fullDeferred: Deferred<OsmRawRoadDataset?>
-    ): Boolean = coroutineScope {
-        if (fullDeferred.isCompleted) return@coroutineScope false
-        if (endpointDeferred.isCompleted) return@coroutineScope true
-        val signal = CompletableDeferred<Boolean>()
-        val j1 = launch {
-            try {
-                endpointDeferred.await()
-            } catch (_: Exception) {
-            }
-            signal.complete(true)
-        }
-        val j2 = launch {
-            try {
-                fullDeferred.await()
-            } catch (_: Exception) {
-            }
-            signal.complete(false)
-        }
-        val endpointWon = signal.await()
-        j1.cancel()
-        j2.cancel()
-        endpointWon
     }
 
     suspend fun findQuickestRoute(
@@ -114,18 +88,23 @@ object FastRouteFinderEngine {
                 travelMode = travelMode
             )
 
-            // Launch real-road OSRM immediately at t = 0 ms (~180-450 ms):
-            // - For far routes (>= 3.5 km), gives land-verified real-road midpoint relay hubs
-            //   (NEVER landing in the sea or off-road!)
-            // - For Driving, provides highway-rule verification & long-distance corridor stitching.
+            // Launch real-road OSRM immediately at t = 0 ms (~180-450 ms) with an explicit
+            // connection reference so cancelling osrmDeferred immediately unblocks socket I/O.
+            val osrmConnRef = AtomicReference<HttpURLConnection?>(null)
             val osrmDeferred: Deferred<OsrmParsedResult?> = async(Dispatchers.IO) {
                 fetchOsrmFallbackRoute(
                     origin = origin,
                     destination = destination,
                     travelMode = travelMode,
                     isGreek = isGreek,
-                    originHeadingDegrees = originHeadingDegrees
+                    originHeadingDegrees = originHeadingDegrees,
+                    connRef = osrmConnRef
                 )
+            }
+            osrmDeferred.invokeOnCompletion {
+                try {
+                    osrmConnRef.getAndSet(null)?.disconnect()
+                } catch (_: Throwable) {}
             }
 
             // For short direct trips (< 3.5 km, 0 hubs), start Overpass corridor immediately at t = 0 ms
@@ -151,8 +130,9 @@ object FastRouteFinderEngine {
             // PHASE 1 (t = 0 ms):
             // - If we already have a FULL cached corridor covering the entire trip, run the real
             //   search immediately (sampling hubs from OSRM if already ready, or graph hubs).
-            // - Otherwise, if local vector cache has streets near origin/dest, spark a brief capped
-            //   preview ONLY until OSRM / Overpass finishes — never stalling in a disconnected box!
+            // - Otherwise, if local vector cache / partial cache has streets near origin/dest, spark
+            //   a brief capped visual preview ONLY until OSRM / Overpass finishes — NEVER promoting
+            //   tagless/restriction-less local map tiles to the final route!
             if (instantDataset != null && instantDataset.ways.size >= 4) {
                 val localGraph = OsmStreetGraphEngine.buildRoutableGraph(instantDataset, travelMode, isGreek)
                 liveBuffer?.isFetchingRoadNetwork = false
@@ -163,6 +143,8 @@ object FastRouteFinderEngine {
                         val quickOsrm = withTimeoutOrNull(450L) {
                             try {
                                 osrmDeferred.await()
+                            } catch (e: CancellationException) {
+                                throw e
                             } catch (_: Exception) {
                                 null
                             }
@@ -188,6 +170,7 @@ object FastRouteFinderEngine {
                         destinationTitle = destinationTitle,
                         isGreek = isGreek,
                         snapRadiusMeters = snapRadiusMeters,
+                        originHeadingDegrees = originHeadingDegrees,
                         liveBuffer = liveBuffer,
                         onLiveUpdate = onLiveUpdate,
                         allowPartialSingleSide = false,
@@ -201,15 +184,16 @@ object FastRouteFinderEngine {
                     } else {
                         listOfNotNull(fullDatasetDeferred)
                     }
-                    // Tiny capped instant spark (~55-120 nodes) so streets bloom immediately at t=0ms
-                    // without ever building a giant disconnected 880m square around endpoints!
+                    // Tiny capped instant visual spark (~55-120 nodes) so streets bloom immediately
+                    // at t=0ms; intentionally never promoted to final route.
                     val previewCap = if (desiredHubCount > 0) 55 else 130
-                    val previewSolved = runMultiHubLiveStreetSearch(
+                    runMultiHubLiveStreetSearch(
                         graph = localGraph,
                         waypoints = listOf(origin, destination),
                         destinationTitle = destinationTitle,
                         isGreek = isGreek,
                         snapRadiusMeters = snapRadiusMeters,
+                        originHeadingDegrees = originHeadingDegrees,
                         liveBuffer = liveBuffer,
                         onLiveUpdate = onLiveUpdate,
                         allowPartialSingleSide = true,
@@ -217,10 +201,8 @@ object FastRouteFinderEngine {
                         isPreviewPhase = true,
                         previewCapPerFront = previewCap
                     )
-                    if (previewSolved != null) {
-                        osmSolved = previewSolved
-                        fullDatasetDeferred?.cancel()
-                    }
+                    // Clear any preview-phase meeting flashes before real verified search starts
+                    liveBuffer?.clearMeetingPoints()
                 }
             }
 
@@ -232,6 +214,8 @@ object FastRouteFinderEngine {
                 osrmEarlyResult = withTimeoutOrNull(950L) {
                     try {
                         osrmDeferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
@@ -259,6 +243,8 @@ object FastRouteFinderEngine {
                 val fullDataset = if (fullDatasetDeferred != null) {
                     try {
                         fullDatasetDeferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
@@ -270,6 +256,8 @@ object FastRouteFinderEngine {
                 if (relayHubs.isEmpty() && desiredHubCount > 0 && osrmDeferred.isCompleted) {
                     val completedOsrm = try {
                         osrmDeferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
@@ -283,10 +271,10 @@ object FastRouteFinderEngine {
                     }
                 }
 
-                val baseDataset = fullDataset ?: instantDataset
-                val shouldStitchBackboneFirst = distMeters > 35_000.0 || baseDataset == null || baseDataset.ways.size < 8
+                val baseDataset = fullDataset ?: instantDataset?.takeIf { !it.isLocalVectorOnly }
+                val shouldSkipOsmAndUseOsrm = distMeters > 35_000.0 || baseDataset == null || baseDataset.ways.size < 8
 
-                if (!shouldStitchBackboneFirst && baseDataset != null) {
+                if (!shouldSkipOsmAndUseOsrm && baseDataset != null) {
                     val fullGraph = OsmStreetGraphEngine.buildRoutableGraph(
                         dataset = baseDataset,
                         travelMode = travelMode,
@@ -301,6 +289,7 @@ object FastRouteFinderEngine {
                         }
                     }
                     liveBuffer?.isFetchingRoadNetwork = false
+                    liveBuffer?.clearMeetingPoints()
                     onLiveUpdate?.invoke()
 
                     val fullWaypoints = buildList {
@@ -314,6 +303,7 @@ object FastRouteFinderEngine {
                         destinationTitle = destinationTitle,
                         isGreek = isGreek,
                         snapRadiusMeters = snapRadiusMeters,
+                        originHeadingDegrees = originHeadingDegrees,
                         liveBuffer = liveBuffer,
                         onLiveUpdate = onLiveUpdate,
                         allowPartialSingleSide = false,
@@ -323,12 +313,13 @@ object FastRouteFinderEngine {
                     )
                 }
 
-                // If long distance (> 35 km) OR OSM corridor alone had a gap/timeout, stitch the real
-                // OSRM corridor polylines directly into the OSM street network so Origin, every Relay
-                // Hub, and Destination form ONE seamless routable graph and visibly meet end-to-end!
-                if (osmSolved == null) {
+                // If long distance (> 35 km) OR OSM corridor had a gap/timeout, use the real OSRM
+                // polyline directly (with live web streaming) instead of synthetic teleport bridges.
+                if (osmSolved == null && baseDataset != null && baseDataset.ways.size >= 8 && distMeters <= 35_000.0) {
                     val osrmCorridor = osrmEarlyResult ?: try {
                         osrmDeferred.await()
+                    } catch (e: CancellationException) {
+                        throw e
                     } catch (_: Exception) {
                         null
                     }
@@ -352,6 +343,7 @@ object FastRouteFinderEngine {
                             relayHubs = relayHubs
                         )
                         liveBuffer?.isFetchingRoadNetwork = false
+                        liveBuffer?.clearMeetingPoints()
                         onLiveUpdate?.invoke()
 
                         val fullWaypoints = buildList {
@@ -364,7 +356,8 @@ object FastRouteFinderEngine {
                             waypoints = fullWaypoints,
                             destinationTitle = destinationTitle,
                             isGreek = isGreek,
-                            snapRadiusMeters = max(snapRadiusMeters, 1_500.0),
+                            snapRadiusMeters = max(snapRadiusMeters, 380.0),
+                            originHeadingDegrees = originHeadingDegrees,
                             liveBuffer = liveBuffer,
                             onLiveUpdate = onLiveUpdate,
                             allowPartialSingleSide = false,
@@ -381,18 +374,18 @@ object FastRouteFinderEngine {
 
             if (osmSolved != null) {
                 if (travelMode == NavTravelMode.WALKING) {
-                    // Walking: keep the EXACT quickest route where the webs met (ignoring car rules)
+                    // Walking: keep the EXACT quickest walkable OSM route and cancel OSRM socket immediately
+                    osrmConnRef.getAndSet(null)?.disconnect()
                     osrmDeferred.cancel()
                     return@coroutineScope osmSolved
                 }
 
-                // Driving: our OSM street web already enforced one-way streets, roundabouts, turn
-                // restriction signs, no-motor-vehicle zones, and physical barriers. If OSRM highway
-                // verification agrees reasonably closely (within 22%) on a city/metro trip, keep the
-                // EXACT legal street path where the blue webs just visibly met; otherwise adopt the
-                // highway-verified OSRM route for maximum legal safety!
+                // Driving: verify against OSRM on city/metro trips; if distances diverge significantly
+                // (> 22%) or distance > 35 km, adopt the highway-verified OSRM route for legal safety.
                 val highwayVerified = osrmEarlyResult ?: try {
                     osrmDeferred.await()
+                } catch (e: CancellationException) {
+                    throw e
                 } catch (_: Exception) {
                     null
                 }
@@ -415,19 +408,18 @@ object FastRouteFinderEngine {
                             totalDurationSeconds = highwayVerified.durationSeconds,
                             exploredSegments = osmSolved.exploredSegments,
                             isOfflineFallback = false,
-                            meetingPoint = osmSolved.meetingPoint
-                                ?: highwayVerified.polylinePoints[highwayVerified.polylinePoints.size / 2]
+                            meetingPoint = highwayVerified.polylinePoints[highwayVerified.polylinePoints.size / 2]
                         )
                     }
                 }
                 return@coroutineScope osmSolved
             }
 
-            // Fallback to live OSRM road routing if Overpass was completely unreachable:
-            // Stream from Origin, all Relay Hubs, and Destination simultaneously until every leg
-            // visibly meets BEFORE returning the green route!
+            // Fallback to live OSRM road routing if Overpass was unreachable or > 35 km:
             val osrmResult = osrmEarlyResult ?: try {
                 osrmDeferred.await()
+            } catch (e: CancellationException) {
+                throw e
             } catch (_: Exception) {
                 null
             }
@@ -440,6 +432,7 @@ object FastRouteFinderEngine {
                         onLiveUpdate?.invoke()
                     }
                 }
+                liveBuffer?.clearMeetingPoints()
                 val streamedSegments = streamRealFallbackPolylines(
                     primary = osrmResult.polylinePoints,
                     alternatives = osrmResult.alternativePolylines,
@@ -580,8 +573,9 @@ object FastRouteFinderEngine {
         maxRadiusMeters: Double
     ): OsmGraphNode? {
         val isDriving = graph.travelMode == NavTravelMode.DRIVING
-        val degLim = (maxRadiusMeters / 111_000.0) * 1.45
+        val degLatLim = (maxRadiusMeters / 111_000.0) * 1.45
         val cosLat = cos(Math.toRadians(hubTarget.lat)).coerceAtLeast(0.1)
+        val degLngLim = degLatLim / cosLat
         val corrDx = (nextPt.lng - prevPt.lng) * cosLat
         val corrDy = nextPt.lat - prevPt.lat
         val corrLen = hypot(corrDx, corrDy).coerceAtLeast(1e-9)
@@ -592,7 +586,8 @@ object FastRouteFinderEngine {
         var bestScore = Double.MAX_VALUE
 
         for (node in graph.nodes.values) {
-            if (abs(node.lat - hubTarget.lat) > degLim || abs(node.lng - hubTarget.lng) > degLim * 1.5) continue
+            if (isDriving && node.id in graph.blockedCarNodeIds) continue
+            if (abs(node.lat - hubTarget.lat) > degLatLim || abs(node.lng - hubTarget.lng) > degLngLim) continue
             val outEdges = graph.adjFwd[node.id]
             val inEdges = graph.adjRev[node.id]
             if (outEdges.isNullOrEmpty() || inEdges.isNullOrEmpty()) continue
@@ -600,12 +595,13 @@ object FastRouteFinderEngine {
             val dist = NavGeoMath.haversineMeters(hubTarget.lat, hubTarget.lng, node.lat, node.lng)
             if (dist > maxRadiusMeters) continue
 
-            val hw = outEdges[0].highway
-            val roadClassAdj = when (hw) {
-                "primary", "primary_link", "secondary", "secondary_link", "trunk", "trunk_link" -> -45.0
-                "tertiary", "tertiary_link", "motorway", "motorway_link" -> -25.0
-                "service", "steps", "track" -> 120.0
-                else -> 0.0
+            val roadClassAdj = outEdges.minOf { e ->
+                when (e.highway) {
+                    "primary", "primary_link", "secondary", "secondary_link", "trunk", "trunk_link" -> -45.0
+                    "tertiary", "tertiary_link", "motorway", "motorway_link" -> -25.0
+                    "service", "steps", "track" -> 120.0
+                    else -> 0.0
+                }
             }
 
             var dirPenalty = 0.0
@@ -665,19 +661,21 @@ object FastRouteFinderEngine {
         val openFwd: PriorityQueue<BiSearchEntry> = PriorityQueue(),
         val openBwd: PriorityQueue<BiSearchEntry> = PriorityQueue(),
         var bestMeetNodeId: Long? = null,
+        var bestMeetFwdEdge: OsmDirectedEdge? = null,
+        var bestMeetBwdEdge: OsmDirectedEdge? = null,
         var bestTotalSec: Double = Double.MAX_VALUE,
-        var postMeetConfirmPops: Int = 0,
         var fwdVisualCount: Int = 0,
         var bwdVisualCount: Int = 0,
         var isDone: Boolean = false
     )
 
-    private suspend fun runMultiHubLiveStreetSearch(
+    internal suspend fun runMultiHubLiveStreetSearch(
         graph: OsmRoutableGraph,
         waypoints: List<NavLatLng>,
         destinationTitle: String,
         isGreek: Boolean,
         snapRadiusMeters: Double,
+        originHeadingDegrees: Float? = null,
         liveBuffer: LiveStreetSearchBuffer?,
         onLiveUpdate: (() -> Unit)?,
         allowPartialSingleSide: Boolean,
@@ -697,14 +695,16 @@ object FastRouteFinderEngine {
             target = origin,
             requireOutgoing = true,
             maxRadiusMeters = snapRadiusMeters,
-            maxCount = 6
+            maxCount = 6,
+            preferredHeadingDegrees = if (isDriving) originHeadingDegrees else null
         )
         val goalCandidates = findNearestRoutableNodes(
             graph = graph,
             target = destination,
             requireOutgoing = false,
             maxRadiusMeters = snapRadiusMeters,
-            maxCount = 6
+            maxCount = 6,
+            preferredHeadingDegrees = null
         )
         if (allowPartialSingleSide) {
             if (startCandidates.isEmpty() && goalCandidates.isEmpty()) return null
@@ -739,42 +739,13 @@ object FastRouteFinderEngine {
             add(destination)
         }
         val legCount = activePoints.size - 1
-        val heuristicWeight = 1.48
 
-        fun heuristicSec(node: OsmGraphNode, target: NavLatLng, speedMps: Double): Double {
-            return (NavGeoMath.haversineMeters(node.lat, node.lng, target.lat, target.lng) / speedMps) * heuristicWeight
-        }
-
-        /**
-         * Strong directional-cone priority shaping (NEVER modifies true `g` cost, only expansion
-         * priority!) so blue street webs expand predominantly TOWARD each other instead of wasting
-         * loops backwards away from the opposite anchor.
-         */
-        fun directionalPriorityPenaltySec(
-            fromNode: OsmGraphNode,
-            toNode: OsmGraphNode,
-            targetPt: NavLatLng,
-            edgeSec: Double,
-            heurSpeedMps: Double
-        ): Double {
-            val cosLat = cos(Math.toRadians(fromNode.lat)).coerceAtLeast(0.1)
-            val vx = (toNode.lng - fromNode.lng) * cosLat
-            val vy = toNode.lat - fromNode.lat
-            val vLen = hypot(vx, vy)
-            if (vLen < 1e-9) return 0.0
-            val tx = (targetPt.lng - fromNode.lng) * cosLat
-            val ty = targetPt.lat - fromNode.lat
-            val tLen = hypot(tx, ty)
-            if (tLen < 1e-9) return 0.0
-            val dot = (vx * tx + vy * ty) / (vLen * tLen)
-            return when {
-                dot >= 0.25 -> 0.0
-                dot >= -0.15 -> edgeSec * 0.45
-                else -> {
-                    val remDist = NavGeoMath.haversineMeters(toNode.lat, toNode.lng, targetPt.lat, targetPt.lng)
-                    edgeSec * 2.2 + (remDist / heurSpeedMps) * 0.28
-                }
-            }
+        // Strictly admissible & consistent A* heuristic: divide straight-line distance by the
+        // true maximum possible edge speed in OsmStreetGraphEngine (30.0 m/s driving = 108 km/h,
+        // 1.40 m/s walking) with weight 1.0 so the quickest route is provably optimal!
+        val maxAdmissibleSpeedMps = if (isDriving) 30.0 else 1.40
+        fun heuristicSec(node: OsmGraphNode, target: NavLatLng): Double {
+            return NavGeoMath.haversineMeters(node.lat, node.lng, target.lat, target.lng) / maxAdmissibleSpeedMps
         }
 
         val legs = ArrayList<LegSearchState>(legCount)
@@ -782,14 +753,7 @@ object FastRouteFinderEngine {
             val aPt = activePoints[k]
             val bPt = activePoints[k + 1]
             val legDist = NavGeoMath.haversineMeters(aPt.lat, aPt.lng, bPt.lat, bPt.lng)
-            val heurSpeed = if (!isDriving) {
-                1.38
-            } else when {
-                legDist <= 4_000.0 -> 11.5
-                legDist <= 14_000.0 -> 15.5
-                else -> 22.5
-            }
-            val leg = LegSearchState(k, aPt, bPt, legDist, heurSpeed)
+            val leg = LegSearchState(k, aPt, bPt, legDist, maxAdmissibleSpeedMps)
 
             val legStarts: List<Pair<OsmGraphNode, Double>> = if (k == 0) {
                 startCandidates
@@ -805,19 +769,24 @@ object FastRouteFinderEngine {
             for ((node, distM) in legStarts) {
                 val initCost = distM / snapSpeedMps
                 leg.gFwd[node.id] = initCost
-                leg.openFwd.add(BiSearchEntry(node.id, initCost, initCost + heuristicSec(node, bPt, heurSpeed), 0L))
+                leg.openFwd.add(BiSearchEntry(node.id, initCost, initCost + heuristicSec(node, bPt), 0L))
             }
             for ((node, distM) in legEnds) {
                 val initCost = distM / snapSpeedMps
                 leg.gBwd[node.id] = initCost
-                leg.openBwd.add(BiSearchEntry(node.id, initCost, initCost + heuristicSec(node, aPt, heurSpeed), 0L))
+                leg.openBwd.add(BiSearchEntry(node.id, initCost, initCost + heuristicSec(node, aPt), 0L))
             }
-            for ((node, _) in legStarts) {
-                val gf = leg.gFwd[node.id] ?: continue
-                val gb = leg.gBwd[node.id] ?: continue
-                if (gf + gb < leg.bestTotalSec) {
-                    leg.bestTotalSec = gf + gb
-                    leg.bestMeetNodeId = node.id
+            // Only allow zero-edge direct overlap when origin & destination are genuinely adjacent (<= 35 m)
+            if (legDist <= 35.0) {
+                for ((node, _) in legStarts) {
+                    val gf = leg.gFwd[node.id] ?: continue
+                    val gb = leg.gBwd[node.id] ?: continue
+                    if (gf + gb < leg.bestTotalSec) {
+                        leg.bestTotalSec = gf + gb
+                        leg.bestMeetNodeId = node.id
+                        leg.bestMeetFwdEdge = null
+                        leg.bestMeetBwdEdge = null
+                    }
                 }
             }
             legs.add(leg)
@@ -842,6 +811,18 @@ object FastRouteFinderEngine {
             val lo = min(u, v)
             val hi = max(u, v)
             return lo * 31_000_037L + hi
+        }
+
+        fun drainStaleHead(pq: PriorityQueue<BiSearchEntry>, gMap: HashMap<Long, Double>, closed: HashSet<Long>) {
+            while (pq.isNotEmpty()) {
+                val top = pq.peek() ?: break
+                val curBest = gMap[top.nodeId] ?: Double.MAX_VALUE
+                if (top.nodeId in closed || top.costSec > curBest + 1e-9) {
+                    pq.poll()
+                } else {
+                    break
+                }
+            }
         }
 
         suspend fun flushBatchIfReady(force: Boolean = false) {
@@ -879,10 +860,20 @@ object FastRouteFinderEngine {
 
             for (leg in legs) {
                 if (leg.isDone) continue
+                drainStaleHead(leg.openFwd, leg.gFwd, leg.closedFwd)
+                drainStaleHead(leg.openBwd, leg.gBwd, leg.closedBwd)
+
                 if (leg.bestMeetNodeId != null) {
-                    val minF = leg.openFwd.peek()?.costSec ?: Double.MAX_VALUE
-                    val minB = leg.openBwd.peek()?.costSec ?: Double.MAX_VALUE
-                    if ((minF + minB) >= leg.bestTotalSec || leg.postMeetConfirmPops >= 14) {
+                    // With admissible consistent heuristics h_fwd / h_bwd:
+                    // Any path crossing an unexpanded node u in openFwd has total cost >= f_fwd(u) >= topFwdPrio.
+                    // Symmetrically for openBwd. Once either non-empty frontier's min f >= bestTotalSec
+                    // (or both queues are exhausted), no unexpanded path can beat bestTotalSec!
+                    val topFwdPrio = leg.openFwd.peek()?.priority
+                    val topBwdPrio = leg.openBwd.peek()?.priority
+                    val fwdProvesOptimal = topFwdPrio != null && topFwdPrio >= leg.bestTotalSec - 1e-9
+                    val bwdProvesOptimal = topBwdPrio != null && topBwdPrio >= leg.bestTotalSec - 1e-9
+                    val bothEmpty = topFwdPrio == null && topBwdPrio == null
+                    if (fwdProvesOptimal || bwdProvesOptimal || bothEmpty) {
                         leg.isDone = true
                         continue
                     }
@@ -905,17 +896,20 @@ object FastRouteFinderEngine {
             if (!anyUnmet || chosenLeg == null) break
 
             val leg = chosenLeg
-            if (leg.bestMeetNodeId != null) {
-                leg.postMeetConfirmPops++
-            }
 
             if (chosenForward) {
                 val cur = leg.openFwd.poll() ?: continue
+                val knownBestG = leg.gFwd[cur.nodeId] ?: Double.MAX_VALUE
+                if (cur.costSec > knownBestG + 1e-9) continue
                 if (!leg.closedFwd.add(cur.nodeId)) continue
                 val uNode = graph.nodes[cur.nodeId] ?: continue
                 val prevEdge = leg.parentFwdEdge[cur.nodeId]
                 val incomingWayId = prevEdge?.wayId ?: 0L
                 val prevNodeId = prevEdge?.fromId ?: 0L
+
+                // Respect car barriers (bollards/gates): allow arriving up to a dead-end barrier,
+                // never transiting through it.
+                if (isDriving && prevEdge != null && cur.nodeId in graph.blockedCarNodeIds) continue
 
                 val outgoing = graph.adjFwd[cur.nodeId] ?: continue
                 for (edge in outgoing) {
@@ -930,11 +924,11 @@ object FastRouteFinderEngine {
                         0.0
                     }
                     val tentative = cur.costSec + edge.travelSeconds + turnPenalty
-                    if (tentative < (leg.gFwd[edge.toId] ?: Double.MAX_VALUE)) {
+
+                    if (edge.toId !in leg.closedFwd && tentative < (leg.gFwd[edge.toId] ?: Double.MAX_VALUE)) {
                         leg.gFwd[edge.toId] = tentative
                         leg.parentFwdEdge[edge.toId] = edge
-                        val dirBias = directionalPriorityPenaltySec(uNode, vNode, leg.endPt, edge.travelSeconds, leg.heurSpeedMps)
-                        val prio = tentative + heuristicSec(vNode, leg.endPt, leg.heurSpeedMps) + dirBias
+                        val prio = tentative + heuristicSec(vNode, leg.endPt)
                         leg.openFwd.add(BiSearchEntry(edge.toId, tentative, prio, edge.wayId))
 
                         if (visitedVisualEdges.add(edgeVisualKey(uNode.id, vNode.id))) {
@@ -952,16 +946,30 @@ object FastRouteFinderEngine {
                             }
                             pendingBatch.add(seg)
                         }
+                    }
 
-                        val revCost = leg.gBwd[edge.toId]
-                        if (revCost != null) {
-                            val bwdNextEdge = leg.parentBwdEdge[edge.toId]
-                            val meetingAllowed = !isDriving || bwdNextEdge == null ||
-                                graph.isTurnAllowed(edge.wayId, edge.toId, bwdNextEdge.wayId)
-                            val totalCandidate = tentative + revCost
-                            if (meetingAllowed && totalCandidate < leg.bestTotalSec) {
+                    // Test meeting even if edge.toId was already seen in backward search
+                    val revCost = leg.gBwd[edge.toId]
+                    if (revCost != null) {
+                        val bwdNextEdge = leg.parentBwdEdge[edge.toId]
+                        val blockedThroughBarrier = isDriving && bwdNextEdge != null && edge.toId in graph.blockedCarNodeIds
+                        val isImmediateUTurn = isDriving && bwdNextEdge != null &&
+                            edge.fromId == bwdNextEdge.toId && edge.wayId == bwdNextEdge.wayId
+                        val meetingAllowed = !blockedThroughBarrier && !isImmediateUTurn &&
+                            (!isDriving || bwdNextEdge == null ||
+                                graph.isTurnAllowed(edge.wayId, edge.toId, bwdNextEdge.wayId))
+                        if (meetingAllowed) {
+                            val meetTurnPenalty = if (isDriving && bwdNextEdge != null && edge.wayId != bwdNextEdge.wayId) {
+                                computeDrivingTurnPenaltySec(graph, edge, bwdNextEdge)
+                            } else {
+                                0.0
+                            }
+                            val totalCandidate = tentative + revCost + meetTurnPenalty
+                            if (totalCandidate < leg.bestTotalSec) {
                                 leg.bestTotalSec = totalCandidate
                                 leg.bestMeetNodeId = edge.toId
+                                leg.bestMeetFwdEdge = edge
+                                leg.bestMeetBwdEdge = bwdNextEdge
                                 liveBuffer?.addMeetingPoint(NavLatLng(vNode.lat, vNode.lng))
                             }
                         }
@@ -969,11 +977,15 @@ object FastRouteFinderEngine {
                 }
             } else {
                 val cur = leg.openBwd.poll() ?: continue
+                val knownBestG = leg.gBwd[cur.nodeId] ?: Double.MAX_VALUE
+                if (cur.costSec > knownBestG + 1e-9) continue
                 if (!leg.closedBwd.add(cur.nodeId)) continue
                 val vNode = graph.nodes[cur.nodeId] ?: continue
                 val nextEdge = leg.parentBwdEdge[cur.nodeId]
                 val outgoingWayId = nextEdge?.wayId ?: 0L
                 val nextNodeId = nextEdge?.toId ?: 0L
+
+                if (isDriving && nextEdge != null && cur.nodeId in graph.blockedCarNodeIds) continue
 
                 val incoming = graph.adjRev[cur.nodeId] ?: continue
                 for (edge in incoming) {
@@ -988,11 +1000,11 @@ object FastRouteFinderEngine {
                         0.0
                     }
                     val tentative = cur.costSec + edge.travelSeconds + turnPenalty
-                    if (tentative < (leg.gBwd[edge.fromId] ?: Double.MAX_VALUE)) {
+
+                    if (edge.fromId !in leg.closedBwd && tentative < (leg.gBwd[edge.fromId] ?: Double.MAX_VALUE)) {
                         leg.gBwd[edge.fromId] = tentative
                         leg.parentBwdEdge[edge.fromId] = edge
-                        val dirBias = directionalPriorityPenaltySec(vNode, uNode, leg.startPt, edge.travelSeconds, leg.heurSpeedMps)
-                        val prio = tentative + heuristicSec(uNode, leg.startPt, leg.heurSpeedMps) + dirBias
+                        val prio = tentative + heuristicSec(uNode, leg.startPt)
                         leg.openBwd.add(BiSearchEntry(edge.fromId, tentative, prio, edge.wayId))
 
                         if (visitedVisualEdges.add(edgeVisualKey(vNode.id, uNode.id))) {
@@ -1010,16 +1022,29 @@ object FastRouteFinderEngine {
                             }
                             pendingBatch.add(seg)
                         }
+                    }
 
-                        val fwdCost = leg.gFwd[edge.fromId]
-                        if (fwdCost != null) {
-                            val fwdPrevEdge = leg.parentFwdEdge[edge.fromId]
-                            val meetingAllowed = !isDriving || fwdPrevEdge == null ||
-                                graph.isTurnAllowed(fwdPrevEdge.wayId, edge.fromId, edge.wayId)
-                            val totalCandidate = fwdCost + tentative
-                            if (meetingAllowed && totalCandidate < leg.bestTotalSec) {
+                    val fwdCost = leg.gFwd[edge.fromId]
+                    if (fwdCost != null) {
+                        val fwdPrevEdge = leg.parentFwdEdge[edge.fromId]
+                        val blockedThroughBarrier = isDriving && fwdPrevEdge != null && edge.fromId in graph.blockedCarNodeIds
+                        val isImmediateUTurn = isDriving && fwdPrevEdge != null &&
+                            fwdPrevEdge.fromId == edge.toId && fwdPrevEdge.wayId == edge.wayId
+                        val meetingAllowed = !blockedThroughBarrier && !isImmediateUTurn &&
+                            (!isDriving || fwdPrevEdge == null ||
+                                graph.isTurnAllowed(fwdPrevEdge.wayId, edge.fromId, edge.wayId))
+                        if (meetingAllowed) {
+                            val meetTurnPenalty = if (isDriving && fwdPrevEdge != null && fwdPrevEdge.wayId != edge.wayId) {
+                                computeDrivingTurnPenaltySec(graph, fwdPrevEdge, edge)
+                            } else {
+                                0.0
+                            }
+                            val totalCandidate = fwdCost + tentative + meetTurnPenalty
+                            if (totalCandidate < leg.bestTotalSec) {
                                 leg.bestTotalSec = totalCandidate
                                 leg.bestMeetNodeId = edge.fromId
+                                leg.bestMeetFwdEdge = fwdPrevEdge
+                                leg.bestMeetBwdEdge = edge
                                 liveBuffer?.addMeetingPoint(NavLatLng(uNode.lat, uNode.lng))
                             }
                         }
@@ -1032,13 +1057,99 @@ object FastRouteFinderEngine {
 
         flushBatchIfReady(force = true)
 
-        // HARD GUARANTEE: NEVER highlight the quickest route unless EVERY single leg physically met!
-        if (legs.any { it.bestMeetNodeId == null }) return null
+        // If any multi-hub leg failed (e.g. a hub snapped to an unreachable carriageway), retry
+        // directly from origin -> destination without intermediate forced hubs!
+        if (legs.any { it.bestMeetNodeId == null }) {
+            if (waypoints.size > 2 && !isPreviewPhase) {
+                liveBuffer?.clearMeetingPoints()
+                return runMultiHubLiveStreetSearch(
+                    graph = graph,
+                    waypoints = listOf(origin, destination),
+                    destinationTitle = destinationTitle,
+                    isGreek = isGreek,
+                    snapRadiusMeters = snapRadiusMeters,
+                    originHeadingDegrees = originHeadingDegrees,
+                    liveBuffer = liveBuffer,
+                    onLiveUpdate = onLiveUpdate,
+                    allowPartialSingleSide = allowPartialSingleSide,
+                    preemptWhenAnyReady = preemptWhenAnyReady,
+                    isPreviewPhase = false,
+                    previewCapPerFront = previewCapPerFront
+                )
+            }
+            return null
+        }
 
         val primaryMeetId = legs[legs.size / 2].bestMeetNodeId ?: return null
         val primaryMeetNode = graph.nodes[primaryMeetId] ?: return null
 
-        if (liveBuffer != null) {
+        // Reconstruct and concatenate exact OSM directed edges across every contiguous leg using
+        // snapshotted meeting edges so parent maps can never emit an illegal turn at a meeting node.
+        val fullEdges = ArrayList<OsmDirectedEdge>(256)
+        var totalBestSec = 0.0
+        var hubJunctionIllegal = false
+        for (leg in legs) {
+            if (leg.bestMeetNodeId == null) return null
+            totalBestSec += leg.bestTotalSec
+
+            val fwdEdges = ArrayList<OsmDirectedEdge>(128)
+            var fwdEdgeCursor: OsmDirectedEdge? = leg.bestMeetFwdEdge
+            var guard = 0
+            while (fwdEdgeCursor != null && guard < 15_000) {
+                fwdEdges.add(fwdEdgeCursor)
+                fwdEdgeCursor = leg.parentFwdEdge[fwdEdgeCursor.fromId]
+                guard++
+            }
+            fwdEdges.reverse()
+
+            val bwdEdges = ArrayList<OsmDirectedEdge>(128)
+            var bwdEdgeCursor: OsmDirectedEdge? = leg.bestMeetBwdEdge
+            guard = 0
+            while (bwdEdgeCursor != null && guard < 15_000) {
+                bwdEdges.add(bwdEdgeCursor)
+                bwdEdgeCursor = leg.parentBwdEdge[bwdEdgeCursor.toId]
+                guard++
+            }
+
+            // Validate driving legality & no U-turn across relay hub boundary
+            val prevLast = fullEdges.lastOrNull()
+            val nextFirst = fwdEdges.firstOrNull() ?: bwdEdges.firstOrNull()
+            if (isDriving && prevLast != null && nextFirst != null) {
+                val junctionNode = prevLast.toId
+                val isUTurnAtHub = prevLast.fromId == nextFirst.toId && prevLast.wayId == nextFirst.wayId
+                val allowedAtHub = !isUTurnAtHub && graph.isTurnAllowed(prevLast.wayId, junctionNode, nextFirst.wayId)
+                if (!allowedAtHub) {
+                    hubJunctionIllegal = true
+                    break
+                }
+                if (prevLast.wayId != nextFirst.wayId) {
+                    totalBestSec += computeDrivingTurnPenaltySec(graph, prevLast, nextFirst)
+                }
+            }
+
+            fullEdges.addAll(fwdEdges)
+            fullEdges.addAll(bwdEdges)
+        }
+
+        if (hubJunctionIllegal && waypoints.size > 2 && !isPreviewPhase) {
+            liveBuffer?.clearMeetingPoints()
+            return runMultiHubLiveStreetSearch(
+                graph = graph,
+                waypoints = listOf(origin, destination),
+                destinationTitle = destinationTitle,
+                isGreek = isGreek,
+                snapRadiusMeters = snapRadiusMeters,
+                originHeadingDegrees = originHeadingDegrees,
+                liveBuffer = liveBuffer,
+                onLiveUpdate = onLiveUpdate,
+                allowPartialSingleSide = allowPartialSingleSide,
+                preemptWhenAnyReady = preemptWhenAnyReady,
+                isPreviewPhase = false,
+                previewCapPerFront = previewCapPerFront
+            )
+        }
+
+        if (liveBuffer != null && !isPreviewPhase) {
             for (leg in legs) {
                 val mid = leg.bestMeetNodeId ?: continue
                 graph.nodes[mid]?.let { mn ->
@@ -1047,49 +1158,21 @@ object FastRouteFinderEngine {
             }
             liveBuffer.meetingPoint = NavLatLng(primaryMeetNode.lat, primaryMeetNode.lng)
             onLiveUpdate?.invoke()
-            // Crisp visual beat so the user clearly witnesses ALL blue road webs completely connected
-            // across the entire route BEFORE the emerald-green quickest route begins tracing!
             delay(280L)
-        }
-
-        // Reconstruct and concatenate exact OSM directed edges across every contiguous leg
-        val fullEdges = ArrayList<OsmDirectedEdge>(256)
-        var totalBestSec = 0.0
-        for (leg in legs) {
-            val meetId = leg.bestMeetNodeId ?: return null
-            totalBestSec += leg.bestTotalSec
-
-            val fwdEdges = ArrayList<OsmDirectedEdge>(128)
-            var cursor: Long? = meetId
-            var guard = 0
-            while (cursor != null && guard < 15_000) {
-                val e = leg.parentFwdEdge[cursor] ?: break
-                fwdEdges.add(e)
-                cursor = e.fromId
-                guard++
-            }
-            fwdEdges.reverse()
-
-            val bwdEdges = ArrayList<OsmDirectedEdge>(128)
-            cursor = meetId
-            guard = 0
-            while (cursor != null && guard < 15_000) {
-                val e = leg.parentBwdEdge[cursor] ?: break
-                bwdEdges.add(e)
-                cursor = e.toId
-                guard++
-            }
-
-            fullEdges.addAll(fwdEdges)
-            fullEdges.addAll(bwdEdges)
         }
 
         val polyline = ArrayList<NavLatLng>(fullEdges.size + 4)
         polyline.add(origin)
+        var originConnectorInserted = false
+        var originConnectorDistM = 0.0
+        var destConnectorDistM = 0.0
         if (fullEdges.isNotEmpty()) {
             graph.nodes[fullEdges.first().fromId]?.let { n0 ->
-                if (NavGeoMath.haversineMeters(origin.lat, origin.lng, n0.lat, n0.lng) > 3.0) {
+                val d0 = NavGeoMath.haversineMeters(origin.lat, origin.lng, n0.lat, n0.lng)
+                if (d0 > 3.0) {
                     polyline.add(NavLatLng(n0.lat, n0.lng))
+                    originConnectorInserted = true
+                    originConnectorDistM = d0
                 }
             }
             for (e in fullEdges) {
@@ -1100,8 +1183,10 @@ object FastRouteFinderEngine {
         } else {
             polyline.add(NavLatLng(primaryMeetNode.lat, primaryMeetNode.lng))
         }
-        if (NavGeoMath.haversineMeters(polyline.last().lat, polyline.last().lng, destination.lat, destination.lng) > 3.0) {
+        val dLast = NavGeoMath.haversineMeters(polyline.last().lat, polyline.last().lng, destination.lat, destination.lng)
+        if (dLast > 3.0) {
             polyline.add(destination)
+            destConnectorDistM = dLast
         }
 
         if (polyline.size < 2) return null
@@ -1116,6 +1201,10 @@ object FastRouteFinderEngine {
             graph = graph,
             edges = fullEdges,
             polyline = polyline,
+            originConnectorInserted = originConnectorInserted,
+            originConnectorDistM = originConnectorDistM,
+            destConnectorDistM = destConnectorDistM,
+            snapSpeedMps = snapSpeedMps,
             destinationTitle = destinationTitle,
             totalDistMeters = totalDist,
             totalDurationSec = totalDuration,
@@ -1147,20 +1236,26 @@ object FastRouteFinderEngine {
         target: NavLatLng,
         requireOutgoing: Boolean,
         maxRadiusMeters: Double,
-        maxCount: Int
+        maxCount: Int,
+        preferredHeadingDegrees: Float? = null
     ): List<Pair<OsmGraphNode, Double>> {
         data class SnapCandidate(
             val node: OsmGraphNode,
             val distM: Double,
             val wayId: Long,
-            val isMinorStub: Boolean
+            val isMinorStub: Boolean,
+            val headingPenaltyM: Double
         )
 
         val candidates = ArrayList<SnapCandidate>(48)
-        val approxDegLimit = (maxRadiusMeters / 111_000.0) * 1.45
+        val cosLat = cos(Math.toRadians(target.lat)).coerceAtLeast(0.1)
+        val approxDegLatLimit = (maxRadiusMeters / 111_000.0) * 1.45
+        val approxDegLngLimit = approxDegLatLimit / cosLat
         val fallbackMaxDist = max(2_000.0, maxRadiusMeters * 2.5)
-        val fallbackDegLimit = (fallbackMaxDist / 111_000.0) * 1.45
+        val fallbackDegLatLimit = (fallbackMaxDist / 111_000.0) * 1.45
+        val fallbackDegLngLimit = fallbackDegLatLimit / cosLat
         var fallbackBest: Pair<OsmGraphNode, Double>? = null
+        val validHeading = preferredHeadingDegrees?.takeIf { it.isFinite() }
 
         for (node in graph.nodes.values) {
             val edges = if (requireOutgoing) graph.adjFwd[node.id] else graph.adjRev[node.id]
@@ -1168,8 +1263,8 @@ object FastRouteFinderEngine {
 
             val dLat = abs(node.lat - target.lat)
             val dLng = abs(node.lng - target.lng)
-            if (dLat > approxDegLimit || dLng > approxDegLimit * 1.5) {
-                if (dLat <= fallbackDegLimit && dLng <= fallbackDegLimit * 1.5) {
+            if (dLat > approxDegLatLimit || dLng > approxDegLngLimit) {
+                if (dLat <= fallbackDegLatLimit && dLng <= fallbackDegLngLimit) {
                     val d = NavGeoMath.haversineMeters(target.lat, target.lng, node.lat, node.lng)
                     if (d <= fallbackMaxDist && (fallbackBest == null || d < fallbackBest.second)) {
                         fallbackBest = node to d
@@ -1179,9 +1274,29 @@ object FastRouteFinderEngine {
             }
             val dist = NavGeoMath.haversineMeters(target.lat, target.lng, node.lat, node.lng)
             if (dist <= maxRadiusMeters) {
-                val firstEdge = edges[0]
-                val isMinor = firstEdge.highway == "service" || firstEdge.highway == "steps" || firstEdge.highway == "track"
-                candidates.add(SnapCandidate(node, dist, firstEdge.wayId, isMinor))
+                // Inspect ALL incident edges instead of only edges[0] so intersections with a minor
+                // service spur aren't misclassified as minor stubs.
+                val nonMinorEdge = edges.firstOrNull {
+                    it.highway != "service" && it.highway != "steps" && it.highway != "track"
+                }
+                val bestEdge = nonMinorEdge ?: edges[0]
+                val isMinor = nonMinorEdge == null
+                var headingPenalty = 0.0
+                if (validHeading != null && requireOutgoing) {
+                    var minAngleDiff = 180f
+                    for (e in edges) {
+                        val toN = graph.nodes[e.toId] ?: continue
+                        val b = NavGeoMath.bearingDegrees(node.lat, node.lng, toN.lat, toN.lng)
+                        val diff = abs(signedAngleDeltaDegrees(validHeading, b))
+                        if (diff < minAngleDiff) minAngleDiff = diff
+                    }
+                    if (minAngleDiff > 105f) {
+                        headingPenalty = 55.0
+                    } else if (minAngleDiff > 65f) {
+                        headingPenalty = 18.0
+                    }
+                }
+                candidates.add(SnapCandidate(node, dist, bestEdge.wayId, isMinor, headingPenalty))
             } else if (dist <= fallbackMaxDist && (fallbackBest == null || dist < fallbackBest.second)) {
                 fallbackBest = node to dist
             }
@@ -1195,9 +1310,7 @@ object FastRouteFinderEngine {
             }
         }
 
-        // Sort so nearby main connected streets rank ahead of isolated parking-lot service aisles,
-        // then pick across DISTINCT ways so neither origin nor destination gets trapped in a dead end!
-        candidates.sortBy { it.distM + if (it.isMinorStub) 45.0 else 0.0 }
+        candidates.sortBy { it.distM + (if (it.isMinorStub) 45.0 else 0.0) + it.headingPenaltyM }
         val minDist = candidates.minOf { it.distM }
         val threshold = minDist + max(135.0, maxRadiusMeters * 0.35)
         val selected = ArrayList<Pair<OsmGraphNode, Double>>(maxCount)
@@ -1205,7 +1318,7 @@ object FastRouteFinderEngine {
 
         for (c in candidates) {
             if (selected.size >= maxCount) break
-            if (c.distM > threshold && selected.isNotEmpty()) break
+            if (c.distM > threshold && selected.isNotEmpty()) continue
             if (usedWays.add(c.wayId)) {
                 selected.add(c.node to c.distM)
             }
@@ -1248,6 +1361,10 @@ object FastRouteFinderEngine {
         graph: OsmRoutableGraph,
         edges: List<OsmDirectedEdge>,
         polyline: List<NavLatLng>,
+        originConnectorInserted: Boolean,
+        originConnectorDistM: Double,
+        destConnectorDistM: Double,
+        snapSpeedMps: Double,
         destinationTitle: String,
         totalDistMeters: Double,
         totalDurationSec: Double,
@@ -1277,7 +1394,7 @@ object FastRouteFinderEngine {
         }
 
         val steps = ArrayList<NavStep>(24)
-        val offsetToEdgeIdx = if (polyline.size > edges.size + 1) 1 else 0
+        val offsetToEdgeIdx = if (originConnectorInserted) 1 else 0
 
         var currentStepType = NavManeuverType.DEPART
         var currentStepStreet = edges.first().streetName
@@ -1311,8 +1428,8 @@ object FastRouteFinderEngine {
         for (i in edges.indices) {
             val e = edges[i]
             if (i == 0) {
-                accDist = e.lengthMeters
-                accDur = e.travelSeconds
+                accDist = originConnectorDistM + e.lengthMeters
+                accDur = (originConnectorDistM / snapSpeedMps) + e.travelSeconds
                 inRoundabout = e.isRoundabout
                 continue
             }
@@ -1348,7 +1465,8 @@ object FastRouteFinderEngine {
             if (e.isRoundabout && !prev.isRoundabout) {
                 flushCurrentStep()
                 inRoundabout = true
-                roundaboutExitsPassed = 1
+                // Start at 0 so counting each exit node (including the taken exit) produces 1-based exit numbers
+                roundaboutExitsPassed = 0
                 currentStepType = NavManeuverType.ROUNDABOUT
                 currentStepStreet = e.streetName
                 currentStepStartPolyIdx = polyIdx
@@ -1366,7 +1484,9 @@ object FastRouteFinderEngine {
                 0f
             }
             val absDelta = abs(delta)
-            val isRealIntersection = (graph.adjFwd[e.fromId]?.size ?: 0) >= 2
+            // Exclude back-edge to prev.fromId so two-way street curves aren't mistaken for intersections
+            val forwardChoices = graph.adjFwd[e.fromId]?.count { it.toId != prev.fromId } ?: 0
+            val isRealIntersection = forwardChoices >= 2
             val streetChanged = e.streetName.isNotBlank() &&
                 currentStepStreet.isNotBlank() &&
                 !e.streetName.equals(currentStepStreet, ignoreCase = true)
@@ -1374,7 +1494,7 @@ object FastRouteFinderEngine {
             val shouldCreateTurn = when {
                 absDelta >= 44f && isRealIntersection -> true
                 absDelta >= 28f && streetChanged && accDist >= 18.0 -> true
-                absDelta >= 68f && accDist >= 12.0 -> true
+                absDelta >= 68f && (e.wayId != prev.wayId || absDelta >= 125f) && accDist >= 12.0 -> true
                 else -> false
             }
 
@@ -1404,6 +1524,10 @@ object FastRouteFinderEngine {
             }
         }
 
+        if (destConnectorDistM > 0.0) {
+            accDist += destConnectorDistM
+            accDur += destConnectorDistM / snapSpeedMps
+        }
         flushCurrentStep()
 
         steps.add(
@@ -1424,7 +1548,7 @@ object FastRouteFinderEngine {
     // HIGHWAY-RULE VERIFICATION & REAL-ROAD OSRM FALLBACK
     // ---------------------------------------------------------------------------------------------
 
-    private data class OsrmParsedResult(
+    internal data class OsrmParsedResult(
         val polylinePoints: List<NavLatLng>,
         val alternativePolylines: List<List<NavLatLng>>,
         val steps: List<NavStep>,
@@ -1529,13 +1653,13 @@ object FastRouteFinderEngine {
         destination: NavLatLng,
         travelMode: NavTravelMode,
         isGreek: Boolean,
-        originHeadingDegrees: Float?
+        originHeadingDegrees: Float?,
+        connRef: AtomicReference<HttpURLConnection?>? = null
     ): OsrmParsedResult? {
+        // Note: router.project-osrm.org only hosts the car profile even on /foot URLs,
+        // so walking mode exclusively uses the genuine pedestrian OSRM instance.
         val baseUrls = if (travelMode == NavTravelMode.WALKING) {
-            listOf(
-                "https://routing.openstreetmap.de/routed-foot/route/v1/foot",
-                "https://router.project-osrm.org/route/v1/foot"
-            )
+            listOf("https://routing.openstreetmap.de/routed-foot/route/v1/foot")
         } else {
             listOf(
                 "https://routing.openstreetmap.de/routed-car/route/v1/driving",
@@ -1543,7 +1667,7 @@ object FastRouteFinderEngine {
             )
         }
         for (baseUrl in baseUrls) {
-            val result = executeOsrmRequest(baseUrl, origin, destination, travelMode, isGreek, originHeadingDegrees)
+            val result = executeOsrmRequest(baseUrl, origin, destination, travelMode, isGreek, originHeadingDegrees, connRef)
             if (result != null) return result
         }
         return null
@@ -1555,7 +1679,8 @@ object FastRouteFinderEngine {
         destination: NavLatLng,
         travelMode: NavTravelMode,
         isGreek: Boolean,
-        originHeadingDegrees: Float?
+        originHeadingDegrees: Float?,
+        connRef: AtomicReference<HttpURLConnection?>? = null
     ): OsrmParsedResult? {
         var conn: HttpURLConnection? = null
         return try {
@@ -1586,24 +1711,29 @@ object FastRouteFinderEngine {
                 setRequestProperty("User-Agent", "PixelParkingNav/1.2")
                 setRequestProperty("Accept", "application/json")
             }
+            connRef?.set(conn)
             if (conn.responseCode != HttpURLConnection.HTTP_OK) {
                 if (bearingsParam.isNotEmpty()) {
+                    connRef?.compareAndSet(conn, null)
                     conn.disconnect()
-                    return executeOsrmRequest(baseUrl, origin, destination, travelMode, isGreek, null)
+                    return executeOsrmRequest(baseUrl, origin, destination, travelMode, isGreek, null, connRef)
                 }
                 return null
             }
             val body = BufferedReader(InputStreamReader(conn.inputStream)).use { it.readText() }
             parseOsrmJson(body, travelMode, isGreek)
+        } catch (e: CancellationException) {
+            throw e
         } catch (e: Exception) {
             Log.w(TAG, "OSRM request failed on $baseUrl: ${e.message}")
             null
         } finally {
+            connRef?.compareAndSet(conn, null)
             conn?.disconnect()
         }
     }
 
-    private fun parseOsrmJson(
+    internal fun parseOsrmJson(
         jsonBody: String,
         travelMode: NavTravelMode,
         isGreek: Boolean
@@ -1613,39 +1743,57 @@ object FastRouteFinderEngine {
         val routes = root.optJSONArray("routes") ?: return null
         if (routes.length() == 0) return null
 
-        var bestIdx = 0
+        var bestIdx = -1
         var bestDur = Double.MAX_VALUE
+        var bestRawDur = 0.0
         val polylines = ArrayList<List<NavLatLng>>(routes.length())
         for (i in 0 until routes.length()) {
             val rObj = routes.getJSONObject(i)
             val poly = parseGeoJsonLine(rObj.optJSONObject("geometry"))
             polylines.add(poly)
             if (poly.size < 2) continue
-            val dist = rObj.optDouble("distance", 0.0)
-            val rawDur = rObj.optDouble("duration", Double.MAX_VALUE)
+            val rawDist = rObj.optDouble("distance", Double.NaN)
+            val dist = if (rawDist.isFinite() && rawDist >= 0.0) rawDist else polylineLengthMeters(poly)
+            val rawDurField = rObj.optDouble("duration", Double.NaN)
+            val rawDur = if (rawDurField.isFinite() && rawDurField > 0.0) {
+                rawDurField
+            } else {
+                dist / travelMode.avgSpeedMetersPerSec.coerceAtLeast(1.0)
+            }
             val dur = if (travelMode == NavTravelMode.WALKING) {
                 max(rawDur, dist / NavTravelMode.WALKING.avgSpeedMetersPerSec)
             } else {
                 max(rawDur, 10.0)
             }
-            if (dur < bestDur) {
+            if (bestIdx == -1 || dur < bestDur) {
                 bestDur = dur
+                bestRawDur = rawDur
                 bestIdx = i
             }
         }
+        if (bestIdx < 0) return null
         val primaryPolyline = polylines.getOrNull(bestIdx) ?: return null
         if (primaryPolyline.size < 2) return null
 
         val bestRoute = routes.getJSONObject(bestIdx)
-        val totalDist = bestRoute.optDouble("distance", polylineLengthMeters(primaryPolyline))
+        val rawBestDist = bestRoute.optDouble("distance", Double.NaN)
+        val totalDist = if (rawBestDist.isFinite() && rawBestDist >= 0.0) rawBestDist else polylineLengthMeters(primaryPolyline)
+        val safeBestDur = if (bestDur.isFinite() && bestDur < Double.MAX_VALUE) {
+            bestDur
+        } else {
+            totalDist / travelMode.avgSpeedMetersPerSec.coerceAtLeast(1.0)
+        }
+        val durScale = if (bestRawDur > 1.0 && safeBestDur > bestRawDur) safeBestDur / bestRawDur else 1.0
         val altPolylines = polylines.filterIndexed { idx, p -> idx != bestIdx && p.size >= 2 }
 
+        val cumDist = NavGeoMath.cumulativeDistances(primaryPolyline)
         val parsedSteps = mutableListOf<NavStep>()
         val legs = bestRoute.optJSONArray("legs")
         if (legs != null && legs.length() > 0) {
             val stepsArr = legs.getJSONObject(0).optJSONArray("steps")
             if (stepsArr != null) {
                 var searchStartIdx = 0
+                var prevStepDist = 0.0
                 for (s in 0 until stepsArr.length()) {
                     val stepObj = stepsArr.getJSONObject(s)
                     val maneuver = stepObj.optJSONObject("maneuver") ?: continue
@@ -1659,12 +1807,23 @@ object FastRouteFinderEngine {
                         primaryPolyline[searchStartIdx.coerceAtMost(primaryPolyline.lastIndex)]
                     }
                     val streetName = stepObj.optString("name", "").trim()
-                    val stepDist = stepObj.optDouble("distance", 0.0)
-                    val stepDur = stepObj.optDouble("duration", 0.0)
+                    val stepDist = stepObj.optDouble("distance", 0.0).let { if (it.isFinite() && it >= 0.0) it else 0.0 }
+                    val stepDur = stepObj.optDouble("duration", 0.0).let { if (it.isFinite() && it >= 0.0) it * durScale else 0.0 }
                     val maneuverType = mapOsrmManeuver(type, modifier)
                     val instruction = buildLocalizedInstruction(maneuverType, streetName, exitNum, isGreek)
-                    val matchedIdx = findNearestPolylineIndexForward(primaryPolyline, mPoint, searchStartIdx)
+                    val matchedIdx = if (s == stepsArr.length() - 1 && maneuverType == NavManeuverType.ARRIVE) {
+                        primaryPolyline.lastIndex
+                    } else {
+                        findNearestPolylineIndexForward(
+                            polyline = primaryPolyline,
+                            cumDist = cumDist,
+                            target = mPoint,
+                            startFrom = searchStartIdx,
+                            expectedAdvanceMeters = prevStepDist
+                        )
+                    }
                     searchStartIdx = matchedIdx
+                    prevStepDist = stepDist
 
                     parsedSteps.add(
                         NavStep(
@@ -1686,7 +1845,7 @@ object FastRouteFinderEngine {
             alternativePolylines = altPolylines,
             steps = parsedSteps,
             distanceMeters = totalDist,
-            durationSeconds = bestDur
+            durationSeconds = safeBestDur
         )
     }
 
@@ -1708,19 +1867,31 @@ object FastRouteFinderEngine {
 
     private fun findNearestPolylineIndexForward(
         polyline: List<NavLatLng>,
+        cumDist: DoubleArray,
         target: NavLatLng,
-        startFrom: Int
+        startFrom: Int,
+        expectedAdvanceMeters: Double
     ): Int {
-        var bestIdx = startFrom.coerceIn(0, polyline.lastIndex)
-        var bestDist = Double.MAX_VALUE
-        for (i in bestIdx..polyline.lastIndex) {
+        val startIdx = startFrom.coerceIn(0, polyline.lastIndex)
+        val startCum = cumDist.getOrElse(startIdx) { 0.0 }
+        val maxSearchCum = startCum + max(expectedAdvanceMeters * 1.45 + 120.0, 220.0)
+        var bestIdx = startIdx
+        var bestDistM = Double.MAX_VALUE
+        var foundCloseMatch = false
+
+        for (i in startIdx..polyline.lastIndex) {
             val p = polyline[i]
-            val dLat = p.lat - target.lat
-            val dLng = p.lng - target.lng
-            val dSq = dLat * dLat + dLng * dLng
-            if (dSq < bestDist) {
-                bestDist = dSq
+            val dM = NavGeoMath.haversineMeters(p.lat, p.lng, target.lat, target.lng)
+            if (dM < bestDistM) {
+                bestDistM = dM
                 bestIdx = i
+                if (dM <= 18.0) foundCloseMatch = true
+            } else if (foundCloseMatch && dM > bestDistM + 35.0) {
+                // Stop at the first close local minimum so looping/self-crossing routes never jump ahead
+                break
+            }
+            if (foundCloseMatch && i < cumDist.size && cumDist[i] > maxSearchCum) {
+                break
             }
         }
         return bestIdx

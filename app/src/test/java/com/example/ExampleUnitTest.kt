@@ -1759,6 +1759,589 @@ class ExampleUnitTest {
         // Consistent timer default reminders across ViewModel and AlarmReceiver
         assertEquals("60,30,15", com.example.receiver.ParkingTimerAlarmReceiver.DEFAULT_TIMER_REMINDERS)
     }
+
+    @Test
+    fun testOsmCoordHashAndAccessPrecedence() {
+        // Quadrant uniqueness across Equator and Prime Meridian
+        val ne = com.example.navigation.OsmStreetGraphEngine.coordHashNodeId(10.0, 5.0)
+        val se = com.example.navigation.OsmStreetGraphEngine.coordHashNodeId(-10.0, 5.0)
+        val nw = com.example.navigation.OsmStreetGraphEngine.coordHashNodeId(10.0, -5.0)
+        val sw = com.example.navigation.OsmStreetGraphEngine.coordHashNodeId(-10.0, -5.0)
+        assertEquals("All 4 hemisphere-mirror coordinates must produce distinct node IDs", 4, setOf(ne, se, nw, sw).size)
+
+        fun rawWay(
+            highway: String = "residential",
+            access: String = "",
+            motorVehicle: String = "",
+            vehicle: String = "",
+            foot: String = ""
+        ) = com.example.navigation.OsmRawWay(
+            id = 1L,
+            nodeIds = longArrayOf(1L, 2L),
+            lats = doubleArrayOf(39.66, 39.67),
+            lngs = doubleArrayOf(20.85, 20.85),
+            name = "Test St",
+            nameEl = "",
+            highway = highway,
+            oneway = "",
+            junction = "",
+            maxspeedKmh = null,
+            access = access,
+            motorVehicle = motorVehicle,
+            vehicle = vehicle,
+            foot = foot,
+            sidewalk = "",
+            service = ""
+        )
+
+        // Specific motor_vehicle=yes overrides broader vehicle=no
+        assertTrue(
+            com.example.navigation.OsmStreetGraphEngine.isWayAllowedForMode(
+                rawWay(vehicle = "no", motorVehicle = "yes"),
+                com.example.navigation.NavTravelMode.DRIVING
+            )
+        )
+        // Specific motor_vehicle=no overrides broader access=yes
+        assertFalse(
+            com.example.navigation.OsmStreetGraphEngine.isWayAllowedForMode(
+                rawWay(access = "yes", motorVehicle = "no"),
+                com.example.navigation.NavTravelMode.DRIVING
+            )
+        )
+        // Destination-only streets must not be used for general driving transit
+        assertFalse(
+            com.example.navigation.OsmStreetGraphEngine.isWayAllowedForMode(
+                rawWay(access = "destination"),
+                com.example.navigation.NavTravelMode.DRIVING
+            )
+        )
+        // Trunk road explicitly tagged foot=designated is walkable
+        assertTrue(
+            com.example.navigation.OsmStreetGraphEngine.isWayAllowedForMode(
+                rawWay(highway = "trunk", foot = "designated"),
+                com.example.navigation.NavTravelMode.WALKING
+            )
+        )
+        // Road tagged foot=use_sidepath must be rejected for walking
+        assertFalse(
+            com.example.navigation.OsmStreetGraphEngine.isWayAllowedForMode(
+                rawWay(highway = "primary", foot = "use_sidepath"),
+                com.example.navigation.NavTravelMode.WALKING
+            )
+        )
+    }
+
+    @Test
+    fun testQuickestRoutePrefersFasterHighwayOverShorterSlowStreet() = kotlinx.coroutines.runBlocking {
+        // Origin (1) at (39.6600, 20.8500) -> Dest (4) at (39.6600, 20.8700) (~1.71 km east)
+        // Direct slow alley: 1 -> 2 -> 4 (~1.71 km @ 20 km/h => ~308 s)
+        // Longer motorway bypass: 1 -> 3 -> 5 -> 4 (~2.3 km @ 100 km/h => ~83 s)
+        val slowAlley = com.example.navigation.OsmRawWay(
+            id = 101L,
+            nodeIds = longArrayOf(1L, 2L, 4L),
+            lats = doubleArrayOf(39.6600, 39.6600, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8600, 20.8700),
+            name = "Slow Alley",
+            nameEl = "",
+            highway = "residential",
+            oneway = "",
+            junction = "",
+            maxspeedKmh = 20.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val fastHighway = com.example.navigation.OsmRawWay(
+            id = 102L,
+            nodeIds = longArrayOf(1L, 3L, 5L, 4L),
+            lats = doubleArrayOf(39.6600, 39.6635, 39.6635, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8550, 20.8650, 20.8700),
+            name = "Fast Highway",
+            nameEl = "",
+            highway = "motorway",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 100.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val dataset = com.example.navigation.OsmRawRoadDataset(
+            south = 39.65,
+            west = 20.84,
+            north = 39.67,
+            east = 20.88,
+            includesPedestrianCorridor = false,
+            ways = listOf(slowAlley, fastHighway),
+            restrictions = emptyList(),
+            fetchedAtMs = System.currentTimeMillis()
+        )
+        val graph = com.example.navigation.OsmStreetGraphEngine.buildRoutableGraph(
+            dataset = dataset,
+            travelMode = com.example.navigation.NavTravelMode.DRIVING,
+            isGreek = false
+        )
+        val route = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = graph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6600, 20.8500),
+                com.example.navigation.NavLatLng(39.6600, 20.8700)
+            ),
+            destinationTitle = "Dest",
+            isGreek = false,
+            snapRadiusMeters = 100.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull("Expected a valid route", route)
+        assertTrue(
+            "Quickest route should choose Fast Highway instead of shorter Slow Alley",
+            route!!.polylinePoints.any { it.lat > 39.6625 }
+        )
+        assertTrue(
+            "Highway duration (${route.totalDurationSeconds}s) should be much faster than 300s Slow Alley",
+            route.totalDurationSeconds < 160.0
+        )
+    }
+
+    @Test
+    fun testTurnRestrictionsAndBollardBarriers() = kotlinx.coroutines.runBlocking {
+        // 1. Turn restriction: incoming way 201 (10->20) has no_left_turn onto way 202 (20->30),
+        // so routing 10 -> 30 must take way 203 (20->40->30).
+        val wIn = com.example.navigation.OsmRawWay(
+            id = 201L,
+            nodeIds = longArrayOf(10L, 20L),
+            lats = doubleArrayOf(39.6600, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8520),
+            name = "West Approach",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val wDirectForbidden = com.example.navigation.OsmRawWay(
+            id = 202L,
+            nodeIds = longArrayOf(20L, 30L),
+            lats = doubleArrayOf(39.6600, 39.6620),
+            lngs = doubleArrayOf(20.8520, 20.8520),
+            name = "Forbidden North",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val wDetour = com.example.navigation.OsmRawWay(
+            id = 203L,
+            nodeIds = longArrayOf(20L, 40L, 30L),
+            lats = doubleArrayOf(39.6600, 39.6600, 39.6620),
+            lngs = doubleArrayOf(20.8520, 20.8540, 20.8520),
+            name = "Legal Detour",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val restrictionDataset = com.example.navigation.OsmRawRoadDataset(
+            south = 39.65,
+            west = 20.84,
+            north = 39.67,
+            east = 20.86,
+            includesPedestrianCorridor = false,
+            ways = listOf(wIn, wDirectForbidden, wDetour),
+            restrictions = listOf(
+                com.example.navigation.OsmTurnRestriction(
+                    fromWayId = 201L,
+                    viaNodeId = 20L,
+                    toWayId = 202L,
+                    isOnlyRestriction = false
+                )
+            ),
+            fetchedAtMs = System.currentTimeMillis()
+        )
+        val restrictionGraph = com.example.navigation.OsmStreetGraphEngine.buildRoutableGraph(
+            dataset = restrictionDataset,
+            travelMode = com.example.navigation.NavTravelMode.DRIVING,
+            isGreek = false
+        )
+        val restrictedRoute = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = restrictionGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6600, 20.8500),
+                com.example.navigation.NavLatLng(39.6620, 20.8520)
+            ),
+            destinationTitle = "Dest",
+            isGreek = false,
+            snapRadiusMeters = 80.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull(restrictedRoute)
+        assertTrue(
+            "Route must obey no_left_turn and detour via node 40 (lng=20.8540)",
+            restrictedRoute!!.polylinePoints.any { it.lng > 20.8535 }
+        )
+
+        // 2. Bollard barrier at node 51: transit 50 -> 51 -> 52 is blocked, so 50 -> 52 detours via 53;
+        //    meanwhile 50 -> 51 (destination AT the barrier dead-end) remains reachable!
+        val wBlocked = com.example.navigation.OsmRawWay(
+            id = 301L,
+            nodeIds = longArrayOf(50L, 51L, 52L),
+            lats = doubleArrayOf(39.6600, 39.6600, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8515, 20.8530),
+            name = "Bollard St",
+            nameEl = "",
+            highway = "residential",
+            oneway = "",
+            junction = "",
+            maxspeedKmh = 40.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val wAround = com.example.navigation.OsmRawWay(
+            id = 302L,
+            nodeIds = longArrayOf(50L, 53L, 52L),
+            lats = doubleArrayOf(39.6600, 39.6620, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8515, 20.8530),
+            name = "Bypass Ave",
+            nameEl = "",
+            highway = "residential",
+            oneway = "",
+            junction = "",
+            maxspeedKmh = 40.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val barrierDataset = com.example.navigation.OsmRawRoadDataset(
+            south = 39.65,
+            west = 20.84,
+            north = 39.67,
+            east = 20.86,
+            includesPedestrianCorridor = false,
+            ways = listOf(wBlocked, wAround),
+            restrictions = emptyList(),
+            fetchedAtMs = System.currentTimeMillis(),
+            blockedCarNodeIds = setOf(51L)
+        )
+        val barrierGraph = com.example.navigation.OsmStreetGraphEngine.buildRoutableGraph(
+            dataset = barrierDataset,
+            travelMode = com.example.navigation.NavTravelMode.DRIVING,
+            isGreek = false
+        )
+        val transitRoute = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = barrierGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6600, 20.8500),
+                com.example.navigation.NavLatLng(39.6600, 20.8530)
+            ),
+            destinationTitle = "Beyond Bollard",
+            isGreek = false,
+            snapRadiusMeters = 60.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull(transitRoute)
+        assertTrue(
+            "Transit past bollard node 51 must detour via Bypass Ave (lat=39.6620)",
+            transitRoute!!.polylinePoints.any { it.lat > 39.6615 }
+        )
+
+        val deadEndRoute = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = barrierGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6600, 20.8500),
+                com.example.navigation.NavLatLng(39.6600, 20.8515)
+            ),
+            destinationTitle = "At Bollard",
+            isGreek = false,
+            snapRadiusMeters = 60.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull("Dead-end destination at bollard node must still be reachable", deadEndRoute)
+    }
+
+    @Test
+    fun testRoundaboutExitCountAndNoSpuriousCurveTurn() = kotlinx.coroutines.runBlocking {
+        // Counter-clockwise roundabout: S(2) -> E(3) -> N(4) -> W(5) -> S(2)
+        // Approach from South: 1 -> 2
+        // Exit 1 East: 3 -> 6 ("East St")
+        // Exit 2 North: 4 -> 7 ("North St")
+        val approach = com.example.navigation.OsmRawWay(
+            id = 401L,
+            nodeIds = longArrayOf(1L, 2L),
+            lats = doubleArrayOf(39.6580, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8500),
+            name = "South Rd",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val roundabout = com.example.navigation.OsmRawWay(
+            id = 402L,
+            nodeIds = longArrayOf(2L, 3L, 4L, 5L, 2L),
+            lats = doubleArrayOf(39.6600, 39.6604, 39.6608, 39.6604, 39.6600),
+            lngs = doubleArrayOf(20.8500, 20.8505, 20.8500, 20.8495, 20.8500),
+            name = "Central Circle",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "roundabout",
+            maxspeedKmh = 30.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val exit1 = com.example.navigation.OsmRawWay(
+            id = 403L,
+            nodeIds = longArrayOf(3L, 6L),
+            lats = doubleArrayOf(39.6604, 39.6604),
+            lngs = doubleArrayOf(20.8505, 20.8530),
+            name = "East St",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val exit2 = com.example.navigation.OsmRawWay(
+            id = 404L,
+            nodeIds = longArrayOf(4L, 7L),
+            lats = doubleArrayOf(39.6608, 39.6630),
+            lngs = doubleArrayOf(20.8500, 20.8500),
+            name = "North St",
+            nameEl = "",
+            highway = "primary",
+            oneway = "yes",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val rbDataset = com.example.navigation.OsmRawRoadDataset(
+            south = 39.65,
+            west = 20.84,
+            north = 39.67,
+            east = 20.86,
+            includesPedestrianCorridor = false,
+            ways = listOf(approach, roundabout, exit1, exit2),
+            restrictions = emptyList(),
+            fetchedAtMs = System.currentTimeMillis()
+        )
+        val rbGraph = com.example.navigation.OsmStreetGraphEngine.buildRoutableGraph(
+            dataset = rbDataset,
+            travelMode = com.example.navigation.NavTravelMode.DRIVING,
+            isGreek = false
+        )
+
+        val routeExit1 = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = rbGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6580, 20.8500),
+                com.example.navigation.NavLatLng(39.6604, 20.8530)
+            ),
+            destinationTitle = "East Dest",
+            isGreek = false,
+            snapRadiusMeters = 60.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull(routeExit1)
+        val rbStep1 = routeExit1!!.steps.firstOrNull { it.maneuverType == com.example.navigation.NavManeuverType.ROUNDABOUT }
+        assertNotNull("Expected roundabout step for exit 1", rbStep1)
+        assertTrue("Expected exit 1 in '${rbStep1!!.instruction}'", rbStep1.instruction.contains("exit 1"))
+
+        val routeExit2 = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = rbGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6580, 20.8500),
+                com.example.navigation.NavLatLng(39.6630, 20.8500)
+            ),
+            destinationTitle = "North Dest",
+            isGreek = false,
+            snapRadiusMeters = 60.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull(routeExit2)
+        val rbStep2 = routeExit2!!.steps.firstOrNull { it.maneuverType == com.example.navigation.NavManeuverType.ROUNDABOUT }
+        assertNotNull("Expected roundabout step for exit 2", rbStep2)
+        assertTrue("Expected exit 2 in '${rbStep2!!.instruction}'", rbStep2.instruction.contains("exit 2"))
+
+        // Two-way curved road with 90-degree bend and NO side street must not emit a spurious turn
+        val curvedRoad = com.example.navigation.OsmRawWay(
+            id = 501L,
+            nodeIds = longArrayOf(11L, 12L, 13L),
+            lats = doubleArrayOf(39.6600, 39.6620, 39.6620),
+            lngs = doubleArrayOf(20.8500, 20.8500, 20.8520),
+            name = "Scenic Bend Rd",
+            nameEl = "",
+            highway = "secondary",
+            oneway = "",
+            junction = "",
+            maxspeedKmh = 50.0,
+            access = "",
+            motorVehicle = "",
+            vehicle = "",
+            foot = "",
+            sidewalk = "",
+            service = ""
+        )
+        val curveGraph = com.example.navigation.OsmStreetGraphEngine.buildRoutableGraph(
+            dataset = com.example.navigation.OsmRawRoadDataset(
+                south = 39.65,
+                west = 20.84,
+                north = 39.67,
+                east = 20.86,
+                includesPedestrianCorridor = false,
+                ways = listOf(curvedRoad),
+                restrictions = emptyList(),
+                fetchedAtMs = System.currentTimeMillis()
+            ),
+            travelMode = com.example.navigation.NavTravelMode.DRIVING,
+            isGreek = false
+        )
+        val curveRoute = com.example.navigation.FastRouteFinderEngine.runMultiHubLiveStreetSearch(
+            graph = curveGraph,
+            waypoints = listOf(
+                com.example.navigation.NavLatLng(39.6600, 20.8500),
+                com.example.navigation.NavLatLng(39.6620, 20.8520)
+            ),
+            destinationTitle = "Curve End",
+            isGreek = false,
+            snapRadiusMeters = 60.0,
+            liveBuffer = null,
+            onLiveUpdate = null,
+            allowPartialSingleSide = false,
+            preemptWhenAnyReady = emptyList(),
+            isPreviewPhase = false,
+            previewCapPerFront = Int.MAX_VALUE
+        )
+        assertNotNull(curveRoute)
+        assertFalse(
+            "Two-way curve with no side street must not emit a spurious RIGHT/LEFT turn",
+            curveRoute!!.steps.any {
+                it.maneuverType == com.example.navigation.NavManeuverType.RIGHT ||
+                    it.maneuverType == com.example.navigation.NavManeuverType.LEFT
+            }
+        )
+    }
+
+    @Test
+    fun testNavGeoMathFormattingAndCameraOffset() {
+        assertEquals("0 m", com.example.navigation.NavGeoMath.formatNavDistance(0.0, isGreek = false))
+        assertEquals("1.0 km", com.example.navigation.NavGeoMath.formatNavDistance(980.0, isGreek = false))
+        assertEquals("1.0 mi", com.example.navigation.NavGeoMath.formatNavDistance(1609.344, isGreek = false, isImperial = true))
+        assertEquals("1 ώρα και 15 λεπτά", com.example.navigation.NavGeoMath.formatSpokenDuration(4500.0, isGreek = true))
+        assertEquals("1 hour and 1 minute", com.example.navigation.NavGeoMath.formatSpokenDuration(3660.0, isGreek = false))
+
+        // Asymmetric bottom sheet padding must shift camera centerLat south so the route sits higher in the unobstructed top area
+        val pts = listOf(
+            com.example.navigation.NavLatLng(39.65, 20.85),
+            com.example.navigation.NavLatLng(39.67, 20.85)
+        )
+        val symmetric = com.example.navigation.NavGeoMath.computeRouteCameraBounds(
+            points = pts,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            topPaddingPx = 100f,
+            bottomPaddingPx = 100f,
+            horizontalPaddingPx = 48f,
+            cameraCenterYPx = 960f
+        )
+        val asymmetric = com.example.navigation.NavGeoMath.computeRouteCameraBounds(
+            points = pts,
+            viewportWidthPx = 1080f,
+            viewportHeightPx = 1920f,
+            topPaddingPx = 100f,
+            bottomPaddingPx = 600f,
+            horizontalPaddingPx = 48f,
+            cameraCenterYPx = 960f
+        )
+        assertTrue(
+            "Larger bottomPaddingPx must shift camera centerLat south (${asymmetric.first} < ${symmetric.first})",
+            asymmetric.first < symmetric.first
+        )
+    }
 }
 
 

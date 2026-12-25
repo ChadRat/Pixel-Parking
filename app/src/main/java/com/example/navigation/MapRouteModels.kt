@@ -116,6 +116,10 @@ class LiveStreetSearchBuffer {
         private set
 
     @Volatile
+    var generation: Long = 0L
+        private set
+
+    @Volatile
     var meetingPoint: NavLatLng? = null
 
     @Volatile
@@ -130,12 +134,20 @@ class LiveStreetSearchBuffer {
     fun reset() {
         synchronized(lock) {
             count = 0
+            generation++
             seenEdgeKeys.clear()
             meetingPoints = emptyList()
         }
         meetingPoint = null
         relayHubs = emptyList()
         isFetchingRoadNetwork = true
+    }
+
+    fun clearMeetingPoints() {
+        synchronized(lock) {
+            meetingPoints = emptyList()
+        }
+        meetingPoint = null
     }
 
     fun addMeetingPoint(pt: NavLatLng) {
@@ -216,11 +228,13 @@ data class LiveNavigationState(
     val remainingDurationSeconds: Double = 0.0,
     val speedKmh: Int = 0,
     val userSnappedPoint: NavLatLng? = null,
+    val polylineSnapPoint: NavLatLng? = null,
     val traveledSegmentIndex: Int = 0,
     val headingDegrees: Float = 0f,
     val isOffRoute: Boolean = false,
     val isRerouting: Boolean = false,
-    val hasArrived: Boolean = false
+    val hasArrived: Boolean = false,
+    val consecutiveOffRouteSamples: Int = 0
 )
 
 object NavGeoMath {
@@ -257,11 +271,19 @@ object NavGeoMath {
         return out
     }
 
+    private fun angularDiffDeg(a: Float, b: Float): Float {
+        var d = ((a - b) % 360f + 540f) % 360f - 180f
+        if (d < 0f) d = -d
+        return d
+    }
+
     fun projectPointOntoPolyline(
         userLat: Double,
         userLng: Double,
         polyline: List<NavLatLng>,
-        cumDist: DoubleArray
+        cumDist: DoubleArray,
+        hintSegmentIndex: Int? = null,
+        movingBearingDeg: Float? = null
     ): PolylineSnapResult {
         if (polyline.isEmpty()) {
             return PolylineSnapResult(
@@ -288,43 +310,89 @@ object NavGeoMath {
         }
 
         val cosLat = cos(Math.toRadians(userLat)).coerceAtLeast(0.1)
-        var bestDistSq = Double.MAX_VALUE
-        var bestSeg = 0
-        var bestT = 0.0
-        var bestLat = polyline[0].lat
-        var bestLng = polyline[0].lng
+        val lastSeg = polyline.lastIndex - 1
+        val validBearing = movingBearingDeg?.takeIf { it.isFinite() }
 
-        for (i in 0 until polyline.lastIndex) {
-            val a = polyline[i]
-            val b = polyline[i + 1]
-            val ax = (a.lng - userLng) * cosLat
-            val ay = a.lat - userLat
-            val bx = (b.lng - userLng) * cosLat
-            val by = b.lat - userLat
-            val dx = bx - ax
-            val dy = by - ay
-            val lenSq = dx * dx + dy * dy
-            val t = if (lenSq < 1e-18) 0.0 else ((-(ax * dx + ay * dy)) / lenSq).coerceIn(0.0, 1.0)
-            val px = ax + dx * t
-            val py = ay + dy * t
-            val distSq = px * px + py * py
-            if (distSq < bestDistSq) {
-                bestDistSq = distSq
-                bestSeg = i
-                bestT = t
-                bestLat = a.lat + (b.lat - a.lat) * t
-                bestLng = a.lng + (b.lng - a.lng) * t
+        fun scanRange(startSeg: Int, endSeg: Int): Pair<Int, Triple<Double, Double, Double>> {
+            var bestScore = Double.MAX_VALUE
+            var bestSeg = startSeg
+            var bestT = 0.0
+            var bestLat = polyline[startSeg].lat
+            var bestLng = polyline[startSeg].lng
+
+            for (i in startSeg..endSeg) {
+                val a = polyline[i]
+                val b = polyline[i + 1]
+                val ax = (a.lng - userLng) * cosLat
+                val ay = a.lat - userLat
+                val bx = (b.lng - userLng) * cosLat
+                val by = b.lat - userLat
+                val dx = bx - ax
+                val dy = by - ay
+                val lenSq = dx * dx + dy * dy
+                val t = if (lenSq < 1e-18) 0.0 else ((-(ax * dx + ay * dy)) / lenSq).coerceIn(0.0, 1.0)
+                val px = ax + dx * t
+                val py = ay + dy * t
+                val distDeg = sqrt(px * px + py * py)
+                var penaltyDeg = 0.0
+                if (validBearing != null && lenSq >= 1e-18) {
+                    val segB = bearingDegrees(a.lat, a.lng, b.lat, b.lng)
+                    val angleDiff = angularDiffDeg(validBearing, segB)
+                    if (angleDiff > 125f) {
+                        // Penalize opposite-direction carriageway by ~30 m so divided avenues don't jump lanes
+                        penaltyDeg = 30.0 / 111_000.0
+                    }
+                }
+                val score = distDeg + penaltyDeg
+                if (score < bestScore) {
+                    bestScore = score
+                    bestSeg = i
+                    bestT = t
+                    bestLat = a.lat + (b.lat - a.lat) * t
+                    bestLng = a.lng + (b.lng - a.lng) * t
+                }
             }
+            return bestSeg to Triple(bestT, bestLat, bestLng)
         }
+
+        var (bestSeg, bestTriple) = if (hintSegmentIndex != null && lastSeg >= 0) {
+            val winStart = (hintSegmentIndex - 3).coerceIn(0, lastSeg)
+            val winEnd = (hintSegmentIndex + 45).coerceIn(winStart, lastSeg)
+            val localRes = scanRange(winStart, winEnd)
+            val localCross = haversineMeters(userLat, userLng, localRes.second.second, localRes.second.third)
+            if (localCross <= 42.0) {
+                localRes
+            } else {
+                scanRange(0, lastSeg)
+            }
+        } else {
+            scanRange(0, lastSeg)
+        }
+
+        val bestT = bestTriple.first
+        val bestLat = bestTriple.second
+        val bestLng = bestTriple.third
 
         val crossTrack = haversineMeters(userLat, userLng, bestLat, bestLng)
         val segLen = if (bestSeg + 1 < cumDist.size) cumDist[bestSeg + 1] - cumDist[bestSeg] else 0.0
         val traveled = (cumDist.getOrElse(bestSeg) { 0.0 } + segLen * bestT).coerceAtLeast(0.0)
         val total = cumDist.lastOrNull() ?: 0.0
         val remaining = (total - traveled).coerceAtLeast(0.0)
+
+        // Find non-degenerate bearing by scanning forward to next distinct vertex if needed
         val segStart = polyline[bestSeg]
-        val segEnd = polyline[(bestSeg + 1).coerceAtMost(polyline.lastIndex)]
-        val segBearing = bearingDegrees(segStart.lat, segStart.lng, segEnd.lat, segEnd.lng)
+        var endIdx = (bestSeg + 1).coerceAtMost(polyline.lastIndex)
+        while (endIdx < polyline.lastIndex &&
+            haversineMeters(segStart.lat, segStart.lng, polyline[endIdx].lat, polyline[endIdx].lng) < 0.5
+        ) {
+            endIdx++
+        }
+        val segEnd = polyline[endIdx]
+        val segBearing = if (haversineMeters(segStart.lat, segStart.lng, segEnd.lat, segEnd.lng) >= 0.5) {
+            bearingDegrees(segStart.lat, segStart.lng, segEnd.lat, segEnd.lng)
+        } else {
+            0f
+        }
 
         return PolylineSnapResult(
             snappedPoint = NavLatLng(bestLat, bestLng),
@@ -347,7 +415,8 @@ object NavGeoMath {
         viewportHeightPx: Float,
         topPaddingPx: Float,
         bottomPaddingPx: Float,
-        horizontalPaddingPx: Float
+        horizontalPaddingPx: Float,
+        cameraCenterYPx: Float = viewportHeightPx * 0.5f
     ): Triple<Double, Double, Float> {
         if (points.isEmpty()) return Triple(39.6650, 20.8537, 15f)
         var minLat = Double.MAX_VALUE
@@ -355,11 +424,13 @@ object NavGeoMath {
         var minLng = Double.MAX_VALUE
         var maxLng = -Double.MAX_VALUE
         for (p in points) {
+            if (!p.lat.isFinite() || !p.lng.isFinite()) continue
             if (p.lat < minLat) minLat = p.lat
             if (p.lat > maxLat) maxLat = p.lat
             if (p.lng < minLng) minLng = p.lng
             if (p.lng > maxLng) maxLng = p.lng
         }
+        if (minLat == Double.MAX_VALUE) return Triple(39.6650, 20.8537, 15f)
 
         val usableW = (viewportWidthPx - horizontalPaddingPx * 2f).coerceAtLeast(180f)
         val usableH = (viewportHeightPx - topPaddingPx - bottomPaddingPx).coerceAtLeast(220f)
@@ -367,6 +438,12 @@ object NavGeoMath {
         fun mercatorY(lat: Double): Double {
             val rad = lat.coerceIn(-85.0, 85.0) * PI / 180.0
             return (1.0 - ln(tan(rad) + 1.0 / cos(rad)) / PI) / 2.0
+        }
+
+        fun inverseMercatorLat(mercY: Double): Double {
+            val clampedY = mercY.coerceIn(0.001, 0.999)
+            val n = PI * (1.0 - 2.0 * clampedY)
+            return Math.toDegrees(kotlin.math.atan(kotlin.math.sinh(n))).coerceIn(-85.0, 85.0)
         }
 
         val lngSpan = max(absDiff(maxLng, minLng), 0.0012)
@@ -378,17 +455,38 @@ object NavGeoMath {
         val zoomY = ln((usableH / 256.0) / ySpan) / ln(2.0)
         val zoom = min(zoomX, zoomY).toFloat().coerceIn(2.5f, 18.2f)
 
-        val centerLat = (minLat + maxLat) * 0.5
+        // Compensate for asymmetric top/bottom overlays relative to cameraCenterYPx so the route
+        // sits centered inside the unobstructed viewport between topPaddingPx and bottomPaddingPx.
+        val worldSizePx = 256.0 * kotlin.math.exp(zoom.toDouble() * ln(2.0))
+        val targetVisibleCenterY = topPaddingPx + usableH * 0.5f
+        val routeMidMercY = (yMin + yMax) * 0.5
+        val shiftedCameraMercY = routeMidMercY + (cameraCenterYPx - targetVisibleCenterY) / worldSizePx
+
+        val centerLat = inverseMercatorLat(shiftedCameraMercY)
         val centerLng = (minLng + maxLng) * 0.5
         return Triple(centerLat, centerLng, zoom)
     }
 
     private fun absDiff(a: Double, b: Double): Double = if (a >= b) a - b else b - a
 
-    fun formatNavDistance(meters: Double, isGreek: Boolean): String {
-        val m = meters.coerceAtLeast(0.0)
+    fun formatNavDistance(meters: Double, isGreek: Boolean, isImperial: Boolean = false): String {
+        val m = if (meters.isFinite()) meters.coerceAtLeast(0.0) else 0.0
+        if (isImperial && !isGreek) {
+            val feet = m * 3.28084
+            val miles = m / 1609.344
+            return when {
+                feet < 8.0 -> "0 ft"
+                feet < 500.0 -> {
+                    val rounded = (Math.round(feet / 10.0) * 10).coerceAtLeast(10)
+                    "$rounded ft"
+                }
+                miles < 10.0 -> String.format(Locale.US, "%.1f mi", miles)
+                else -> "${Math.round(miles)} mi"
+            }
+        }
         return when {
-            m < 1000.0 -> {
+            m < 2.5 -> if (isGreek) "0 μ." else "0 m"
+            m < 975.0 -> {
                 val rounded = when {
                     m < 50.0 -> (Math.round(m / 5.0) * 5).coerceAtLeast(5)
                     m < 250.0 -> Math.round(m / 10.0) * 10
@@ -409,7 +507,8 @@ object NavGeoMath {
     }
 
     fun formatNavDuration(seconds: Double, isGreek: Boolean): String {
-        val totalMin = max(1, Math.round(seconds / 60.0).toInt())
+        val safeSec = if (seconds.isFinite()) seconds.coerceAtLeast(0.0) else 0.0
+        val totalMin = max(1, Math.round(safeSec / 60.0).toInt())
         val hrs = totalMin / 60
         val mins = totalMin % 60
         return when {
@@ -419,10 +518,34 @@ object NavGeoMath {
         }
     }
 
+    fun formatSpokenDuration(seconds: Double, isGreek: Boolean): String {
+        val safeSec = if (seconds.isFinite()) seconds.coerceAtLeast(0.0) else 0.0
+        val totalMin = max(1, Math.round(safeSec / 60.0).toInt())
+        val hrs = totalMin / 60
+        val mins = totalMin % 60
+        return if (isGreek) {
+            val hrWord = if (hrs == 1) "1 ώρα" else "$hrs ώρες"
+            val minWord = if (mins == 1) "1 λεπτό" else "$mins λεπτά"
+            when {
+                hrs == 0 -> minWord
+                mins == 0 -> hrWord
+                else -> "$hrWord και $minWord"
+            }
+        } else {
+            val hrWord = if (hrs == 1) "1 hour" else "$hrs hours"
+            val minWord = if (mins == 1) "1 minute" else "$mins minutes"
+            when {
+                hrs == 0 -> minWord
+                mins == 0 -> hrWord
+                else -> "$hrWord and $minWord"
+            }
+        }
+    }
+
     fun formatArrivalClock(remainingSeconds: Double, isGreek: Boolean): String {
-        val arrivalMs = System.currentTimeMillis() + (remainingSeconds.coerceAtLeast(0.0) * 1000.0).toLong()
-        val pattern = if (isGreek) "HH:mm" else "HH:mm"
-        return SimpleDateFormat(pattern, if (isGreek) Locale("el", "GR") else Locale.US).format(Date(arrivalMs))
+        val safeSec = if (remainingSeconds.isFinite()) remainingSeconds.coerceAtLeast(0.0) else 0.0
+        val arrivalMs = System.currentTimeMillis() + (safeSec * 1000.0).toLong()
+        return SimpleDateFormat("HH:mm", if (isGreek) Locale("el", "GR") else Locale.US).format(Date(arrivalMs))
     }
 
     fun computeLiveNavigationState(
@@ -432,35 +555,81 @@ object NavGeoMath {
         cumDist: DoubleArray,
         previousState: LiveNavigationState
     ): LiveNavigationState {
-        val snap = projectPointOntoPolyline(location.latitude, location.longitude, route.polylinePoints, cumDist)
+        val speedMps = if (location.hasSpeed() && location.speed.isFinite() && location.speed >= 0f) {
+            location.speed
+        } else {
+            0f
+        }
+        val movingBearing = if (location.hasBearing() && location.bearing.isFinite() && speedMps > 1.4f) {
+            location.bearing
+        } else {
+            null
+        }
+        val hintSeg = if (previousState.userSnappedPoint != null) previousState.traveledSegmentIndex else null
+        val snap = projectPointOntoPolyline(
+            userLat = location.latitude,
+            userLng = location.longitude,
+            polyline = route.polylinePoints,
+            cumDist = cumDist,
+            hintSegmentIndex = hintSeg,
+            movingBearingDeg = movingBearing
+        )
         val distToDest = haversineMeters(
             location.latitude,
             location.longitude,
             route.destination.lat,
             route.destination.lng
         )
-        val hasArrived = distToDest <= 26.0 || snap.remainingDistanceMeters <= 20.0
+        // Require being actually near the polyline (<= 30 m cross-track) for remainingDistance arrival
+        // so passing far from the destination on a parallel highway triggers reroute instead of false arrival.
+        val hasArrived = distToDest <= 26.0 || (
+            route.polylinePoints.size >= 2 &&
+                cumDist.isNotEmpty() &&
+                snap.remainingDistanceMeters <= 20.0 &&
+                snap.crossTrackMeters <= 30.0
+            )
 
-        // Find active upcoming maneuver step based on polyline progress
+        // Advance upcoming maneuver step monotonically with completion buffer so GPS jitter
+        // never flips completed steps backward or skips consecutive maneuvers.
+        val completionBufferM = if (route.travelMode == NavTravelMode.DRIVING) 12.0 else 8.0
         var activeStepIdx = previousState.currentStepIndex.coerceIn(0, (route.steps.size - 1).coerceAtLeast(0))
         if (route.steps.isNotEmpty()) {
-            // Advance past completed steps whose maneuver index is behind current segment
-            for (i in route.steps.indices) {
-                val step = route.steps[i]
-                if (step.startPolylineIndex > snap.segmentIndex) {
-                    activeStepIdx = i
-                    break
+            if (hasArrived) {
+                activeStepIdx = route.steps.lastIndex
+            } else {
+                // Allow backward reset only if user moved significantly backward (> 65 m) behind previous step
+                if (activeStepIdx > 0) {
+                    val prevStepPolyIdx = route.steps[activeStepIdx - 1].startPolylineIndex
+                        .coerceIn(0, (cumDist.size - 1).coerceAtLeast(0))
+                    val prevStepDistM = cumDist.getOrElse(prevStepPolyIdx) { 0.0 }
+                    if (snap.traveledDistanceMeters < prevStepDistM - 65.0) {
+                        activeStepIdx = 0
+                    }
                 }
-                if (i == route.steps.lastIndex) {
-                    activeStepIdx = i
+                while (activeStepIdx < route.steps.lastIndex) {
+                    val step = route.steps[activeStepIdx]
+                    val stepPolyIdx = step.startPolylineIndex.coerceIn(0, (cumDist.size - 1).coerceAtLeast(0))
+                    val stepDistM = cumDist.getOrElse(stepPolyIdx) { 0.0 }
+                    val passed = if (activeStepIdx == 0 && step.maneuverType == NavManeuverType.DEPART) {
+                        snap.traveledDistanceMeters > stepDistM + 6.0 || snap.segmentIndex > step.startPolylineIndex
+                    } else {
+                        snap.traveledDistanceMeters > stepDistM + completionBufferM
+                    }
+                    if (passed) {
+                        activeStepIdx++
+                    } else {
+                        break
+                    }
                 }
             }
         }
 
         val nextStep = route.steps.getOrNull(activeStepIdx)
-        val distToTurn = if (nextStep != null) {
+        val distToTurn = if (hasArrived) {
+            0.0
+        } else if (nextStep != null) {
             val stepIdxClamped = nextStep.startPolylineIndex.coerceIn(0, (cumDist.size - 1).coerceAtLeast(0))
-            val alongRoute = (cumDist.getOrElse(stepIdxClamped) { snap.traveledDistanceMeters } - snap.traveledDistanceMeters)
+            val alongRoute = cumDist.getOrElse(stepIdxClamped) { snap.traveledDistanceMeters } - snap.traveledDistanceMeters
             if (alongRoute > 5.0) alongRoute else haversineMeters(
                 location.latitude,
                 location.longitude,
@@ -471,27 +640,36 @@ object NavGeoMath {
             snap.remainingDistanceMeters
         }
 
-        val totalRouteDist = route.totalDistanceMeters.coerceAtLeast(1.0)
-        val fractionRemaining = (snap.remainingDistanceMeters / totalRouteDist).coerceIn(0.0, 1.0)
-        val remainingDuration = (route.totalDurationSeconds * fractionRemaining).coerceAtLeast(
-            snap.remainingDistanceMeters / route.travelMode.avgSpeedMetersPerSec.coerceAtLeast(1.0)
-        )
-
-        val speedMps = if (location.hasSpeed() && location.speed.isFinite() && location.speed >= 0f) {
-            location.speed
+        // Compute proportional remaining duration from route's real total duration without capping
+        // highway speeds down to urban avgSpeedMetersPerSec!
+        val cumTotal = cumDist.lastOrNull()?.takeIf { it > 1.0 } ?: route.totalDistanceMeters.coerceAtLeast(1.0)
+        val fractionRemaining = (snap.remainingDistanceMeters / cumTotal).coerceIn(0.0, 1.0)
+        val remainingDuration = if (route.totalDurationSeconds.isFinite() && route.totalDurationSeconds > 0.0) {
+            route.totalDurationSeconds * fractionRemaining
         } else {
-            0f
+            snap.remainingDistanceMeters / route.travelMode.avgSpeedMetersPerSec.coerceAtLeast(1.0)
         }
+
         val speedKmh = (speedMps * 3.6f).toInt().coerceIn(0, 240)
 
-        // Prefer GPS bearing when moving (> 1.4 m/s), otherwise route tangent or compass azimuth
+        // Prefer finite GPS bearing when moving (> 1.4 m/s), otherwise compass azimuth or route tangent
         val heading = when {
-            location.hasBearing() && speedMps > 1.4f -> location.bearing
+            movingBearing != null -> movingBearing
             compassAzimuthDeg.isFinite() -> compassAzimuthDeg
             else -> snap.routeBearingDegrees
         }
 
-        val isOffRoute = !hasArrived && snap.crossTrackMeters > 48.0
+        // Gate off-route detection on reasonable GPS accuracy (<= 35 m) and require 3 consecutive
+        // off-route samples before declaring isOffRoute so single urban-canyon spikes don't thrash.
+        val accurateFix = !location.hasAccuracy() || (location.accuracy.isFinite() && location.accuracy <= 35f)
+        val nextOffRouteSamples = when {
+            hasArrived -> 0
+            !accurateFix -> previousState.consecutiveOffRouteSamples
+            snap.crossTrackMeters > 48.0 -> (previousState.consecutiveOffRouteSamples + 1).coerceAtMost(10)
+            snap.crossTrackMeters <= 42.0 -> 0
+            else -> previousState.consecutiveOffRouteSamples
+        }
+        val isOffRoute = !hasArrived && nextOffRouteSamples >= 3
 
         return previousState.copy(
             currentStepIndex = activeStepIdx,
@@ -500,10 +678,13 @@ object NavGeoMath {
             remainingDurationSeconds = if (hasArrived) 0.0 else remainingDuration,
             speedKmh = speedKmh,
             userSnappedPoint = if (snap.crossTrackMeters < 35.0) snap.snappedPoint else NavLatLng(location.latitude, location.longitude),
+            polylineSnapPoint = snap.snappedPoint,
             traveledSegmentIndex = snap.segmentIndex,
             headingDegrees = heading,
             isOffRoute = isOffRoute,
-            hasArrived = hasArrived
+            isRerouting = if (hasArrived) false else previousState.isRerouting,
+            hasArrived = hasArrived,
+            consecutiveOffRouteSamples = nextOffRouteSamples
         )
     }
 }

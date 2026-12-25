@@ -1,9 +1,8 @@
 package com.example.ui.components
 
 import android.content.Context
+import android.os.SystemClock
 import androidx.compose.animation.animateColorAsState
-import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
@@ -22,8 +21,10 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.WarningAmber
 import androidx.compose.material3.AlertDialog
@@ -36,10 +37,12 @@ import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -51,13 +54,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.DialogProperties
 import com.example.ui.theme.LocalIsDarkTheme
 import com.example.util.HapticHelper
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.launch
+import kotlin.math.ceil
 
 object BetaNavDisclaimerPrefs {
     private const val PREFS_NAME = "pixel_parking_prefs"
@@ -95,26 +98,27 @@ fun BetaNavigationDisclaimerDialog(
     val isDark = LocalIsDarkTheme.current
     val colorScheme = MaterialTheme.colorScheme
 
-    val fillAnim = remember { Animatable(0f) }
+    var fillProgress by remember { mutableFloatStateOf(0f) }
     var remainingSeconds by remember { mutableIntStateOf(10) }
     var isUnlocked by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
-        // Drive the silky smooth 0 -> 1 horizontal progress wipe across 10 full seconds
-        val animJob = launch {
-            fillAnim.animateTo(
-                targetValue = 1f,
-                animationSpec = tween(
-                    durationMillis = 10_000,
-                    easing = LinearEasing
-                )
-            )
+        // Drive both the horizontal wipe and countdown from a single monotonic wall-clock source
+        // so developer animator duration scale (0x / 0.5x / 2x) never desynchronizes them.
+        val durationMs = 10_000L
+        val startMs = SystemClock.elapsedRealtime()
+        while (true) {
+            val elapsedMs = (SystemClock.elapsedRealtime() - startMs).coerceAtLeast(0L)
+            fillProgress = (elapsedMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+            val remSec = ceil((durationMs - elapsedMs).coerceAtLeast(0L) / 1000.0).toInt()
+            if (remSec != remainingSeconds) {
+                remainingSeconds = remSec
+            }
+            if (elapsedMs >= durationMs) break
+            withFrameNanos { }
         }
-        for (sec in 10 downTo 1) {
-            remainingSeconds = sec
-            delay(1_000L)
-        }
-        animJob.join()
+        fillProgress = 1f
         remainingSeconds = 0
         isUnlocked = true
         HapticHelper.performFloorButtonClick(context)
@@ -199,17 +203,25 @@ fun BetaNavigationDisclaimerDialog(
                 horizontalAlignment = Alignment.CenterHorizontally,
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                Text(
-                    text = if (isGreek) {
-                        "Η πλοήγηση στον χάρτη βρίσκεται ακόμη σε δοκιμαστική έκδοση (Beta) και ενδέχεται να κάνει λάθη. Μην εμπιστεύεστε τυφλά τις οδηγίες — κρατάτε πάντα τα μάτια σας στον δρόμο, προσέχετε τις πινακίδες κυκλοφορίας και ακολουθείτε αυστηρά τον Κώδικα Οδικής Κυκλοφορίας (Κ.Ο.Κ.) της περιοχής σας."
-                    } else {
-                        "In-app map navigation is still in Beta and may make mistakes. Do not trust guidance blindly — always keep your eyes on the road, watch all road signs and one-way restrictions, and strictly follow the Highway Code of your location."
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    lineHeight = 21.sp,
-                    color = colorScheme.onSurfaceVariant,
-                    textAlign = TextAlign.Center
-                )
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                ) {
+                    Text(
+                        text = if (isGreek) {
+                            "Η πλοήγηση στον χάρτη βρίσκεται ακόμη σε δοκιμαστική έκδοση (Beta) και ενδέχεται να κάνει λάθη. Μην εμπιστεύεστε τυφλά τις οδηγίες — κρατάτε πάντα τα μάτια σας στον δρόμο, προσέχετε τις πινακίδες κυκλοφορίας και ακολουθείτε αυστηρά τον Κώδικα Οδικής Κυκλοφορίας (Κ.Ο.Κ.) της περιοχής σας."
+                        } else {
+                            "In-app map navigation is still in Beta and may make mistakes. Do not trust guidance blindly — always keep your eyes on the road, watch all road signs and one-way restrictions, and strictly follow the Highway Code of your location."
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        lineHeight = 21.sp,
+                        color = colorScheme.onSurfaceVariant,
+                        textAlign = TextAlign.Center,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
 
                 Spacer(modifier = Modifier.height(4.dp))
 
@@ -233,12 +245,15 @@ fun BetaNavigationDisclaimerDialog(
                             } else Modifier
                         )
                         .clickable(
-                            enabled = isUnlocked,
+                            enabled = isUnlocked && !submitted,
                             interactionSource = interactionSource,
                             indication = ripple(color = Color.White),
                             onClick = {
-                                HapticHelper.performVehicleConfirmHaptic(context)
-                                onAcknowledge()
+                                if (!submitted) {
+                                    submitted = true
+                                    HapticHelper.performVehicleConfirmHaptic(context)
+                                    onAcknowledge()
+                                }
                             }
                         )
                         .testTag("beta_nav_acknowledge_btn"),
@@ -252,7 +267,7 @@ fun BetaNavigationDisclaimerDialog(
                             size = size
                         )
                         // Sharp left-to-right lighter progress fill bar sweeping smoothly over 10 seconds
-                        val fillWidth = (size.width * fillAnim.value.coerceIn(0f, 1f))
+                        val fillWidth = (size.width * fillProgress.coerceIn(0f, 1f))
                         if (fillWidth > 0f) {
                             drawRect(
                                 color = progressFillColor,
@@ -272,6 +287,7 @@ fun BetaNavigationDisclaimerDialog(
                         fontWeight = FontWeight.Bold,
                         color = Color.White,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 16.dp)
                     )
                 }

@@ -65,7 +65,11 @@ internal data class OsmRawRoadDataset(
     val ways: List<OsmRawWay>,
     val restrictions: List<OsmTurnRestriction>,
     val fetchedAtMs: Long,
-    val blockedCarNodeIds: Set<Long> = emptySet()
+    val blockedCarNodeIds: Set<Long> = emptySet(),
+    val hasFullLocalStreets: Boolean = true,
+    val hasRestrictionsAndBarriers: Boolean = true,
+    val maxCoveredDistMeters: Double = 2_400.0,
+    val isLocalVectorOnly: Boolean = false
 )
 
 internal data class OsmGraphNode(
@@ -90,7 +94,8 @@ internal data class OsmRoutableGraph(
     val adjFwd: HashMap<Long, MutableList<OsmDirectedEdge>>,
     val adjRev: HashMap<Long, MutableList<OsmDirectedEdge>>,
     val restrictionsByViaNode: HashMap<Long, MutableList<OsmTurnRestriction>>,
-    val travelMode: NavTravelMode
+    val travelMode: NavTravelMode,
+    val blockedCarNodeIds: Set<Long> = emptySet()
 ) {
     fun isTurnAllowed(incomingWayId: Long, viaNodeId: Long, outgoingWayId: Long): Boolean {
         if (travelMode == NavTravelMode.WALKING) return true
@@ -161,40 +166,54 @@ internal object OsmStreetGraphEngine {
         val maxLat = max(origin.lat, destination.lat)
         val minLng = min(origin.lng, destination.lng)
         val maxLng = max(origin.lng, destination.lng)
+        val distMeters = NavGeoMath.haversineMeters(origin.lat, origin.lng, destination.lat, destination.lng)
         val margin = 0.0012
         return datasetCache.firstOrNull { ds ->
-            ds.south <= minLat - margin &&
+            !ds.isLocalVectorOnly &&
+                ds.south <= minLat - margin &&
                 ds.north >= maxLat + margin &&
                 ds.west <= minLng - margin &&
                 ds.east >= maxLng + margin &&
-                (!needPedestrian || ds.includesPedestrianCorridor)
+                (!needPedestrian || ds.includesPedestrianCorridor) &&
+                (distMeters > 2_400.0 || (ds.hasFullLocalStreets && ds.hasRestrictionsAndBarriers)) &&
+                (distMeters > 10_000.0 || (ds.maxCoveredDistMeters <= 10_000.0 && ds.hasRestrictionsAndBarriers))
         }
     }
 
+    private data class PartialCachedData(
+        val ways: List<OsmRawWay>,
+        val restrictions: List<OsmTurnRestriction>,
+        val blockedCarNodeIds: Set<Long>
+    )
+
     @Synchronized
-    private fun collectPartialCachedWays(
+    private fun collectPartialCachedData(
         origin: NavLatLng,
         destination: NavLatLng
-    ): List<OsmRawWay> {
+    ): PartialCachedData {
         val now = System.currentTimeMillis()
         datasetCache.removeAll { now - it.fetchedAtMs > CACHE_TTL_MS }
-        if (datasetCache.isEmpty()) return emptyList()
-        val out = ArrayList<OsmRawWay>(256)
+        if (datasetCache.isEmpty()) return PartialCachedData(emptyList(), emptyList(), emptySet())
+        val outWays = ArrayList<OsmRawWay>(256)
         val seenIds = HashSet<Long>(512)
+        val outRestrictions = ArrayList<OsmTurnRestriction>(32)
+        val outBlocked = HashSet<Long>(32)
         for (ds in datasetCache) {
             val coversOrigin = origin.lat in ds.south..ds.north && origin.lng in ds.west..ds.east
             val coversDest = destination.lat in ds.south..ds.north && destination.lng in ds.west..ds.east
             if (!coversOrigin && !coversDest) continue
             for (w in ds.ways) {
-                if (seenIds.add(w.id)) out.add(w)
+                if (seenIds.add(w.id)) outWays.add(w)
             }
+            outRestrictions.addAll(ds.restrictions)
+            outBlocked.addAll(ds.blockedCarNodeIds)
         }
-        return out
+        return PartialCachedData(outWays, outRestrictions, outBlocked)
     }
 
     @Synchronized
     private fun putCachedDataset(ds: OsmRawRoadDataset) {
-        if (ds.ways.size < 6) return
+        if (ds.ways.size < 6 || ds.isLocalVectorOnly) return
         if (datasetCache.size >= MAX_CACHE_ENTRIES) {
             datasetCache.removeAt(0)
         }
@@ -229,9 +248,9 @@ internal object OsmStreetGraphEngine {
     }
 
     /**
-     * Returns an already-cached full dataset in < 1 ms if available, otherwise merges any
-     * overlapping partial cached datasets AND locally rendered [HighZoomVectorEngine.cellCache]
-     * streets around origin/destination so the live street web can start immediately at 0 ms!
+     * Returns an already-cached full dataset in < 1 ms if available, otherwise returns partial
+     * cached datasets or locally rendered [HighZoomVectorEngine.cellCache] streets strictly for
+     * visual preview animation at 0 ms (never promoted to final route).
      */
     fun peekInstantDataset(
         origin: NavLatLng,
@@ -242,25 +261,27 @@ internal object OsmStreetGraphEngine {
         findCachedDataset(origin, destination, needPedestrian)?.let { cached ->
             return cached to true
         }
-        val partialCached = collectPartialCachedWays(origin, destination)
-        val localVector = buildDatasetFromLocalVectorCacheAroundEndpoints(origin, destination)
-        if (partialCached.isEmpty()) {
-            return localVector to false
+        val partialCached = collectPartialCachedData(origin, destination)
+        if (partialCached.ways.isNotEmpty()) {
+            val merged = OsmRawRoadDataset(
+                south = min(origin.lat, destination.lat) - 0.01,
+                west = min(origin.lng, destination.lng) - 0.01,
+                north = max(origin.lat, destination.lat) + 0.01,
+                east = max(origin.lng, destination.lng) + 0.01,
+                includesPedestrianCorridor = needPedestrian,
+                ways = partialCached.ways,
+                restrictions = partialCached.restrictions,
+                fetchedAtMs = System.currentTimeMillis(),
+                blockedCarNodeIds = partialCached.blockedCarNodeIds,
+                hasFullLocalStreets = false,
+                hasRestrictionsAndBarriers = partialCached.restrictions.isNotEmpty() || partialCached.blockedCarNodeIds.isNotEmpty(),
+                maxCoveredDistMeters = Double.MAX_VALUE,
+                isLocalVectorOnly = false
+            )
+            return merged to false
         }
-        val mergedWays = ArrayList<OsmRawWay>(partialCached.size + (localVector?.ways?.size ?: 0))
-        mergedWays.addAll(partialCached)
-        if (localVector != null) mergedWays.addAll(localVector.ways)
-        val merged = OsmRawRoadDataset(
-            south = min(origin.lat, destination.lat) - 0.01,
-            west = min(origin.lng, destination.lng) - 0.01,
-            north = max(origin.lat, destination.lat) + 0.01,
-            east = max(origin.lng, destination.lng) + 0.01,
-            includesPedestrianCorridor = true,
-            ways = mergedWays,
-            restrictions = emptyList(),
-            fetchedAtMs = System.currentTimeMillis()
-        )
-        return merged to false
+        val localVector = buildDatasetFromLocalVectorCacheAroundEndpoints(origin, destination)
+        return localVector to false
     }
 
     /**
@@ -373,8 +394,10 @@ internal object OsmStreetGraphEngine {
 
         val latSpan = maxLat - minLat
         val lngSpan = maxLng - minLng
-        val padLat = max(latSpan * 0.18, 0.0055).coerceAtMost(0.06)
-        val padLng = max(lngSpan * 0.18, 0.0070).coerceAtMost(0.08)
+        val maxLatPad = if (relayHubs.isEmpty()) (distMeters / 111_000.0 * 0.16).coerceIn(0.06, 0.45) else 0.06
+        val maxLngPad = if (relayHubs.isEmpty()) (distMeters / 88_000.0 * 0.16).coerceIn(0.08, 0.55) else 0.08
+        val padLat = max(latSpan * 0.18, 0.0055).coerceAtMost(maxLatPad)
+        val padLng = max(lngSpan * 0.18, 0.0070).coerceAtMost(maxLngPad)
 
         val south = (minLat - padLat).coerceIn(-85.0, 85.0)
         val north = (maxLat + padLat).coerceIn(-85.0, 85.0)
@@ -400,7 +423,10 @@ internal object OsmStreetGraphEngine {
             west = west,
             north = north,
             east = east,
-            includesPedestrian = includePedFlag,
+            includesPedestrian = includePedFlag && (distMeters <= 38_000.0 || needPedestrian),
+            hasFullLocalStreets = distMeters <= 2_400.0,
+            hasRestrictionsAndBarriers = !needPedestrian || distMeters <= 2_400.0,
+            maxCoveredDistMeters = distMeters,
             connectTimeoutMs = 2600,
             readTimeoutMs = 9000,
             mirrorSlotOffset = 0
@@ -414,6 +440,7 @@ internal object OsmStreetGraphEngine {
         // plus tiny local boxes around Origin, Destination, and Relay Hubs so it ALWAYS returns fast.
         if (distMeters <= 90_000.0) {
             val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
+            val barrierFilter = "^(bollard|block|gate|lift_gate|chain|jersey_barrier|wall|fence|bus_trap|sump_buster)$"
             val slimCorridorFilter = if (needPedestrian && distMeters <= 12_000.0) {
                 "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|pedestrian)$"
             } else {
@@ -433,6 +460,10 @@ internal object OsmStreetGraphEngine {
                 for (pt in allAnchors) {
                     val box = localBox(pt, 0.0042, 0.0052)
                     append("way[\"highway\"~\"$localAnchorFilter\"]($box);")
+                    if (!needPedestrian) {
+                        append("relation[\"type\"=\"restriction\"]($box);")
+                        append("node[\"barrier\"~\"$barrierFilter\"]($box);")
+                    }
                 }
             }
             val slimQuery = "[out:json][timeout:8];(${anchorBoxes}way[\"highway\"~\"$slimCorridorFilter\"]($bbox););out body geom qt;"
@@ -443,23 +474,28 @@ internal object OsmStreetGraphEngine {
                 north = north,
                 east = east,
                 includesPedestrian = needPedestrian,
+                hasFullLocalStreets = false,
+                hasRestrictionsAndBarriers = false,
+                maxCoveredDistMeters = max(distMeters, 10_001.0),
                 connectTimeoutMs = 2400,
                 readTimeoutMs = 6500,
                 mirrorSlotOffset = 2
             )
             if (slimRes != null && slimRes.ways.size >= 6) {
-                putCachedDataset(slimRes)
                 return slimRes
             }
         }
 
-        return buildDatasetFromLocalVectorCacheAroundEndpoints(origin, destination)
+        // Do not return degraded local vector tiles as a real Overpass corridor dataset;
+        // let FastRouteFinderEngine cleanly fall back to OSRM instead of routing on tagless map tiles.
+        return null
     }
 
     /**
      * Hedged Overpass mirror dispatcher:
      * - Starts with ONE healthy (non-cooldown) mirror to avoid self-inflicted HTTP 429 rate-limits.
      * - Immediately fails over to the next mirror on error/429, or hedges after 900 ms if slow.
+     * - Actively disconnects losing HttpURLConnection sockets on cancel so hedged failover never stalls.
      */
     private suspend fun queryOverpassHedged(
         query: String,
@@ -468,6 +504,9 @@ internal object OsmStreetGraphEngine {
         north: Double,
         east: Double,
         includesPedestrian: Boolean,
+        hasFullLocalStreets: Boolean = true,
+        hasRestrictionsAndBarriers: Boolean = true,
+        maxCoveredDistMeters: Double = 2_400.0,
         connectTimeoutMs: Int,
         readTimeoutMs: Int,
         mirrorSlotOffset: Int
@@ -482,6 +521,7 @@ internal object OsmStreetGraphEngine {
         val winner = CompletableDeferred<OsmRawRoadDataset?>()
         val remaining = AtomicInteger(n)
         val failSignals = Array(n) { CompletableDeferred<Unit>() }
+        val activeConnections = Array(n) { java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>(null) }
 
         val jobs = orderedIndices.mapIndexed { orderPos, mirrorIdx ->
             launch(Dispatchers.IO) {
@@ -506,8 +546,12 @@ internal object OsmStreetGraphEngine {
                     north = north,
                     east = east,
                     includesPedestrian = includesPedestrian,
+                    hasFullLocalStreets = hasFullLocalStreets,
+                    hasRestrictionsAndBarriers = hasRestrictionsAndBarriers,
+                    maxCoveredDistMeters = maxCoveredDistMeters,
                     connectTimeoutMs = connectTimeoutMs,
-                    readTimeoutMs = readTimeoutMs
+                    readTimeoutMs = readTimeoutMs,
+                    connRef = activeConnections[orderPos]
                 )
                 if (res != null && res.ways.size >= 6) {
                     winner.complete(res)
@@ -520,8 +564,16 @@ internal object OsmStreetGraphEngine {
             }
         }
 
-        val result = winner.await()
-        jobs.forEach { it.cancel() }
+        val result = try {
+            winner.await()
+        } finally {
+            for (ref in activeConnections) {
+                try {
+                    ref.getAndSet(null)?.disconnect()
+                } catch (_: Throwable) {}
+            }
+            jobs.forEach { it.cancel() }
+        }
         result
     }
 
@@ -538,6 +590,15 @@ internal object OsmStreetGraphEngine {
     ): String {
         val bbox = String.format(Locale.US, "%.5f,%.5f,%.5f,%.5f", south, west, north, east)
         val barrierFilter = "^(bollard|block|gate|lift_gate|chain|jersey_barrier|wall|fence|bus_trap|sump_buster)$"
+        fun carRuleQueries(boxes: List<String>): String {
+            if (includePedestrianCorridor) return ""
+            return buildString {
+                for (b in boxes) {
+                    append("relation[\"type\"=\"restriction\"]($b);")
+                    append("node[\"barrier\"~\"$barrierFilter\"]($b);")
+                }
+            }
+        }
         return when {
             // Short neighborhood trip (up to 2.4 km): every street + turn signs + car barriers
             distMeters <= 2_400.0 -> {
@@ -549,11 +610,10 @@ internal object OsmStreetGraphEngine {
                 "[out:json][timeout:10];(way[\"highway\"~\"$hwFilter\"]($bbox);relation[\"type\"=\"restriction\"]($bbox);node[\"barrier\"~\"$barrierFilter\"]($bbox););out body geom qt;"
             }
             // Intra-city trip (2.4 km .. 10 km): dense local streets around Origin, Destination &
-            // Relay Hubs + lean arterial/collector network across the corridor (NO giant residential
-            // dump across 10 km of dense city -> finishes in ~400-800 ms instead of timing out!).
+            // Relay Hubs + lean arterial/collector network across the corridor
             distMeters <= 10_000.0 -> {
                 val localFilter = if (includePedestrianCorridor) {
-                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian|footway|path|steps)$"
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian|footway|path|steps)$"
                 } else {
                     "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street)$"
                 }
@@ -564,18 +624,13 @@ internal object OsmStreetGraphEngine {
                 }
                 val oBox = localBox(origin, 0.0055, 0.0068)
                 val dBox = localBox(destination, 0.0055, 0.0068)
+                val hBoxes = relayHubs.map { hub -> localBox(hub, 0.0052, 0.0064) }
                 val hubQueries = buildString {
-                    for (hub in relayHubs) {
-                        val hBox = localBox(hub, 0.0052, 0.0064)
+                    for (hBox in hBoxes) {
                         append("way[\"highway\"~\"$localFilter\"]($hBox);")
                     }
                 }
-                val extraCarRules = if (!includePedestrianCorridor) {
-                    "relation[\"type\"=\"restriction\"]($oBox);relation[\"type\"=\"restriction\"]($dBox);" +
-                        "node[\"barrier\"~\"$barrierFilter\"]($oBox);node[\"barrier\"~\"$barrierFilter\"]($dBox);"
-                } else {
-                    ""
-                }
+                val extraCarRules = carRuleQueries(listOf(oBox, dBox) + hBoxes)
                 "[out:json][timeout:11];(" +
                     "way[\"highway\"~\"$localFilter\"]($oBox);" +
                     "way[\"highway\"~\"$localFilter\"]($dBox);" +
@@ -584,12 +639,10 @@ internal object OsmStreetGraphEngine {
                     extraCarRules +
                     ");out body geom qt;"
             }
-            // Metro trip (10 km .. 38 km, e.g. Evosmos -> Kalamaria / Airport): compact local streets
-            // around Origin, Destination & every Relay Hub + full motorway/trunk/primary/secondary/tertiary
-            // arterial grid across the whole metro area (~450-850 ms, zero timeouts!).
+            // Metro trip (10 km .. 38 km)
             distMeters <= 38_000.0 -> {
                 val localFilter = if (includePedestrianCorridor) {
-                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian|footway|path)$"
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street|pedestrian|footway|path)$"
                 } else {
                     "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|living_street)$"
                 }
@@ -598,44 +651,63 @@ internal object OsmStreetGraphEngine {
                 } else {
                     "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential)$"
                 }
-                val corridorFilter = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"
+                val corridorFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|pedestrian)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"
+                }
                 val oBox = localBox(origin, 0.0068, 0.0082)
                 val dBox = localBox(destination, 0.0068, 0.0082)
+                val hBoxes = relayHubs.map { hub -> localBox(hub, 0.0060, 0.0074) }
                 val hubQueries = buildString {
-                    for (hub in relayHubs) {
-                        val hBox = localBox(hub, 0.0060, 0.0074)
+                    for (hBox in hBoxes) {
                         append("way[\"highway\"~\"$hubFilter\"]($hBox);")
                     }
                 }
+                val extraCarRules = carRuleQueries(listOf(oBox, dBox) + hBoxes)
                 "[out:json][timeout:12];(" +
                     "way[\"highway\"~\"$localFilter\"]($oBox);" +
                     "way[\"highway\"~\"$localFilter\"]($dBox);" +
                     hubQueries +
                     "way[\"highway\"~\"$corridorFilter\"]($bbox);" +
+                    extraCarRules +
                     ");out body geom qt;"
             }
-            // Regional trip (38 km .. 160 km): local streets around ends + relay hubs + primary/secondary/trunk/motorway corridor
+            // Regional trip (38 km .. 160 km)
             distMeters <= 160_000.0 -> {
                 val oBox = localBox(origin, 0.016, 0.020)
                 val dBox = localBox(destination, 0.016, 0.020)
-                val endFilter = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential)$"
-                val hubFilter = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"
-                val corridorFilter = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link)$"
+                val endFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential|pedestrian|footway|path)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified|residential)$"
+                }
+                val hubFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link|unclassified)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"
+                }
+                val corridorFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link|tertiary|tertiary_link)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary|secondary_link)$"
+                }
+                val hBoxes = relayHubs.map { hub -> localBox(hub, 0.018, 0.022) }
                 val hubQueries = buildString {
-                    for (hub in relayHubs) {
-                        val hBox = localBox(hub, 0.018, 0.022)
+                    for (hBox in hBoxes) {
                         append("way[\"highway\"~\"$hubFilter\"]($hBox);")
                     }
                 }
+                val extraCarRules = carRuleQueries(listOf(oBox, dBox))
                 "[out:json][timeout:12];(" +
                     "way[\"highway\"~\"$endFilter\"]($oBox);" +
                     "way[\"highway\"~\"$endFilter\"]($dBox);" +
                     hubQueries +
                     "way[\"highway\"~\"$corridorFilter\"]($bbox);" +
+                    extraCarRules +
                     ");out body geom qt;"
             }
-            // Long intercity / international trip (> 160 km): arterial hubs around Origin, Destination & Relay Hubs
-            // + motorway/trunk backbone so Overpass NEVER times out!
+            // Long intercity / international trip (> 160 km)
             else -> {
                 val endRadLat = (distMeters / 111_000.0 * 0.07).coerceIn(0.05, 0.24)
                 val endRadLng = (distMeters / 88_000.0 * 0.07).coerceIn(0.06, 0.30)
@@ -655,14 +727,22 @@ internal object OsmStreetGraphEngine {
                         )
                     )
                 }
-                val hubFilter = "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary)$"
+                val hubFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link|tertiary)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link|primary|primary_link|secondary)$"
+                }
                 val hubQueries = buildString {
                     for (hub in effectiveHubs) {
                         val hBox = localBox(hub, endRadLat * 0.80, endRadLng * 0.80)
                         append("way[\"highway\"~\"$hubFilter\"]($hBox);")
                     }
                 }
-                val backboneFilter = "^(motorway|motorway_link|trunk|trunk_link)$"
+                val backboneFilter = if (includePedestrianCorridor) {
+                    "^(primary|primary_link|secondary|secondary_link)$"
+                } else {
+                    "^(motorway|motorway_link|trunk|trunk_link)$"
+                }
                 val backboneQuery = if (distMeters <= 650_000.0) {
                     "way[\"highway\"~\"$backboneFilter\"]($bbox);"
                 } else {
@@ -698,8 +778,12 @@ internal object OsmStreetGraphEngine {
         north: Double,
         east: Double,
         includesPedestrian: Boolean,
+        hasFullLocalStreets: Boolean,
+        hasRestrictionsAndBarriers: Boolean,
+        maxCoveredDistMeters: Double,
         connectTimeoutMs: Int,
-        readTimeoutMs: Int
+        readTimeoutMs: Int,
+        connRef: java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>? = null
     ): OsmRawRoadDataset? {
         var conn: HttpURLConnection? = null
         return try {
@@ -713,6 +797,7 @@ internal object OsmStreetGraphEngine {
                 setRequestProperty("Accept-Encoding", "gzip")
                 setRequestProperty("Content-Type", "application/x-www-form-urlencoded; charset=UTF-8")
             }
+            connRef?.set(conn)
             val body = "data=" + URLEncoder.encode(query, "UTF-8")
             OutputStreamWriter(conn.outputStream, Charsets.UTF_8).use { writer ->
                 writer.write(body)
@@ -759,12 +844,20 @@ internal object OsmStreetGraphEngine {
                 ways = ways,
                 restrictions = restrictions,
                 fetchedAtMs = System.currentTimeMillis(),
-                blockedCarNodeIds = blockedCarNodes
+                blockedCarNodeIds = blockedCarNodes,
+                hasFullLocalStreets = hasFullLocalStreets,
+                hasRestrictionsAndBarriers = hasRestrictionsAndBarriers,
+                maxCoveredDistMeters = maxCoveredDistMeters,
+                isLocalVectorOnly = false
             )
         } catch (e: Exception) {
+            if (e is java.net.SocketTimeoutException || e is java.net.ConnectException || e is java.net.UnknownHostException) {
+                mirrorCooldownUntilMs.set(mirrorIdx, System.currentTimeMillis() + MIRROR_429_COOLDOWN_MS)
+            }
             Log.w(TAG, "Overpass street fetch failed on $endpoint: ${e.message}")
             null
         } finally {
+            connRef?.compareAndSet(conn, null)
             conn?.disconnect()
         }
     }
@@ -797,6 +890,7 @@ internal object OsmStreetGraphEngine {
         var barrier = ""
 
         var restrictionTag = ""
+        var restrictionExcept = ""
         var fromWayId = 0L
         var viaNodeId = 0L
         var toWayId = 0L
@@ -809,34 +903,47 @@ internal object OsmStreetGraphEngine {
                 "nodes" -> {
                     reader.beginArray()
                     while (reader.hasNext()) {
-                        nodeIds.add(reader.nextLong())
+                        if (reader.peek() == JsonToken.NUMBER) {
+                            nodeIds.add(reader.nextLong())
+                        } else {
+                            reader.skipValue()
+                            nodeIds.add(0L)
+                        }
                     }
                     reader.endArray()
                 }
                 "geometry" -> {
                     reader.beginArray()
                     while (reader.hasNext()) {
+                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                            reader.skipValue()
+                            lats.add(Double.NaN)
+                            lngs.add(Double.NaN)
+                            continue
+                        }
                         var ptLat = Double.NaN
                         var ptLng = Double.NaN
                         reader.beginObject()
                         while (reader.hasNext()) {
                             when (reader.nextName()) {
-                                "lat" -> ptLat = reader.nextDouble()
-                                "lon" -> ptLng = reader.nextDouble()
+                                "lat" -> ptLat = if (reader.peek() == JsonToken.NUMBER) reader.nextDouble() else { reader.skipValue(); Double.NaN }
+                                "lon" -> ptLng = if (reader.peek() == JsonToken.NUMBER) reader.nextDouble() else { reader.skipValue(); Double.NaN }
                                 else -> reader.skipValue()
                             }
                         }
                         reader.endObject()
-                        if (ptLat.isFinite() && ptLng.isFinite()) {
-                            lats.add(ptLat)
-                            lngs.add(ptLng)
-                        }
+                        lats.add(ptLat)
+                        lngs.add(ptLng)
                     }
                     reader.endArray()
                 }
                 "members" -> {
                     reader.beginArray()
                     while (reader.hasNext()) {
+                        if (reader.peek() != JsonToken.BEGIN_OBJECT) {
+                            reader.skipValue()
+                            continue
+                        }
                         var mType = ""
                         var mRef = 0L
                         var mRole = ""
@@ -891,6 +998,7 @@ internal object OsmStreetGraphEngine {
                                         restrictionTag = v.lowercase(Locale.US)
                                     }
                                 }
+                                "except" -> restrictionExcept = v.lowercase(Locale.US)
                             }
                         }
                         reader.endObject()
@@ -904,49 +1012,72 @@ internal object OsmStreetGraphEngine {
         reader.endObject()
 
         if (type == "node" && id != 0L && barrier.isNotEmpty()) {
-            val carAllowed = motorVehicle == "yes" || motorVehicle == "permissive" ||
-                vehicle == "yes" || access == "yes" || access == "permissive"
+            // Strict OSM specificity: motorcar/motor_vehicle > vehicle > access
+            val effectiveBarrierCarAccess = when {
+                motorVehicle.isNotEmpty() -> motorVehicle
+                vehicle.isNotEmpty() -> vehicle
+                else -> access
+            }
+            val carAllowed = effectiveBarrierCarAccess == "yes" ||
+                effectiveBarrierCarAccess == "permissive" ||
+                effectiveBarrierCarAccess == "designated"
             if (!carAllowed) {
                 blockedCarNodesOut.add(id)
             }
         } else if (type == "way" && highway.isNotEmpty() && lats.size >= 2 && lats.size == lngs.size) {
-            val n = lats.size
-            val ids = LongArray(n) { idx ->
-                if (idx < nodeIds.size) nodeIds[idx] else coordHashNodeId(lats[idx], lngs[idx])
+            val validIds = ArrayList<Long>(lats.size)
+            val validLats = ArrayList<Double>(lats.size)
+            val validLngs = ArrayList<Double>(lats.size)
+            for (idx in lats.indices) {
+                val la = lats[idx]
+                val lo = lngs[idx]
+                if (!la.isFinite() || !lo.isFinite()) continue
+                val nid = if (idx < nodeIds.size && nodeIds[idx] != 0L) nodeIds[idx] else coordHashNodeId(la, lo)
+                validIds.add(nid)
+                validLats.add(la)
+                validLngs.add(lo)
             }
-            val effectiveOneway = onewayMotorVehicle.ifEmpty { oneway }
-            waysOut.add(
-                OsmRawWay(
-                    id = id,
-                    nodeIds = ids,
-                    lats = lats.toDoubleArray(),
-                    lngs = lngs.toDoubleArray(),
-                    name = name,
-                    nameEl = nameEl,
-                    highway = highway,
-                    oneway = effectiveOneway,
-                    junction = junction,
-                    maxspeedKmh = parseMaxspeedKmh(maxspeedRaw),
-                    access = access,
-                    motorVehicle = motorVehicle,
-                    vehicle = vehicle,
-                    foot = foot,
-                    sidewalk = sidewalk,
-                    service = service
-                )
-            )
-        } else if (type == "relation" && fromWayId != 0L && viaNodeId != 0L && toWayId != 0L && restrictionTag.isNotEmpty()) {
-            val isOnly = restrictionTag.startsWith("only_")
-            val isNo = restrictionTag.startsWith("no_")
-            if (isOnly || isNo) {
-                restrictionsOut.add(
-                    OsmTurnRestriction(
-                        fromWayId = fromWayId,
-                        viaNodeId = viaNodeId,
-                        toWayId = toWayId,
-                        isOnlyRestriction = isOnly
+            if (validIds.size >= 2) {
+                val effectiveOneway = onewayMotorVehicle.ifEmpty { oneway }
+                waysOut.add(
+                    OsmRawWay(
+                        id = id,
+                        nodeIds = validIds.toLongArray(),
+                        lats = validLats.toDoubleArray(),
+                        lngs = validLngs.toDoubleArray(),
+                        name = name,
+                        nameEl = nameEl,
+                        highway = highway,
+                        oneway = effectiveOneway,
+                        junction = junction,
+                        maxspeedKmh = parseMaxspeedKmh(maxspeedRaw),
+                        access = access,
+                        motorVehicle = motorVehicle,
+                        vehicle = vehicle,
+                        foot = foot,
+                        sidewalk = sidewalk,
+                        service = service
                     )
                 )
+            }
+        } else if (type == "relation" && fromWayId != 0L && viaNodeId != 0L && toWayId != 0L && restrictionTag.isNotEmpty()) {
+            val exemptCar = restrictionExcept.split(';', ',').any { tok ->
+                val t = tok.trim()
+                t == "motorcar" || t == "motor_vehicle"
+            }
+            if (!exemptCar) {
+                val isOnly = restrictionTag.startsWith("only_")
+                val isNo = restrictionTag.startsWith("no_")
+                if (isOnly || isNo) {
+                    restrictionsOut.add(
+                        OsmTurnRestriction(
+                            fromWayId = fromWayId,
+                            viaNodeId = viaNodeId,
+                            toWayId = toWayId,
+                            isOnlyRestriction = isOnly
+                        )
+                    )
+                }
             }
         }
     }
@@ -960,10 +1091,12 @@ internal object OsmStreetGraphEngine {
         return kmh.coerceIn(10.0, 130.0)
     }
 
-    private fun coordHashNodeId(lat: Double, lng: Double): Long {
-        val qlat = (lat / 0.00001).roundToLong()
-        val qlng = (lng / 0.00001).roundToLong()
-        return -((abs(qlat) shl 31) xor (abs(qlng) and 0x7FFF_FFFFL)) - 1L
+    internal fun coordHashNodeId(lat: Double, lng: Double): Long {
+        // Bias signed quantized coordinates into strictly non-negative ranges so
+        // points symmetric across the Equator (lat=0) or Prime Meridian (lng=0) NEVER collide.
+        val qlat = ((lat / 0.00001).roundToLong() + 10_000_000L).coerceIn(0L, 0x7FFF_FFFFL)
+        val qlng = ((lng / 0.00001).roundToLong() + 20_000_000L).coerceIn(0L, 0x7FFF_FFFFL)
+        return -((qlat shl 31) or (qlng and 0x7FFF_FFFFL)) - 1L
     }
 
     private fun buildDatasetFromLocalVectorCacheAroundEndpoints(
@@ -983,19 +1116,25 @@ internal object OsmStreetGraphEngine {
         val east = (maxLng + padLng).coerceIn(-180.0, 180.0)
 
         val ways = ArrayList<OsmRawWay>(256)
+        val seenRoadSignatures = HashSet<Long>(512)
         var synthWayId = -1L
         for (cell in HighZoomVectorEngine.cellCache.values) {
             if (cell.north < south || cell.south > north || cell.east < west || cell.west > east) continue
             for (road in cell.roads) {
                 val n = min(road.lats.size, road.lngs.size)
                 if (n < 2) continue
+                val firstId = coordHashNodeId(road.lats[0], road.lngs[0])
+                val lastId = coordHashNodeId(road.lats[n - 1], road.lngs[n - 1])
+                val sig = firstId * 31L + lastId * 17L + n.toLong()
+                if (!seenRoadSignatures.add(sig)) continue
+
                 val ids = LongArray(n) { i ->
-                    val qlat = (road.lats[i] / 0.000055).roundToLong()
-                    val qlng = (road.lngs[i] / 0.000055).roundToLong()
-                    -((abs(qlat) shl 31) xor (abs(qlng) and 0x7FFF_FFFFL)) - 1L
+                    val qlat = ((road.lats[i] / 0.000055).roundToLong() + 10_000_000L).coerceIn(0L, 0x7FFF_FFFFL)
+                    val qlng = ((road.lngs[i] / 0.000055).roundToLong() + 20_000_000L).coerceIn(0L, 0x7FFF_FFFFL)
+                    -((qlat shl 31) or (qlng and 0x7FFF_FFFFL)) - 1L
                 }
                 val hw = when (road.roadClass) {
-                    VectorRoadClass.MOTORWAY_PRIMARY -> "primary"
+                    VectorRoadClass.MOTORWAY_PRIMARY -> "motorway"
                     VectorRoadClass.SECONDARY -> "secondary"
                     VectorRoadClass.TERTIARY -> "tertiary"
                     VectorRoadClass.RESIDENTIAL -> "residential"
@@ -1038,10 +1177,14 @@ internal object OsmStreetGraphEngine {
             west = west,
             north = north,
             east = east,
-            includesPedestrianCorridor = true,
+            includesPedestrianCorridor = false,
             ways = ways,
             restrictions = emptyList(),
-            fetchedAtMs = System.currentTimeMillis()
+            fetchedAtMs = System.currentTimeMillis(),
+            hasFullLocalStreets = false,
+            hasRestrictionsAndBarriers = false,
+            maxCoveredDistMeters = Double.MAX_VALUE,
+            isLocalVectorOnly = true
         )
     }
 
@@ -1087,8 +1230,13 @@ internal object OsmStreetGraphEngine {
             adjRev.getOrPut(v) { ArrayList(3) }.add(edge)
         }
 
+        val blockedCarNodes = if (travelMode == NavTravelMode.DRIVING && dataset != null) {
+            dataset.blockedCarNodeIds
+        } else {
+            emptySet()
+        }
+
         if (dataset != null) {
-            val blockedCarNodes = if (travelMode == NavTravelMode.DRIVING) dataset.blockedCarNodeIds else emptySet()
             for (way in dataset.ways) {
                 if (!isWayAllowedForMode(way, travelMode)) continue
                 val n = way.nodeIds.size
@@ -1118,9 +1266,6 @@ internal object OsmStreetGraphEngine {
                 for (i in 0 until n - 1) {
                     val u = way.nodeIds[i]
                     val v = way.nodeIds[i + 1]
-                    if (blockedCarNodes.isNotEmpty() && (u in blockedCarNodes || v in blockedCarNodes)) {
-                        continue
-                    }
                     val distM = NavGeoMath.haversineMeters(
                         way.lats[i], way.lngs[i],
                         way.lats[i + 1], way.lngs[i + 1]
@@ -1139,27 +1284,25 @@ internal object OsmStreetGraphEngine {
         }
 
         // Snapshot existing OSM node IDs before stitching corridor highways so we can bridge
-        // the real city streets around endpoints and relay hubs directly onto the corridor.
+        // adjacent road intersections cleanly without fabricating long off-road teleport edges.
         val osmNodeSnapshot = if (extraCorridorPolylines.isNotEmpty() && nodes.isNotEmpty()) {
             nodes.values.toList()
         } else {
             emptyList()
         }
 
-        // Stitch real OSRM corridor highway polylines (if supplied for long distances or fallback)
-        // into the OSM road graph so origin's, relay hubs', and destination's real streets ALWAYS
-        // connect cleanly along real roads!
         if (extraCorridorPolylines.isNotEmpty()) {
-            val baseSpeed = if (travelMode == NavTravelMode.WALKING) 1.38 else 22.0
+            val baseSpeed = if (travelMode == NavTravelMode.WALKING) 1.38 else 14.0
             var corrWayId = -500_000L
 
             fun bridgeToNearestOsmNode(pt: NavLatLng, corrNodeId: Long, maxBridgeMeters: Double, wid: Long) {
                 if (osmNodeSnapshot.isEmpty()) return
-                val degLim = (maxBridgeMeters / 111_000.0) * 1.45
+                val degLatLim = (maxBridgeMeters / 111_000.0) * 1.45
+                val degLngLim = degLatLim / kotlin.math.cos(Math.toRadians(pt.lat)).coerceAtLeast(0.1)
                 var bestNode: OsmGraphNode? = null
                 var bestDist = maxBridgeMeters
                 for (cand in osmNodeSnapshot) {
-                    if (abs(cand.lat - pt.lat) > degLim || abs(cand.lng - pt.lng) > degLim * 1.45) continue
+                    if (abs(cand.lat - pt.lat) > degLatLim || abs(cand.lng - pt.lng) > degLngLim) continue
                     val d = NavGeoMath.haversineMeters(pt.lat, pt.lng, cand.lat, cand.lng)
                     if (d < bestDist) {
                         bestDist = d
@@ -1197,12 +1340,8 @@ internal object OsmStreetGraphEngine {
                         abs(h.lat - pt.lat) < 0.0025 && abs(h.lng - pt.lng) < 0.0032
                     }
                     if (idx == 0 || idx == poly.lastIndex || idx % sampleStride == 0 || nearHub) {
-                        val radius = when {
-                            idx == 0 || idx == poly.lastIndex -> 1_500.0
-                            nearHub -> 900.0
-                            else -> 500.0
-                        }
-                        bridgeToNearestOsmNode(pt, nid, radius, wid)
+                        // Only bridge genuinely adjacent road nodes (<= 45 m) so we never cut across buildings/rivers
+                        bridgeToNearestOsmNode(pt, nid, 45.0, wid)
                     }
                     prevId = nid
                     prevPt = pt
@@ -1222,11 +1361,12 @@ internal object OsmStreetGraphEngine {
             adjFwd = adjFwd,
             adjRev = adjRev,
             restrictionsByViaNode = restrictionsByVia,
-            travelMode = travelMode
+            travelMode = travelMode,
+            blockedCarNodeIds = blockedCarNodes
         )
     }
 
-    private fun isWayAllowedForMode(way: OsmRawWay, mode: NavTravelMode): Boolean {
+    internal fun isWayAllowedForMode(way: OsmRawWay, mode: NavTravelMode): Boolean {
         val hw = way.highway
         if (hw == "proposed" || hw == "construction" || hw == "bus_guideway" || hw == "busway" || hw == "raceway") {
             return false
@@ -1234,22 +1374,25 @@ internal object OsmStreetGraphEngine {
         return when (mode) {
             NavTravelMode.DRIVING -> {
                 if (hw !in DRIVABLE_HIGHWAYS) return false
-                if (way.motorVehicle in RESTRICTED_ACCESS_VALUES) return false
-                if (way.vehicle in RESTRICTED_ACCESS_VALUES) return false
-                if (way.access in RESTRICTED_ACCESS_VALUES && way.motorVehicle != "yes") return false
+                // OSM specificity hierarchy: motorcar/motor_vehicle > vehicle > access
+                val effectiveDrivingAccess = when {
+                    way.motorVehicle.isNotEmpty() -> way.motorVehicle
+                    way.vehicle.isNotEmpty() -> way.vehicle
+                    else -> way.access
+                }
+                if (effectiveDrivingAccess in RESTRICTED_ACCESS_VALUES) return false
                 if (hw == "service" && (way.service == "driveway" || way.service == "emergency_access")) return false
                 true
             }
             NavTravelMode.WALKING -> {
                 if (hw == "motorway" || hw == "motorway_link") return false
+                val footExplicitlyAllowed = way.foot == "yes" || way.foot == "designated" || way.foot == "permissive"
                 if ((hw == "trunk" || hw == "trunk_link") &&
-                    way.foot != "yes" &&
+                    !footExplicitlyAllowed &&
                     way.sidewalk.let { it.isBlank() || it == "no" || it == "none" }
                 ) return false
-                if (way.foot == "no" || way.foot == "private") return false
-                if (way.access == "no" || way.access == "private") {
-                    if (way.foot != "yes" && way.foot != "permissive" && way.foot != "designated") return false
-                }
+                val effectiveFootAccess = if (way.foot.isNotEmpty()) way.foot else way.access
+                if (effectiveFootAccess in RESTRICTED_FOOT_ACCESS_VALUES) return false
                 hw in WALKABLE_HIGHWAYS
             }
         }
@@ -1315,5 +1458,12 @@ internal object OsmStreetGraphEngine {
         "pedestrian", "footway", "path", "steps", "cycleway", "track", "corridor"
     )
 
-    private val RESTRICTED_ACCESS_VALUES = setOf("no", "private", "customers", "agricultural", "forestry")
+    private val RESTRICTED_ACCESS_VALUES = setOf(
+        "no", "private", "customers", "agricultural", "forestry",
+        "destination", "delivery", "permit", "military", "psv", "bus", "taxi", "prohibited"
+    )
+
+    private val RESTRICTED_FOOT_ACCESS_VALUES = setOf(
+        "no", "private", "customers", "prohibited", "use_sidepath", "military"
+    )
 }

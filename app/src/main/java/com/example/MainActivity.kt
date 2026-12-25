@@ -108,6 +108,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import androidx.lifecycle.lifecycleScope
 import kotlin.math.absoluteValue
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -192,10 +193,22 @@ class MainActivity : ComponentActivity() {
                     Intent.ACTION_SCREEN_ON -> refreshKeyguardLockState()
                     Intent.ACTION_USER_PRESENT -> isDeviceLockedState.value = false
                 }
+                updateNavigationLockscreenFlags(
+                    viewModel.isInAppMapNavigationActive.value,
+                    isDeviceLockedState.value
+                )
             }
         }
         lockStateReceiver = receiver
         ContextCompat.registerReceiver(this, receiver, lockFilter, ContextCompat.RECEIVER_NOT_EXPORTED)
+
+        // Keep window flags in sync with navigation state even when Activity is stopped / screen-off
+        lifecycleScope.launch {
+            viewModel.isInAppMapNavigationActive.collect { navActive ->
+                updateNavigationLockscreenFlags(navActive, isDeviceLockedState.value)
+            }
+        }
+
         com.example.ui.components.CarBluetoothBannerSession.resetSession()
         enableEdgeToEdge()
         configureHighRefreshRate()
@@ -260,6 +273,10 @@ class MainActivity : ComponentActivity() {
     override fun onResume() {
         super.onResume()
         refreshKeyguardLockState()
+        updateNavigationLockscreenFlags(
+            viewModel.isInAppMapNavigationActive.value,
+            isDeviceLockedState.value
+        )
         configureHighRefreshRate()
         if (com.example.service.AutoParkLocationService.isMonitoringEnabled(this)) {
             com.example.service.AutoParkLocationService.startMonitoring(this)
@@ -271,10 +288,14 @@ class MainActivity : ComponentActivity() {
 
     override fun onStop() {
         super.onStop()
-        val keepNavAlive = viewModel.isInAppMapNavigationActive.value
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val pm = getSystemService(Context.POWER_SERVICE) as? android.os.PowerManager
+        val isScreenLockedOrOff = (km?.isKeyguardLocked == true) || (pm?.isInteractive == false)
+        val keepNavAlive = viewModel.isInAppMapNavigationActive.value && isScreenLockedOrOff
+        updateNavigationLockscreenFlags(viewModel.isInAppMapNavigationActive.value, isDeviceLockedState.value || isScreenLockedOrOff)
         if (!isChangingConfigurations) {
             com.example.ui.components.CarBluetoothBannerSession.resetSession()
-            viewModel.onAppBackgrounded()
+            viewModel.onAppBackgrounded(keepNavigationAliveForLockscreen = keepNavAlive)
         }
         if (!keepNavAlive) {
             com.example.ui.screens.MapTileEngine.clearMemoryCache()

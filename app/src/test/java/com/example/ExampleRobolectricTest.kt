@@ -658,5 +658,252 @@ class ExampleRobolectricTest {
       com.example.util.WhatsNewManager.hasMessageChanged(app)
     )
   }
+
+  @Test
+  fun testComputeLiveNavigationStateGuardsEtaAndOffRouteHysteresis() {
+    // 10 km straight highway east along lat 39.6600 (lng 20.8000 -> 20.9168, ~10,000 m, 360 s @ 100 km/h)
+    val start = com.example.navigation.NavLatLng(39.6600, 20.8000)
+    val mid = com.example.navigation.NavLatLng(39.6600, 20.8584)
+    val end = com.example.navigation.NavLatLng(39.6600, 20.9168)
+    val poly = listOf(start, mid, end)
+    val cumDist = com.example.navigation.NavGeoMath.cumulativeDistances(poly)
+    val totalDist = cumDist.last()
+    val route = com.example.navigation.ComputedRoute(
+      origin = start,
+      destination = end,
+      destinationTitle = "Highway Exit",
+      travelMode = com.example.navigation.NavTravelMode.DRIVING,
+      polylinePoints = poly,
+      steps = listOf(
+        com.example.navigation.NavStep(
+          instruction = "Head east",
+          streetName = "A2 Highway",
+          maneuverType = com.example.navigation.NavManeuverType.DEPART,
+          distanceMeters = totalDist * 0.5,
+          durationSeconds = 180.0,
+          maneuverPoint = start,
+          startPolylineIndex = 0
+        ),
+        com.example.navigation.NavStep(
+          instruction = "Turn right",
+          streetName = "Exit Ramp",
+          maneuverType = com.example.navigation.NavManeuverType.RIGHT,
+          distanceMeters = totalDist * 0.5,
+          durationSeconds = 180.0,
+          maneuverPoint = mid,
+          startPolylineIndex = 1
+        ),
+        com.example.navigation.NavStep(
+          instruction = "Arrive at Highway Exit",
+          streetName = "Highway Exit",
+          maneuverType = com.example.navigation.NavManeuverType.ARRIVE,
+          distanceMeters = 0.0,
+          durationSeconds = 0.0,
+          maneuverPoint = end,
+          startPolylineIndex = 2
+        )
+      ),
+      totalDistanceMeters = totalDist,
+      totalDurationSeconds = 360.0,
+      exploredSegments = emptyList()
+    )
+
+    fun loc(lat: Double, lng: Double, accuracy: Float = 6f, speed: Float = 27f, bearing: Float = 90f): android.location.Location {
+      return android.location.Location("test").apply {
+        latitude = lat
+        longitude = lng
+        this.accuracy = accuracy
+        this.speed = speed
+        this.bearing = bearing
+      }
+    }
+
+    // 1. Halfway along 100 km/h highway -> ETA must be ~180 s (NOT inflated to > 400 s by urban speed cap)
+    val halfState = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6600, 20.8584),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = com.example.navigation.LiveNavigationState()
+    )
+    org.junit.Assert.assertTrue(
+      "Highway remainingDurationSeconds (${halfState.remainingDurationSeconds}s) should be ~180s",
+      halfState.remainingDurationSeconds in 160.0..200.0
+    )
+    org.junit.Assert.assertFalse("Should not be arrived at halfway", halfState.hasArrived)
+
+    // 2. False-arrival guard: passing 160 m north of destination (remainingDist ~ 0, crossTrack ~ 160 m) must NOT arrive
+    val parallelPass = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6615, 20.9168),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = halfState
+    )
+    org.junit.Assert.assertFalse("Passing 160m away from destination must NOT trigger arrival", parallelPass.hasArrived)
+
+    // 3. Monotonic step guard: after advancing past mid (+30m -> step 2), a 15m backward GPS jitter keeps step 2
+    val pastMid = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6600, 20.8588),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = halfState
+    )
+    assertEquals(2, pastMid.currentStepIndex)
+    val minorBackwardJitter = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6600, 20.8586),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = pastMid
+    )
+    assertEquals("Minor backward GPS jitter must not revert completed step", 2, minorBackwardJitter.currentStepIndex)
+
+    // 4. Off-route accuracy gate + 3-consecutive-sample hysteresis + polylineSnapPoint stays on route
+    val noisyOffRoute = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6612, 20.8300, accuracy = 85f),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = com.example.navigation.LiveNavigationState()
+    )
+    org.junit.Assert.assertFalse("Inaccurate (>35m) GPS fix must not trigger off-route", noisyOffRoute.isOffRoute)
+    assertEquals(0, noisyOffRoute.consecutiveOffRouteSamples)
+
+    val off1 = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6610, 20.8300, accuracy = 8f),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = noisyOffRoute
+    )
+    org.junit.Assert.assertFalse("1st off-route sample should not reroute yet", off1.isOffRoute)
+    assertEquals(1, off1.consecutiveOffRouteSamples)
+    assertEquals("polylineSnapPoint must remain on route polyline", 39.6600, off1.polylineSnapPoint!!.lat, 0.0001)
+
+    val off2 = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6610, 20.8310, accuracy = 8f),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = off1
+    )
+    org.junit.Assert.assertFalse("2nd off-route sample should not reroute yet", off2.isOffRoute)
+    assertEquals(2, off2.consecutiveOffRouteSamples)
+
+    val off3 = com.example.navigation.NavGeoMath.computeLiveNavigationState(
+      location = loc(39.6610, 20.8320, accuracy = 8f),
+      compassAzimuthDeg = 90f,
+      route = route,
+      cumDist = cumDist,
+      previousState = off2
+    )
+    org.junit.Assert.assertTrue("3rd consecutive accurate off-route sample must trigger off-route", off3.isOffRoute)
+    assertEquals(3, off3.consecutiveOffRouteSamples)
+  }
+
+  @Test
+  fun testParseOsrmJsonHandlesMissingDurationWalkingClampAndLoops() {
+    // 1. Missing duration field falls back cleanly (never Double.MAX_VALUE)
+    val missingDurJson = """
+      {
+        "code": "Ok",
+        "routes": [{
+          "distance": 1000.0,
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [[20.8500, 39.6600], [20.8550, 39.6600], [20.8600, 39.6600]]
+          },
+          "legs": [{
+            "steps": [{
+              "name": "Main St",
+              "distance": 1000.0,
+              "maneuver": { "type": "depart", "location": [20.8500, 39.6600] }
+            }]
+          }]
+        }]
+      }
+    """.trimIndent()
+    val parsedDriving = com.example.navigation.FastRouteFinderEngine.parseOsrmJson(
+      jsonBody = missingDurJson,
+      travelMode = com.example.navigation.NavTravelMode.DRIVING,
+      isGreek = false
+    )
+    org.junit.Assert.assertNotNull(parsedDriving)
+    org.junit.Assert.assertTrue(
+      "Fallback duration (${parsedDriving!!.durationSeconds}) must be finite and realistic",
+      parsedDriving.durationSeconds.isFinite() && parsedDriving.durationSeconds in 20.0..500.0
+    )
+
+    // 2. Walking duration clamp scales step durations proportionally AND looping geometry advances step indices monotonically
+    val walkingLoopJson = """
+      {
+        "code": "Ok",
+        "routes": [{
+          "distance": 1000.0,
+          "duration": 100.0,
+          "geometry": {
+            "type": "LineString",
+            "coordinates": [
+              [20.8500, 39.6600],
+              [20.8520, 39.6600],
+              [20.8520, 39.6620],
+              [20.8500, 39.6620],
+              [20.8500, 39.6601]
+            ]
+          },
+          "legs": [{
+            "steps": [
+              {
+                "name": "South Leg",
+                "distance": 500.0,
+                "duration": 50.0,
+                "maneuver": { "type": "depart", "location": [20.8500, 39.6600] }
+              },
+              {
+                "name": "East Leg",
+                "distance": 500.0,
+                "duration": 50.0,
+                "maneuver": { "type": "turn", "modifier": "left", "location": [20.8520, 39.6600] }
+              },
+              {
+                "name": "Loop End",
+                "distance": 0.0,
+                "duration": 0.0,
+                "maneuver": { "type": "arrive", "location": [20.8500, 39.6601] }
+              }
+            ]
+          }]
+        }]
+      }
+    """.trimIndent()
+    val parsedWalking = com.example.navigation.FastRouteFinderEngine.parseOsrmJson(
+      jsonBody = walkingLoopJson,
+      travelMode = com.example.navigation.NavTravelMode.WALKING,
+      isGreek = false
+    )
+    org.junit.Assert.assertNotNull(parsedWalking)
+    org.junit.Assert.assertTrue(
+      "Walking 1000m must clamp unrealistic 100s duration to >= 700s (got ${parsedWalking!!.durationSeconds})",
+      parsedWalking.durationSeconds >= 700.0
+    )
+    val sumStepDur = parsedWalking.steps.sumOf { it.durationSeconds }
+    assertEquals(
+      "Scaled step durations should match clamped total walking duration",
+      parsedWalking.durationSeconds,
+      sumStepDur,
+      2.0
+    )
+    assertEquals(
+      "First depart step must match start of loop (index 0), not tail (index 4)",
+      0,
+      parsedWalking.steps[0].startPolylineIndex
+    )
+    org.junit.Assert.assertTrue(
+      "Second step index must strictly follow first step",
+      parsedWalking.steps[1].startPolylineIndex in 1..2
+    )
+  }
 }
 

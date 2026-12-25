@@ -69,7 +69,11 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -90,6 +94,8 @@ import com.example.navigation.NavTravelMode
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.roundToInt
+import kotlinx.coroutines.delay
 
 internal fun maneuverIconFor(type: NavManeuverType): ImageVector = when (type) {
     NavManeuverType.DEPART -> Icons.Default.Navigation
@@ -124,7 +130,8 @@ fun HistoryMapSelectedSpotNavCard(
     onStartInAppRouteSearch: () -> Unit,
     onOpenWaypointRadar: () -> Unit,
     onDismiss: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isImperial: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     // Match the exact History Map bottom entry sheet palette with NO outline
@@ -165,8 +172,8 @@ fun HistoryMapSelectedSpotNavCard(
         val locale = if (isGreek) Locale("el", "GR") else Locale.US
         SimpleDateFormat("MMM d • HH:mm", locale).format(Date(spot.timestamp))
     }
-    val distLabel = remember(distanceFromUserMeters, isGreek) {
-        distanceFromUserMeters?.let { NavGeoMath.formatNavDistance(it, isGreek) }
+    val distLabel = remember(distanceFromUserMeters, isGreek, isImperial) {
+        distanceFromUserMeters?.let { NavGeoMath.formatNavDistance(it, isGreek, isImperial) }
     }
 
     Surface(
@@ -287,7 +294,8 @@ fun HistoryMapSelectedSpotNavCard(
                         text = if (isGreek) "Πυξίδα" else "Radar",
                         fontSize = 13.sp,
                         fontWeight = FontWeight.SemiBold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -314,7 +322,8 @@ fun HistoryMapSelectedSpotNavCard(
                         text = if (isGreek) "Πλοήγηση εδώ" else "Navigate Here",
                         fontSize = 13.5.sp,
                         fontWeight = FontWeight.Bold,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -341,6 +350,7 @@ fun RouteSearchingStatusPill(
         border = BorderStroke(1.dp, Color(0xFF29B6F6).copy(alpha = 0.45f)),
         modifier = modifier
             .statusBarsPadding()
+            .widthIn(max = 520.dp)
             .testTag("route_searching_pill")
     ) {
         Row(
@@ -359,7 +369,9 @@ fun RouteSearchingStatusPill(
                 fontSize = 13.5.sp,
                 fontWeight = FontWeight.SemiBold,
                 color = colorScheme.onSurface,
-                maxLines = 1
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f, fill = false)
             )
             IconButton(
                 onClick = onCancel,
@@ -393,7 +405,8 @@ fun RouteConfirmationSheetCard(
     onSelectTravelMode: (NavTravelMode) -> Unit,
     onCancel: () -> Unit,
     onConfirmStart: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isImperial: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     // Exact History Map entry sheet palette — zero border/outline
@@ -426,13 +439,22 @@ fun RouteConfirmationSheetCard(
         else -> Color(0xFF382D24)
     }
 
+    // Tick once every 30s so arrival clock stays current if the user lingers on the preview sheet
+    var minuteTick by remember { mutableLongStateOf(System.currentTimeMillis() / 30_000L) }
+    LaunchedEffect(Unit) {
+        while (true) {
+            delay(30_000L)
+            minuteTick = System.currentTimeMillis() / 30_000L
+        }
+    }
+
     val etaLabel = remember(route.totalDurationSeconds, isGreek) {
         NavGeoMath.formatNavDuration(route.totalDurationSeconds, isGreek)
     }
-    val distLabel = remember(route.totalDistanceMeters, isGreek) {
-        NavGeoMath.formatNavDistance(route.totalDistanceMeters, isGreek)
+    val distLabel = remember(route.totalDistanceMeters, isGreek, isImperial) {
+        NavGeoMath.formatNavDistance(route.totalDistanceMeters, isGreek, isImperial)
     }
-    val arrivalClock = remember(route.totalDurationSeconds, isGreek) {
+    val arrivalClock = remember(route.totalDurationSeconds, isGreek, minuteTick) {
         NavGeoMath.formatArrivalClock(route.totalDurationSeconds, isGreek)
     }
 
@@ -579,21 +601,25 @@ fun RouteConfirmationSheetCard(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(horizontal = 16.dp, vertical = 12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
                                 text = etaLabel,
                                 fontSize = 25.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = colorScheme.primary
+                                color = colorScheme.primary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = if (isGreek) "Άφιξη στις $arrivalClock" else "Arrive $arrivalClock",
                                 fontSize = 12.5.sp,
                                 color = sheetSubtitleColor,
-                                fontWeight = FontWeight.Medium
+                                fontWeight = FontWeight.Medium,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                         Surface(
@@ -615,7 +641,8 @@ fun RouteConfirmationSheetCard(
                                     text = distLabel,
                                     fontSize = 14.5.sp,
                                     fontWeight = FontWeight.Bold,
-                                    color = sheetTitleColor
+                                    color = sheetTitleColor,
+                                    maxLines = 1
                                 )
                             }
                         }
@@ -643,7 +670,9 @@ fun RouteConfirmationSheetCard(
                         Text(
                             text = if (isGreek) "Ακύρωση" else "Cancel",
                             fontSize = 14.sp,
-                            fontWeight = FontWeight.SemiBold
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
 
@@ -668,7 +697,9 @@ fun RouteConfirmationSheetCard(
                         Text(
                             text = if (isGreek) "Έναρξη" else "Start",
                             fontSize = 15.sp,
-                            fontWeight = FontWeight.ExtraBold
+                            fontWeight = FontWeight.ExtraBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                     }
                 }
@@ -734,7 +765,8 @@ fun ActiveNavigationTopBanner(
     liveState: LiveNavigationState,
     isGreek: Boolean,
     isOled: Boolean,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isImperial: Boolean = false
 ) {
     val activeStep = route.steps.getOrNull(liveState.currentStepIndex) ?: route.steps.lastOrNull()
     val nextStep = route.steps.getOrNull(liveState.currentStepIndex + 1)
@@ -804,7 +836,9 @@ fun ActiveNavigationTopBanner(
                                 text = if (isGreek) "Επαναϋπολογισμός..." else "Rerouting...",
                                 fontSize = 17.sp,
                                 fontWeight = FontWeight.ExtraBold,
-                                color = Color.White
+                                color = Color.White,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     } else if (liveState.hasArrived) {
@@ -812,7 +846,9 @@ fun ActiveNavigationTopBanner(
                             text = if (isGreek) "Φτάσατε!" else "You've Arrived!",
                             fontSize = 22.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = route.destinationTitle,
@@ -823,10 +859,12 @@ fun ActiveNavigationTopBanner(
                         )
                     } else {
                         Text(
-                            text = NavGeoMath.formatNavDistance(liveState.distanceToNextTurnMeters, isGreek),
+                            text = NavGeoMath.formatNavDistance(liveState.distanceToNextTurnMeters, isGreek, isImperial),
                             fontSize = 24.sp,
                             fontWeight = FontWeight.ExtraBold,
-                            color = Color.White
+                            color = Color.White,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
                         )
                         Text(
                             text = activeStep?.instruction ?: route.destinationTitle,
@@ -1027,12 +1065,13 @@ fun ActiveNavigationBottomBar(
     isOled: Boolean,
     onToggleStepsSheet: () -> Unit,
     onExitNavigation: () -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isImperial: Boolean = false
 ) {
     val colorScheme = MaterialTheme.colorScheme
     val barBg = if (isOled) Color(0xFF0A0A0A) else colorScheme.surfaceContainer
     val etaStr = NavGeoMath.formatNavDuration(liveState.remainingDurationSeconds, isGreek)
-    val distStr = NavGeoMath.formatNavDistance(liveState.remainingDistanceMeters, isGreek)
+    val distStr = NavGeoMath.formatNavDistance(liveState.remainingDistanceMeters, isGreek, isImperial)
     val arrivalStr = NavGeoMath.formatArrivalClock(liveState.remainingDurationSeconds, isGreek)
 
     Column(
@@ -1114,7 +1153,7 @@ fun ActiveNavigationBottomBar(
                                     )
                                     if (step.distanceMeters > 0.0) {
                                         Text(
-                                            text = NavGeoMath.formatNavDistance(step.distanceMeters, isGreek),
+                                            text = NavGeoMath.formatNavDistance(step.distanceMeters, isGreek, isImperial),
                                             fontSize = 11.5.sp,
                                             color = colorScheme.onSurfaceVariant
                                         )
@@ -1178,7 +1217,8 @@ fun ActiveNavigationBottomBar(
                         fontSize = 23.sp,
                         fontWeight = FontWeight.ExtraBold,
                         color = Color(0xFF00C853),
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                     Text(
                         text = if (liveState.hasArrived) {
@@ -1196,6 +1236,16 @@ fun ActiveNavigationBottomBar(
 
                 // Live Speedometer Badge (when moving or driving)
                 if (route.travelMode == NavTravelMode.DRIVING && !liveState.hasArrived) {
+                    val displaySpeed = if (isImperial) {
+                        (liveState.speedKmh * 0.621371).roundToInt()
+                    } else {
+                        liveState.speedKmh
+                    }
+                    val speedUnit = when {
+                        isImperial -> "mph"
+                        isGreek -> "χλμ/ώ"
+                        else -> "km/h"
+                    }
                     Surface(
                         shape = RoundedCornerShape(14.dp),
                         color = if (isOled) Color(0xFF161616) else colorScheme.surfaceContainerHigh,
@@ -1206,13 +1256,13 @@ fun ActiveNavigationBottomBar(
                             horizontalAlignment = Alignment.CenterHorizontally
                         ) {
                             Text(
-                                text = "${liveState.speedKmh}",
+                                text = "$displaySpeed",
                                 fontSize = 15.sp,
                                 fontWeight = FontWeight.ExtraBold,
                                 color = colorScheme.onSurface
                             )
                             Text(
-                                text = "km/h",
+                                text = speedUnit,
                                 fontSize = 9.5.sp,
                                 color = colorScheme.onSurfaceVariant
                             )

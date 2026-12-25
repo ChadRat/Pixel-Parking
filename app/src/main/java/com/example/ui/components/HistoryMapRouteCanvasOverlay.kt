@@ -28,10 +28,12 @@ import com.example.navigation.InAppNavigationPhase
 import com.example.navigation.LiveNavigationState
 import com.example.navigation.LiveStreetSearchBuffer
 import com.example.navigation.NavLatLng
-import com.example.ui.screens.latLngToScreenPx
 import kotlin.math.atan2
+import kotlin.math.ceil
 import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.pow
 import kotlin.math.sin
 
@@ -47,6 +49,7 @@ private class StreetWebRenderCache {
     var tipFloatCount: Int = 0
 
     var lastBuffer: LiveStreetSearchBuffer? = null
+    var lastGeneration: Long = -1L
     var lastCount: Int = -1
     var lastLat: Double = Double.NaN
     var lastLng: Double = Double.NaN
@@ -81,7 +84,9 @@ private class StreetWebRenderCache {
         canvasW: Float,
         canvasH: Float
     ) {
+        val generation = buffer.generation
         if (lastBuffer === buffer &&
+            lastGeneration == generation &&
             lastCount == segCount &&
             lastLat == centerLat &&
             lastLng == centerLng &&
@@ -94,6 +99,7 @@ private class StreetWebRenderCache {
             return
         }
         lastBuffer = buffer
+        lastGeneration = generation
         lastCount = segCount
         lastLat = centerLat
         lastLng = centerLng
@@ -103,7 +109,15 @@ private class StreetWebRenderCache {
         lastW = canvasW
         lastH = canvasH
 
-        if (segCount <= 0) {
+        if (segCount <= 0 ||
+            !centerLat.isFinite() ||
+            !centerLng.isFinite() ||
+            !zoom.isFinite() ||
+            !viewportCenterX.isFinite() ||
+            !viewportCenterY.isFinite() ||
+            canvasW <= 0f ||
+            canvasH <= 0f
+        ) {
             lineFloatCount = 0
             tipFloatCount = 0
             return
@@ -133,6 +147,10 @@ private class StreetWebRenderCache {
             val sy1 = viewportCenterY + ((by1[i] - centerNormY) * worldSize).toFloat()
             val sx2 = viewportCenterX + ((bx2[i] - centerNormX) * worldSize).toFloat()
             val sy2 = viewportCenterY + ((by2[i] - centerNormY) * worldSize).toFloat()
+
+            if (!sx1.isFinite() || !sy1.isFinite() || !sx2.isFinite() || !sy2.isFinite()) {
+                continue
+            }
 
             if ((sx1 < -marginPx && sx2 < -marginPx) || (sx1 > maxX && sx2 > maxX) ||
                 (sy1 < -marginPx && sy2 < -marginPx) || (sy1 > maxY && sy2 > maxY)
@@ -195,24 +213,31 @@ fun HistoryMapRouteCanvasOverlay(
     val traveledPath = remember { Path() }
     val arrowPath = remember { Path() }
     val webRenderCache = remember { StreetWebRenderCache() }
+    val remainingPointsBuffer = remember { ArrayList<NavLatLng>(256) }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val drawLat = centerLatState.doubleValue
         val drawLng = centerLngState.doubleValue
         val drawZoom = zoomState.floatValue
+        if (!drawLat.isFinite() || !drawLng.isFinite() || !drawZoom.isFinite() ||
+            !viewportCenterX.isFinite() || !viewportCenterY.isFinite()
+        ) {
+            return@Canvas
+        }
         val searchProgress = searchAnimProgressState.floatValue.coerceIn(0f, 1f)
         val pulseSec = pulseTimeSecState.floatValue
         val liveGen = liveSearchGenerationState.intValue
 
-        fun project(lat: Double, lng: Double): Offset = latLngToScreenPx(
-            lat = lat,
-            lng = lng,
-            centerLat = drawLat,
-            centerLng = drawLng,
-            zoom = drawZoom,
-            viewportCenterX = viewportCenterX,
-            viewportCenterY = viewportCenterY
-        )
+        // Precompute Mercator frame parameters once per draw pass (exact match with StreetWebRenderCache)
+        val worldSize = 256.0 * 2.0.pow(drawZoom.toDouble())
+        val centerNormX = LiveStreetSearchBuffer.lngToNormX(drawLng)
+        val centerNormY = LiveStreetSearchBuffer.latToNormY(drawLat)
+
+        fun project(lat: Double, lng: Double): Offset {
+            val sx = viewportCenterX + ((LiveStreetSearchBuffer.lngToNormX(lng) - centerNormX) * worldSize).toFloat()
+            val sy = viewportCenterY + ((LiveStreetSearchBuffer.latToNormY(lat) - centerNormY) * worldSize).toFloat()
+            return Offset(sx, sy)
+        }
 
         // LIVE REAL-TIME MULTI-HUB DIRECTIONAL STREET EXPLORATION (while Bidirectional A* is running!)
         if (phase == InAppNavigationPhase.SEARCHING_ROUTE && route == null) {
@@ -376,38 +401,52 @@ fun HistoryMapRouteCanvasOverlay(
             }
 
             InAppNavigationPhase.NAVIGATING, InAppNavigationPhase.ARRIVED -> {
-                val splitIdx = liveNavState.traveledSegmentIndex.coerceIn(0, (resolvedRoute.polylinePoints.size - 1).coerceAtLeast(0))
+                val pts = resolvedRoute.polylinePoints
+                val splitIdx = liveNavState.traveledSegmentIndex.coerceIn(0, (pts.size - 1).coerceAtLeast(0))
+                // Always split the route along the true polyline projection so off-route GPS never bends the line
+                val splitPoint = liveNavState.polylineSnapPoint ?: liveNavState.userSnappedPoint
 
                 // 1. Traveled path (muted translucent slate so remaining path pops cleanly)
-                if (splitIdx > 0 && resolvedRoute.polylinePoints.size >= 2) {
+                if (pts.size >= 2 && (splitIdx > 0 || splitPoint != null)) {
                     traveledPath.reset()
-                    val firstPt = project(resolvedRoute.polylinePoints[0].lat, resolvedRoute.polylinePoints[0].lng)
-                    traveledPath.moveTo(firstPt.x, firstPt.y)
-                    for (i in 1..splitIdx) {
-                        val p = project(resolvedRoute.polylinePoints[i].lat, resolvedRoute.polylinePoints[i].lng)
-                        traveledPath.lineTo(p.x, p.y)
+                    val firstPt = project(pts[0].lat, pts[0].lng)
+                    if (firstPt.x.isFinite() && firstPt.y.isFinite()) {
+                        traveledPath.moveTo(firstPt.x, firstPt.y)
+                        for (i in 1..splitIdx) {
+                            val p = project(pts[i].lat, pts[i].lng)
+                            if (p.x.isFinite() && p.y.isFinite()) {
+                                traveledPath.lineTo(p.x, p.y)
+                            }
+                        }
+                        splitPoint?.let { sp ->
+                            val spPt = project(sp.lat, sp.lng)
+                            if (spPt.x.isFinite() && spPt.y.isFinite()) {
+                                traveledPath.lineTo(spPt.x, spPt.y)
+                            }
+                        }
+                        drawPath(
+                            path = traveledPath,
+                            color = if (isDark) Color(0xFF6B7B8F).copy(alpha = 0.45f) else Color(0xFF94A3B8).copy(alpha = 0.55f),
+                            style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                        )
                     }
-                    liveNavState.userSnappedPoint?.let { sp ->
-                        val spPt = project(sp.lat, sp.lng)
-                        traveledPath.lineTo(spPt.x, spPt.y)
-                    }
-                    drawPath(
-                        path = traveledPath,
-                        color = if (isDark) Color(0xFF6B7B8F).copy(alpha = 0.45f) else Color(0xFF94A3B8).copy(alpha = 0.55f),
-                        style = Stroke(width = 6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                    )
                 }
 
                 // 2. Active remaining quickest route (Google Maps luminous navigation blue-cyan with crisp border)
-                val remainingPoints = buildList {
-                    liveNavState.userSnappedPoint?.let { add(it) }
-                    for (i in (splitIdx + 1) until resolvedRoute.polylinePoints.size) {
-                        add(resolvedRoute.polylinePoints[i])
+                remainingPointsBuffer.clear()
+                if (splitPoint != null) {
+                    remainingPointsBuffer.add(splitPoint)
+                    for (i in (splitIdx + 1) until pts.size) {
+                        remainingPointsBuffer.add(pts[i])
+                    }
+                } else {
+                    for (i in splitIdx until pts.size) {
+                        remainingPointsBuffer.add(pts[i])
                     }
                 }
-                if (remainingPoints.size >= 2) {
+                if (remainingPointsBuffer.size >= 2) {
                     drawQuickestRoutePolyline(
-                        points = remainingPoints,
+                        points = remainingPointsBuffer,
                         revealFraction = 1f,
                         project = ::project,
                         pathBuffer = routePath,
@@ -419,7 +458,7 @@ fun HistoryMapRouteCanvasOverlay(
                     )
                     if (!resolvedRoute.isOfflineFallback) {
                         drawDirectionChevrons(
-                            points = remainingPoints,
+                            points = remainingPointsBuffer,
                             startIdx = 0,
                             project = ::project,
                             chevronColor = Color.White.copy(alpha = 0.92f)
@@ -500,6 +539,7 @@ private fun DrawScope.drawInitialStreetScanRings(
     pulseSec: Float,
     isDark: Boolean
 ) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
     val ringColor = if (isDark) Color(0xFF38B6FF) else Color(0xFF157EFB)
     val maxR = 46.dp.toPx()
     val strokePx = 2.2.dp.toPx()
@@ -524,6 +564,7 @@ private fun DrawScope.drawInitialStreetScanRings(
 }
 
 private fun DrawScope.drawMeetingFlash(center: Offset, alpha: Float, pulseSec: Float) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
     val pulse = 0.5f + 0.5f * sin(pulseSec * 8f)
     val r = (16.dp.toPx() + 10.dp.toPx() * pulse)
     drawCircle(
@@ -547,6 +588,7 @@ private fun DrawScope.drawMeetingFlash(center: Offset, alpha: Float, pulseSec: F
 }
 
 private fun DrawScope.drawRelayHubBeacon(center: Offset, pulseSec: Float, alpha: Float) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
     val pulse = ((pulseSec * 1.05f) % 1f)
     val haloRadius = (9.dp.toPx() + 13.dp.toPx() * pulse)
     val haloAlpha = (1f - pulse) * 0.45f * alpha
@@ -589,17 +631,34 @@ private fun DrawScope.drawQuickestRoutePolyline(
     val partialT = maxIdxFloat - fullEndIdx
 
     pathBuffer.reset()
-    val p0 = project(points[0].lat, points[0].lng)
-    pathBuffer.moveTo(p0.x, p0.y)
-    for (i in 1..fullEndIdx) {
+    var hasStarted = false
+    for (i in 0..fullEndIdx) {
         val pi = project(points[i].lat, points[i].lng)
-        pathBuffer.lineTo(pi.x, pi.y)
+        if (!pi.x.isFinite() || !pi.y.isFinite()) continue
+        if (!hasStarted) {
+            pathBuffer.moveTo(pi.x, pi.y)
+            hasStarted = true
+        } else {
+            pathBuffer.lineTo(pi.x, pi.y)
+        }
     }
     if (partialT > 0.001f && fullEndIdx < points.lastIndex) {
         val a = project(points[fullEndIdx].lat, points[fullEndIdx].lng)
         val b = project(points[fullEndIdx + 1].lat, points[fullEndIdx + 1].lng)
-        pathBuffer.lineTo(a.x + (b.x - a.x) * partialT, a.y + (b.y - a.y) * partialT)
+        if (a.x.isFinite() && a.y.isFinite() && b.x.isFinite() && b.y.isFinite()) {
+            val px = a.x + (b.x - a.x) * partialT
+            val py = a.y + (b.y - a.y) * partialT
+            if (px.isFinite() && py.isFinite()) {
+                if (!hasStarted) {
+                    pathBuffer.moveTo(px, py)
+                    hasStarted = true
+                } else {
+                    pathBuffer.lineTo(px, py)
+                }
+            }
+        }
     }
+    if (!hasStarted) return
 
     val dashEffect = if (isDashed) {
         PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 10.dp.toPx()), 0f)
@@ -633,45 +692,131 @@ private fun DrawScope.drawQuickestRoutePolyline(
     )
 }
 
+/**
+ * Liang-Barsky 2D viewport clip returning packed interval [t0, t1] in [0, 1] if segment (ax, ay)-(bx, by)
+ * intersects [minX, maxX] x [minY, maxY], or null when completely outside.
+ */
+private fun clipSegmentToViewport(
+    ax: Float,
+    ay: Float,
+    dx: Float,
+    dy: Float,
+    minX: Float,
+    minY: Float,
+    maxX: Float,
+    maxY: Float
+): Long {
+    var t0 = 0f
+    var t1 = 1f
+
+    fun clipEdge(p: Float, q: Float): Boolean {
+        if (p == 0f) return q >= 0f
+        val r = q / p
+        if (p < 0f) {
+            if (r > t1) return false
+            if (r > t0) t0 = r
+        } else {
+            if (r < t0) return false
+            if (r < t1) t1 = r
+        }
+        return true
+    }
+
+    if (!clipEdge(-dx, ax - minX)) return -1L
+    if (!clipEdge(dx, maxX - ax)) return -1L
+    if (!clipEdge(-dy, ay - minY)) return -1L
+    if (!clipEdge(dy, maxY - ay)) return -1L
+    if (t1 < t0) return -1L
+
+    val hi = t0.toRawBits().toLong() and 0xFFFFFFFFL
+    val lo = t1.toRawBits().toLong() and 0xFFFFFFFFL
+    return (hi shl 32) or lo
+}
+
 private fun DrawScope.drawDirectionChevrons(
     points: List<NavLatLng>,
     startIdx: Int,
     project: (Double, Double) -> Offset,
     chevronColor: Color
 ) {
-    if (points.size < 2) return
+    if (points.size < 2 || size.width <= 0f || size.height <= 0f) return
     val spacingPx = 56.dp.toPx()
+    if (!spacingPx.isFinite() || spacingPx <= 1f) return
     val armPx = 3.2.dp.toPx()
     val strokePx = 1.6.dp.toPx()
+    val minX = -20f
+    val minY = -20f
+    val maxX = size.width + 20f
+    val maxY = size.height + 20f
     var accumulated = spacingPx * 0.5f
 
     for (i in startIdx until points.lastIndex) {
         val a = project(points[i].lat, points[i].lng)
         val b = project(points[i + 1].lat, points[i + 1].lng)
-        val segLen = hypot(b.x - a.x, b.y - a.y)
-        if (segLen < 2f) continue
-        val angleRad = atan2((b.y - a.y).toDouble(), (b.x - a.x).toDouble())
+        if (!a.x.isFinite() || !a.y.isFinite() || !b.x.isFinite() || !b.y.isFinite()) continue
+        val dx = b.x - a.x
+        val dy = b.y - a.y
+        val segLen = hypot(dx, dy)
+        if (!segLen.isFinite() || segLen <= 0.001f) continue
+
+        // Accumulate tiny sub-pixel segments so chevrons still appear along zoomed-out polylines
+        // without drawing noisy arrows from sub-half-pixel vectors.
+        if (segLen < 0.5f) {
+            accumulated = (accumulated + segLen).coerceAtMost(spacingPx - 0.01f)
+            continue
+        }
+
+        // Fast viewport rejection + Liang-Barsky clipping prevents millions of iterations at max zoom
+        if ((a.x < minX && b.x < minX) || (a.x > maxX && b.x > maxX) ||
+            (a.y < minY && b.y < minY) || (a.y > maxY && b.y > maxY)
+        ) {
+            accumulated = (accumulated + segLen) % spacingPx
+            continue
+        }
+
+        val clipped = clipSegmentToViewport(a.x, a.y, dx, dy, minX, minY, maxX, maxY)
+        if (clipped == -1L) {
+            accumulated = (accumulated + segLen) % spacingPx
+            continue
+        }
+
+        val t0 = Float.fromBits((clipped ushr 32).toInt())
+        val t1 = Float.fromBits((clipped and 0xFFFFFFFFL).toInt())
+        val minPos = max(0f, t0 * segLen)
+        val maxPos = min(segLen, t1 * segLen)
 
         var pos = spacingPx - accumulated
-        while (pos < segLen) {
-            val t = pos / segLen
-            val cx = a.x + (b.x - a.x) * t
-            val cy = a.y + (b.y - a.y) * t
-            if (cx in -20f..(size.width + 20f) && cy in -20f..(size.height + 20f)) {
-                val backLeftX = cx - cos(angleRad - 0.65).toFloat() * armPx
-                val backLeftY = cy - sin(angleRad - 0.65).toFloat() * armPx
-                val backRightX = cx - cos(angleRad + 0.65).toFloat() * armPx
-                val backRightY = cy - sin(angleRad + 0.65).toFloat() * armPx
-                drawLine(chevronColor, Offset(backLeftX, backLeftY), Offset(cx, cy), strokePx, StrokeCap.Round)
-                drawLine(chevronColor, Offset(backRightX, backRightY), Offset(cx, cy), strokePx, StrokeCap.Round)
+        if (pos < minPos) {
+            val stepsToSkip = ceil(((minPos - pos) / spacingPx).toDouble()).toFloat()
+            pos += stepsToSkip * spacingPx
+        }
+
+        if (pos <= maxPos && pos < segLen) {
+            val angleRad = atan2(dy.toDouble(), dx.toDouble())
+            val leftDx = cos(angleRad - 0.65).toFloat() * armPx
+            val leftDy = sin(angleRad - 0.65).toFloat() * armPx
+            val rightDx = cos(angleRad + 0.65).toFloat() * armPx
+            val rightDy = sin(angleRad + 0.65).toFloat() * armPx
+
+            var drawnOnSeg = 0
+            while (pos <= maxPos && pos < segLen && drawnOnSeg < 128) {
+                val t = pos / segLen
+                val cx = a.x + dx * t
+                val cy = a.y + dy * t
+                if (cx in minX..maxX && cy in minY..maxY) {
+                    drawLine(chevronColor, Offset(cx - leftDx, cy - leftDy), Offset(cx, cy), strokePx, StrokeCap.Round)
+                    drawLine(chevronColor, Offset(cx - rightDx, cy - rightDy), Offset(cx, cy), strokePx, StrokeCap.Round)
+                }
+                pos += spacingPx
+                drawnOnSeg++
             }
-            pos += spacingPx
         }
         accumulated = (accumulated + segLen) % spacingPx
     }
 }
 
 private fun DrawScope.drawOriginBeacon(center: Offset, pulseSec: Float) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
     val pulse = ((pulseSec * 0.9f) % 1f)
     val haloRadius = (11.dp.toPx() + 14.dp.toPx() * pulse)
     val haloAlpha = (1f - pulse) * 0.42f
@@ -698,6 +843,7 @@ private fun DrawScope.drawOriginBeacon(center: Offset, pulseSec: Float) {
 }
 
 private fun DrawScope.drawDestinationBeacon(center: Offset, pulseSec: Float) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
     val pulse = ((pulseSec * 0.85f + 0.4f) % 1f)
     val haloRadius = (12.dp.toPx() + 14.dp.toPx() * pulse)
     val haloAlpha = (1f - pulse) * 0.40f
@@ -729,6 +875,8 @@ private fun DrawScope.drawNavigationChevronPuck(
     pulseSec: Float,
     arrowPath: Path
 ) {
+    if (!center.x.isFinite() || !center.y.isFinite()) return
+    val safeHeading = if (headingDegrees.isFinite()) headingDegrees else 0f
     val pulse = 0.5f + 0.5f * sin(pulseSec * 3.2f)
     // Soft directional radar glow
     drawCircle(
@@ -758,7 +906,7 @@ private fun DrawScope.drawNavigationChevronPuck(
 
     // Rotated Google Maps directional navigation arrow inside puck
     val r = 10.5.dp.toPx()
-    rotate(degrees = headingDegrees, pivot = center) {
+    rotate(degrees = safeHeading, pivot = center) {
         arrowPath.reset()
         arrowPath.moveTo(center.x, center.y - r)
         arrowPath.lineTo(center.x + r * 0.78f, center.y + r * 0.78f)
