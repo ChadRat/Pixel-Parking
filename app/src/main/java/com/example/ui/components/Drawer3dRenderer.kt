@@ -372,10 +372,18 @@ object Drawer3dEngine {
     private val engineLock = Object()
     @Volatile
     private var workerThread: EngineThread? = null
+    @Volatile
+    private var eglPermanentlyUnavailable = false
 
-    private fun ensureStarted(): EngineThread {
+    internal fun markEglUnavailable() {
+        eglPermanentlyUnavailable = true
+    }
+
+    private fun ensureStarted(): EngineThread? {
+        if (eglPermanentlyUnavailable) return null
         workerThread?.let { if (it.isAlive) return it }
         synchronized(engineLock) {
+            if (eglPermanentlyUnavailable) return null
             workerThread?.let { if (it.isAlive) return it }
             val thread = EngineThread { snapshot ->
                 _snapshotFlow.value = snapshot
@@ -388,7 +396,7 @@ object Drawer3dEngine {
 
     fun prewarm(palette: Drawer3dPalette) {
         try {
-            ensureStarted().requestPrewarm(palette)
+            ensureStarted()?.requestPrewarm(palette)
         } catch (_: Throwable) {
             // EGL unavailable (e.g. headless unit test or unsupported GPU context)
         }
@@ -405,9 +413,11 @@ object Drawer3dEngine {
         palette: Drawer3dPalette?,
         onFirstFrameSwapped: (() -> Unit)? = null
     ) {
-        ensureStarted().attachSurface(
-            surface, width, height, yawDeg, badgeSpinDeg, clockHourCwDeg, clockMinuteCwDeg, palette, onFirstFrameSwapped
-        )
+        try {
+            ensureStarted()?.attachSurface(
+                surface, width, height, yawDeg, badgeSpinDeg, clockHourCwDeg, clockMinuteCwDeg, palette, onFirstFrameSwapped
+            )
+        } catch (_: Throwable) {}
     }
 
     fun updateYaw(surface: SurfaceTexture, yawDeg: Float) {
@@ -681,150 +691,155 @@ private class EngineThread(
     }
 
     override fun run() {
-        while (true) {
-            var doSurfaceChange: Boolean
-            var targetSurface: SurfaceTexture?
-            var releaseList: Array<SurfaceTexture>?
-            var doRenderLive: Boolean
-            var localYaw: Float
-            var localSpinDeg: Float
-            var localHourCwDeg: Float
-            var localMinuteCwDeg: Float
-            var localPalette: Drawer3dPalette?
-            var needSize: Boolean
-            var localW: Int
-            var localH: Int
-            var firstFrameCb: (() -> Unit)?
-            var doSnapshot: Boolean
-            var snapPal: Drawer3dPalette?
+        try {
+            while (true) {
+                var doSurfaceChange: Boolean
+                var targetSurface: SurfaceTexture?
+                var releaseList: Array<SurfaceTexture>?
+                var doRenderLive: Boolean
+                var localYaw: Float
+                var localSpinDeg: Float
+                var localHourCwDeg: Float
+                var localMinuteCwDeg: Float
+                var localPalette: Drawer3dPalette?
+                var needSize: Boolean
+                var localW: Int
+                var localH: Int
+                var firstFrameCb: (() -> Unit)?
+                var doSnapshot: Boolean
+                var snapPal: Drawer3dPalette?
 
-            synchronized(lock) {
-                while (true) {
-                    val hasWork = surfaceChanged ||
-                        surfacesToRelease.isNotEmpty() ||
-                        (windowSurface != EGL10.EGL_NO_SURFACE && dirty && palette != null) ||
-                        (!eglInitialized && (prewarmPalette != null || pendingSurface != null)) ||
-                        (windowSurface == EGL10.EGL_NO_SURFACE && !surfaceChanged && snapshotRequested && prewarmPalette != null)
+                synchronized(lock) {
+                    while (true) {
+                        val hasWork = surfaceChanged ||
+                            surfacesToRelease.isNotEmpty() ||
+                            (windowSurface != EGL10.EGL_NO_SURFACE && dirty && palette != null) ||
+                            (!eglInitialized && (prewarmPalette != null || pendingSurface != null)) ||
+                            (windowSurface == EGL10.EGL_NO_SURFACE && !surfaceChanged && snapshotRequested && prewarmPalette != null)
 
-                    if (hasWork) break
-                    try {
-                        priority = Thread.NORM_PRIORITY - 1
-                        lock.wait()
-                    } catch (_: InterruptedException) {
+                        if (hasWork) break
+                        try {
+                            priority = Thread.NORM_PRIORITY - 1
+                            lock.wait()
+                        } catch (_: InterruptedException) {
+                            return
+                        }
+                    }
+
+                    doSurfaceChange = surfaceChanged
+                    targetSurface = pendingSurface
+                    surfaceChanged = false
+
+                    releaseList = if (surfacesToRelease.isNotEmpty()) {
+                        val arr = surfacesToRelease.toTypedArray()
+                        surfacesToRelease.clear()
+                        arr
+                    } else {
+                        null
+                    }
+
+                    localYaw = yawDeg
+                    localSpinDeg = badgeSpinDeg
+                    localHourCwDeg = clockHourCwDeg
+                    localMinuteCwDeg = clockMinuteCwDeg
+                    localPalette = palette ?: prewarmPalette
+                    needSize = sizeDirty
+                    localW = viewportW
+                    localH = viewportH
+
+                    doRenderLive = dirty && localPalette != null
+                    if (doRenderLive && !doSurfaceChange && windowSurface != EGL10.EGL_NO_SURFACE) {
+                        dirty = false
+                        sizeDirty = false
+                    }
+                    firstFrameCb = pendingFirstFrameCallback
+
+                    doSnapshot = !doSurfaceChange &&
+                        windowSurface == EGL10.EGL_NO_SURFACE &&
+                        snapshotRequested &&
+                        prewarmPalette != null
+                    snapPal = prewarmPalette
+                    if (doSnapshot) {
+                        snapshotRequested = false
+                    }
+                }
+
+                // 1. Lazy one-time EGL + GL resource warmup
+                if (!eglInitialized) {
+                    if (!initEglOnce()) {
+                        Drawer3dEngine.markEglUnavailable()
+                        releaseList?.forEach { safeReleaseSurfaceTexture(it) }
                         return
                     }
                 }
 
-                doSurfaceChange = surfaceChanged
-                targetSurface = pendingSurface
-                surfaceChanged = false
-
-                releaseList = if (surfacesToRelease.isNotEmpty()) {
-                    val arr = surfacesToRelease.toTypedArray()
-                    surfacesToRelease.clear()
-                    arr
-                } else {
-                    null
-                }
-
-                localYaw = yawDeg
-                localSpinDeg = badgeSpinDeg
-                localHourCwDeg = clockHourCwDeg
-                localMinuteCwDeg = clockMinuteCwDeg
-                localPalette = palette ?: prewarmPalette
-                needSize = sizeDirty
-                localW = viewportW
-                localH = viewportH
-
-                doRenderLive = dirty && localPalette != null
-                if (doRenderLive && !doSurfaceChange && windowSurface != EGL10.EGL_NO_SURFACE) {
-                    dirty = false
-                    sizeDirty = false
-                }
-                firstFrameCb = pendingFirstFrameCallback
-
-                doSnapshot = !doSurfaceChange &&
-                    windowSurface == EGL10.EGL_NO_SURFACE &&
-                    snapshotRequested &&
-                    prewarmPalette != null
-                snapPal = prewarmPalette
-                if (doSnapshot) {
-                    snapshotRequested = false
-                }
-            }
-
-            // 1. Lazy one-time EGL + GL resource warmup
-            if (!eglInitialized) {
-                if (!initEglOnce()) {
+                // 2. Attach / detach TextureView window surface
+                if (doSurfaceChange) {
+                    switchWindowSurface(targetSurface)
                     releaseList?.forEach { safeReleaseSurfaceTexture(it) }
-                    return
-                }
-            }
-
-            // 2. Attach / detach TextureView window surface
-            if (doSurfaceChange) {
-                switchWindowSurface(targetSurface)
-                releaseList?.forEach { safeReleaseSurfaceTexture(it) }
-                // Immediately consume dirty state for first frame on newly attached surface
-                val palNow: Drawer3dPalette?
-                val yawNow: Float
-                val spinNow: Float
-                val hourNow: Float
-                val minNow: Float
-                val wNow: Int
-                val hNow: Int
-                val cbNow: (() -> Unit)?
-                synchronized(lock) {
-                    palNow = palette ?: prewarmPalette
-                    yawNow = yawDeg
-                    spinNow = badgeSpinDeg
-                    hourNow = clockHourCwDeg
-                    minNow = clockMinuteCwDeg
-                    wNow = viewportW
-                    hNow = viewportH
-                    cbNow = pendingFirstFrameCallback
-                    if (windowSurface != EGL10.EGL_NO_SURFACE && palNow != null) {
-                        dirty = false
-                        sizeDirty = false
-                        pendingFirstFrameCallback = null
-                    }
-                }
-                if (windowSurface != EGL10.EGL_NO_SURFACE && palNow != null) {
-                    if (!glResourcesInitialized) initGlResourcesOnce()
-                    renderLiveFrame(wNow, hNow, true, yawNow, spinNow, hourNow, minNow, palNow)
-                    cbNow?.let { cb -> mainHandler.post(cb) }
-                }
-                continue
-            }
-
-            // Release any orphaned surfaces even if surfaceChanged was already handled
-            releaseList?.forEach { safeReleaseSurfaceTexture(it) }
-
-            // 3. Render live interactive 3D frame on attached TextureView
-            if (windowSurface != EGL10.EGL_NO_SURFACE && doRenderLive && localPalette != null) {
-                if (!glResourcesInitialized) initGlResourcesOnce()
-                renderLiveFrame(localW, localH, needSize, localYaw, localSpinDeg, localHourCwDeg, localMinuteCwDeg, localPalette)
-                if (firstFrameCb != null) {
+                    // Immediately consume dirty state for first frame on newly attached surface
+                    val palNow: Drawer3dPalette?
+                    val yawNow: Float
+                    val spinNow: Float
+                    val hourNow: Float
+                    val minNow: Float
+                    val wNow: Int
+                    val hNow: Int
+                    val cbNow: (() -> Unit)?
                     synchronized(lock) {
-                        if (pendingFirstFrameCallback === firstFrameCb) {
+                        palNow = palette ?: prewarmPalette
+                        yawNow = yawDeg
+                        spinNow = badgeSpinDeg
+                        hourNow = clockHourCwDeg
+                        minNow = clockMinuteCwDeg
+                        wNow = viewportW
+                        hNow = viewportH
+                        cbNow = pendingFirstFrameCallback
+                        if (windowSurface != EGL10.EGL_NO_SURFACE && palNow != null) {
+                            dirty = false
+                            sizeDirty = false
                             pendingFirstFrameCallback = null
                         }
                     }
-                    mainHandler.post(firstFrameCb)
+                    if (windowSurface != EGL10.EGL_NO_SURFACE && palNow != null) {
+                        if (!glResourcesInitialized) initGlResourcesOnce()
+                        renderLiveFrame(wNow, hNow, true, yawNow, spinNow, hourNow, minNow, palNow)
+                        cbNow?.let { cb -> mainHandler.post(cb) }
+                    }
+                    continue
                 }
-                continue
-            }
 
-            // 4. Offscreen 0-degree pre-warm snapshot when idle (keeps Frame 0 instant!)
-            if (doSnapshot && snapPal != null && supportsPbuffer) {
-                if (!glResourcesInitialized && dummyPbufferSurface != EGL10.EGL_NO_SURFACE) {
-                    egl?.eglMakeCurrent(eglDisplay, dummyPbufferSurface, dummyPbufferSurface, eglContext)
-                    initGlResourcesOnce()
+                // Release any orphaned surfaces even if surfaceChanged was already handled
+                releaseList?.forEach { safeReleaseSurfaceTexture(it) }
+
+                // 3. Render live interactive 3D frame on attached TextureView
+                if (windowSurface != EGL10.EGL_NO_SURFACE && doRenderLive && localPalette != null) {
+                    if (!glResourcesInitialized) initGlResourcesOnce()
+                    renderLiveFrame(localW, localH, needSize, localYaw, localSpinDeg, localHourCwDeg, localMinuteCwDeg, localPalette)
+                    if (firstFrameCb != null) {
+                        synchronized(lock) {
+                            if (pendingFirstFrameCallback === firstFrameCb) {
+                                pendingFirstFrameCallback = null
+                            }
+                        }
+                        mainHandler.post(firstFrameCb)
+                    }
+                    continue
                 }
-                if (glResourcesInitialized) {
-                    renderOffscreenSnapshot(snapPal)
+
+                // 4. Offscreen 0-degree pre-warm snapshot when idle (keeps Frame 0 instant!)
+                if (doSnapshot && snapPal != null && supportsPbuffer) {
+                    if (!glResourcesInitialized && dummyPbufferSurface != EGL10.EGL_NO_SURFACE) {
+                        egl?.eglMakeCurrent(eglDisplay, dummyPbufferSurface, dummyPbufferSurface, eglContext)
+                        initGlResourcesOnce()
+                    }
+                    if (glResourcesInitialized) {
+                        renderOffscreenSnapshot(snapPal)
+                    }
                 }
             }
+        } catch (_: Throwable) {
+            Drawer3dEngine.markEglUnavailable()
         }
     }
 

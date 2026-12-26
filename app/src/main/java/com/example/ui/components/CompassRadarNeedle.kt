@@ -242,7 +242,8 @@ fun CompassRadarNeedle(
     val currentInnerSpeed by rememberUpdatedState(animatedInnerSpeed)
     val currentFillRatio by rememberUpdatedState(fillRatio)
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(isLifecycleResumed) {
+        if (!isLifecycleResumed) return@LaunchedEffect
         var lastTimeNanos = withFrameNanos { it }
         while (isActive) {
             withFrameNanos { nowNanos ->
@@ -292,8 +293,8 @@ fun CompassRadarNeedle(
 
     // Gentle expanding sonar wave while acquiring Bluetooth signal lock
     var sonarPhase by remember { mutableFloatStateOf(0f) }
-    LaunchedEffect(isBtProximityMode, hasSignalLock) {
-        if (!isBtProximityMode || hasSignalLock) {
+    LaunchedEffect(isLifecycleResumed, isBtProximityMode, hasSignalLock) {
+        if (!isLifecycleResumed || !isBtProximityMode || hasSignalLock) {
             sonarPhase = 0f
             return@LaunchedEffect
         }
@@ -332,7 +333,7 @@ fun CompassRadarNeedle(
                     val strength = polarSectorStrengths[i].coerceIn(0f, 1f)
                     val sectorWorldDeg = i * 30f
                     // Canvas 0° is 3 o'clock, North (0° azimuth) is 12 o'clock (-90°)
-                    val startAngle = (sectorWorldDeg - compassAzimuth) - 90f - 12f
+                    val startAngle = (sectorWorldDeg - safeAzimuth) - 90f - 12f
                     val alpha = if (strength > 0.02f) {
                         (0.14f + 0.78f * strength * strength).coerceIn(0f, 0.92f)
                     } else {

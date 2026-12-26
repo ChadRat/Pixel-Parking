@@ -215,6 +215,17 @@ fun HistoryMapRouteCanvasOverlay(
     val arrowPath = remember { Path() }
     val webRenderCache = remember { StreetWebRenderCache() }
     val remainingPointsBuffer = remember { ArrayList<NavLatLng>(256) }
+    val density = androidx.compose.ui.platform.LocalDensity.current
+    val cachedDashEffect = remember(density) {
+        with(density) {
+            PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 10.dp.toPx()), 0f)
+        }
+    }
+    if (phase != InAppNavigationPhase.SEARCHING_ROUTE && webRenderCache.lastBuffer != null) {
+        webRenderCache.lastBuffer = null
+        webRenderCache.lineFloatCount = 0
+        webRenderCache.tipFloatCount = 0
+    }
 
     Canvas(modifier = modifier.fillMaxSize()) {
         val drawLat = centerLatState.doubleValue
@@ -295,7 +306,7 @@ fun HistoryMapRouteCanvasOverlay(
                 drawOriginBeacon(project(o.lat, o.lng), pulseSec)
             }
             pendingDestination?.let { d ->
-                drawDestinationBeacon(project(d.lat, d.lng), pulseSec)
+                drawDestinationBeacon(project(d.lat, d.lng), pulseSec, isExpressiveMaps = isExpressiveMaps)
             }
             return@Canvas
         }
@@ -370,12 +381,12 @@ fun HistoryMapRouteCanvasOverlay(
                         primaryGlowColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFB300) else Color(0xFF00E676),
                         coreColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFE082) else Color(0xFF5CFFA8),
                         outlineColor = if (resolvedRoute.isOfflineFallback) Color(0xFF7A4F00) else Color(0xFF005C2E),
-                        isDashed = resolvedRoute.isOfflineFallback
+                        dashPathEffect = if (resolvedRoute.isOfflineFallback) cachedDashEffect else null
                     )
                 }
 
                 drawOriginBeacon(originPt, pulseSec)
-                drawDestinationBeacon(destPt, pulseSec)
+                drawDestinationBeacon(destPt, pulseSec, isExpressiveMaps = isExpressiveMaps)
             }
 
             InAppNavigationPhase.ROUTE_PREVIEW -> {
@@ -389,7 +400,7 @@ fun HistoryMapRouteCanvasOverlay(
                     primaryGlowColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFB300) else Color(0xFF00E676),
                     coreColor = if (resolvedRoute.isOfflineFallback) Color(0xFFFFE082) else Color(0xFF39F38D),
                     outlineColor = if (resolvedRoute.isOfflineFallback) Color(0xFF7A4F00) else Color(0xFF066335),
-                    isDashed = resolvedRoute.isOfflineFallback
+                    dashPathEffect = if (resolvedRoute.isOfflineFallback) cachedDashEffect else null
                 )
                 if (!resolvedRoute.isOfflineFallback) {
                     drawDirectionChevrons(
@@ -400,7 +411,7 @@ fun HistoryMapRouteCanvasOverlay(
                     )
                 }
                 drawOriginBeacon(originPt, pulseSec)
-                drawDestinationBeacon(destPt, pulseSec)
+                drawDestinationBeacon(destPt, pulseSec, isExpressiveMaps = isExpressiveMaps)
             }
 
             InAppNavigationPhase.NAVIGATING, InAppNavigationPhase.ARRIVED -> {
@@ -457,7 +468,7 @@ fun HistoryMapRouteCanvasOverlay(
                         primaryGlowColor = if (isExpressiveMaps) Color(0xFF1E78FF) else Color(0xFF1A73E8),
                         coreColor = if (isExpressiveMaps) Color(0xFF2D84FF) else Color(0xFF4BA3FF),
                         outlineColor = if (isExpressiveMaps) Color(0xFF0E4EC2) else Color(0xFF0D47A1),
-                        isDashed = resolvedRoute.isOfflineFallback
+                        dashPathEffect = if (resolvedRoute.isOfflineFallback) cachedDashEffect else null
                     )
                     if (!resolvedRoute.isOfflineFallback) {
                         drawDirectionChevrons(
@@ -627,7 +638,7 @@ private fun DrawScope.drawQuickestRoutePolyline(
     primaryGlowColor: Color,
     coreColor: Color,
     outlineColor: Color,
-    isDashed: Boolean = false
+    dashPathEffect: PathEffect? = null
 ) {
     if (points.size < 2 || revealFraction <= 0f) return
     val maxIdxFloat = (points.size - 1) * revealFraction.coerceIn(0f, 1f)
@@ -664,11 +675,7 @@ private fun DrawScope.drawQuickestRoutePolyline(
     }
     if (!hasStarted) return
 
-    val dashEffect = if (isDashed) {
-        PathEffect.dashPathEffect(floatArrayOf(14.dp.toPx(), 10.dp.toPx()), 0f)
-    } else {
-        null
-    }
+    val dashEffect = dashPathEffect
 
     // Soft outer bloom glow
     drawPath(

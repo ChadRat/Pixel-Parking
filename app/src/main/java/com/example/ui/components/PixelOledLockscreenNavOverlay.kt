@@ -166,6 +166,8 @@ fun PixelOledLockscreenNavOverlay(
     ) {
         val canvasW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
         val canvasH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val shiftXPx = with(density) { shiftX.toPx() }
+        val shiftYPx = with(density) { shiftY.toPx() }
 
         // Shared heading-up projection parameters so canvas route & floating turn callout align pixel-perfectly
         val anchor = liveState.userSnappedPoint ?: route.origin
@@ -174,9 +176,11 @@ fun PixelOledLockscreenNavOverlay(
         val cosH = cos(headingRad)
         val sinH = sin(headingRad)
         val cosLat = cos(Math.toRadians(anchor.lat)).coerceAtLeast(0.1)
-        val originScreenX = canvasW * 0.5f
-        val originScreenY = canvasH * 0.72f
-        val lookAheadMeters = (liveState.distanceToNextTurnMeters * 1.45).coerceIn(200.0, 900.0)
+        val originScreenX = canvasW * 0.5f + shiftXPx
+        // Reserve extra vertical room when locked so the taller "Tap to unlock" footer never overlaps the road pill or puck
+        val originScreenY = (canvasH * (if (isDeviceLocked) 0.63f else 0.72f)) + shiftYPx
+        val safeTurnDist = if (liveState.distanceToNextTurnMeters.isFinite()) liveState.distanceToNextTurnMeters else 200.0
+        val lookAheadMeters = (safeTurnDist * 1.45).coerceIn(200.0, 900.0)
         val pxPerMeter = (canvasH * 0.54f) / lookAheadMeters.toFloat()
 
         fun projectHeadingUp(lat: Double, lng: Double): Offset {
@@ -211,25 +215,24 @@ fun PixelOledLockscreenNavOverlay(
             val turnPx = projectHeadingUp(upcomingTurnPoint.lat, upcomingTurnPoint.lng)
             val topSafePx = with(density) { 172.dp.toPx() }
             val botSafePx = originScreenY - with(density) { 64.dp.toPx() }
-            if (turnPx.x.isFinite() && turnPx.y.isFinite() &&
-                turnPx.x in 16f..(canvasW - 16f) &&
-                turnPx.y in topSafePx..botSafePx
-            ) {
-                val bubbleEstW = with(density) { 170.dp.toPx() }
-                val bubbleEstH = with(density) { 42.dp.toPx() }
+            val bubbleEstW = with(density) { 170.dp.toPx() }
+            val bubbleEstH = with(density) { 42.dp.toPx() }
+            val minMarginPx = with(density) { 12.dp.toPx() }
+            val gapPx = with(density) { 10.dp.toPx() }
+            val clampedCallout = computeOledCalloutClampedPosition(
+                turnX = turnPx.x,
+                turnY = turnPx.y,
+                canvasW = canvasW,
+                topSafePx = topSafePx,
+                botSafePx = botSafePx,
+                bubbleW = bubbleEstW,
+                bubbleH = bubbleEstH,
+                minMarginPx = minMarginPx,
+                gapPx = gapPx
+            )
+            if (clampedCallout != null) {
+                val (bubbleX, bubbleY) = clampedCallout
                 val placeLeft = turnPx.x >= canvasW * 0.44f
-                val bubbleX = if (placeLeft) {
-                    (turnPx.x - bubbleEstW - with(density) { 10.dp.toPx() }).coerceIn(
-                        with(density) { 12.dp.toPx() },
-                        (canvasW - bubbleEstW - with(density) { 12.dp.toPx() }).coerceAtLeast(12f)
-                    )
-                } else {
-                    (turnPx.x + with(density) { 12.dp.toPx() }).coerceIn(
-                        with(density) { 12.dp.toPx() },
-                        (canvasW - bubbleEstW - with(density) { 12.dp.toPx() }).coerceAtLeast(12f)
-                    )
-                }
-                val bubbleY = (turnPx.y - bubbleEstH * 0.85f).coerceIn(topSafePx, botSafePx - bubbleEstH)
 
                 Surface(
                     shape = RoundedCornerShape(
@@ -275,7 +278,7 @@ fun PixelOledLockscreenNavOverlay(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .offset { IntOffset(0, pillTopPx) },
+                    .offset { IntOffset(shiftXPx.roundToInt(), pillTopPx) },
                 contentAlignment = Alignment.TopCenter
             ) {
                 Surface(
@@ -308,12 +311,12 @@ fun PixelOledLockscreenNavOverlay(
                 .padding(horizontal = 8.dp, vertical = 6.dp),
             horizontalAlignment = Alignment.Start
         ) {
-            val hasThenTab = !liveState.hasArrived && !liveState.isRerouting && nextStep != null
+            val thenStep = if (!liveState.hasArrived && !liveState.isRerouting) nextStep else null
             Surface(
                 shape = RoundedCornerShape(
                     topStart = 22.dp,
                     topEnd = 22.dp,
-                    bottomStart = if (hasThenTab) 4.dp else 22.dp,
+                    bottomStart = if (thenStep != null) 4.dp else 22.dp,
                     bottomEnd = 22.dp
                 ),
                 color = cardBg,
@@ -374,7 +377,7 @@ fun PixelOledLockscreenNavOverlay(
                 }
             }
 
-            if (hasThenTab && nextStep != null) {
+            if (thenStep != null) {
                 Surface(
                     shape = RoundedCornerShape(bottomStart = 16.dp, bottomEnd = 16.dp),
                     color = cardBg,
@@ -392,7 +395,7 @@ fun PixelOledLockscreenNavOverlay(
                             color = Color(0xFFE0E0E0)
                         )
                         Icon(
-                            imageVector = maneuverIconFor(nextStep.maneuverType),
+                            imageVector = maneuverIconFor(thenStep.maneuverType),
                             contentDescription = null,
                             tint = Color.White,
                             modifier = Modifier.size(18.dp)
@@ -420,16 +423,17 @@ fun PixelOledLockscreenNavOverlay(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
                     .navigationBarsPadding()
-                    .padding(end = 16.dp, bottom = 104.dp)
+                    .offset(x = shiftX, y = shiftY)
+                    .padding(end = 16.dp, bottom = 120.dp)
             )
         }
 
         // 5. BOTTOM PURE-BLACK CENTERED ETA FOOTER WITH MATERIAL 3 EXPRESSIVE BUTTONS
+        // Outer pure-black container stays anchored to screen edges (no 2dp vector bleed); only inner content shifts
         Column(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
-                .fillMaxWidth()
-                .offset(x = shiftX, y = shiftY),
+                .fillMaxWidth(),
             horizontalAlignment = Alignment.CenterHorizontally
         ) {
             // Seamless fade from monochrome map into pure black OLED footer
@@ -450,7 +454,8 @@ fun PixelOledLockscreenNavOverlay(
                     .fillMaxWidth()
                     .background(Color.Black)
                     .navigationBarsPadding()
-                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                    .padding(horizontal = 18.dp, vertical = 12.dp)
+                    .offset(x = shiftX, y = shiftY),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 val etaText = if (liveState.hasArrived) {
@@ -587,6 +592,34 @@ fun PixelOledLockscreenNavOverlay(
     }
 }
 
+internal fun computeOledCalloutClampedPosition(
+    turnX: Float,
+    turnY: Float,
+    canvasW: Float,
+    topSafePx: Float,
+    botSafePx: Float,
+    bubbleW: Float,
+    bubbleH: Float,
+    minMarginPx: Float,
+    gapPx: Float
+): Pair<Float, Float>? {
+    if (!turnX.isFinite() || !turnY.isFinite() || !canvasW.isFinite() ||
+        !topSafePx.isFinite() || !botSafePx.isFinite() || !bubbleW.isFinite() ||
+        !bubbleH.isFinite() || !minMarginPx.isFinite() || !gapPx.isFinite()
+    ) return null
+    val maxY = botSafePx - bubbleH
+    if (maxY < topSafePx) return null
+    if (turnX < -40f || turnX > canvasW + 40f || turnY < topSafePx - 30f || turnY > botSafePx + 20f) {
+        return null
+    }
+    val placeLeft = turnX >= canvasW * 0.44f
+    val rawX = if (placeLeft) turnX - bubbleW - gapPx else turnX + gapPx
+    val maxX = (canvasW - bubbleW - minMarginPx).coerceAtLeast(minMarginPx)
+    val bubbleX = rawX.coerceIn(minMarginPx, maxX)
+    val bubbleY = (turnY - bubbleH - gapPx * 0.5f).coerceIn(topSafePx, maxY)
+    return bubbleX to bubbleY
+}
+
 /**
  * Pure-black heading-up minimalist vector map renderer for Pixel Ultra Power Saving OLED mode:
  * - Pitch-black #000000 background
@@ -646,6 +679,7 @@ private fun OledMinimalVectorRouteCanvas(
                         if (drawnContextSegs > 340) break
                         val p1 = toHeadingUpScreen(road.lats[i], road.lngs[i])
                         val p2 = toHeadingUpScreen(road.lats[i + 1], road.lngs[i + 1])
+                        if (!p1.x.isFinite() || !p1.y.isFinite() || !p2.x.isFinite() || !p2.y.isFinite()) continue
                         if ((p1.x in -margin..(size.width + margin) && p1.y in -margin..(size.height + margin)) ||
                             (p2.x in -margin..(size.width + margin) && p2.y in -margin..(size.height + margin))
                         ) {
@@ -690,20 +724,31 @@ private fun OledMinimalVectorRouteCanvas(
             // 3. Crisp thick pure-white upcoming route polyline
             if (pts.size >= 2) {
                 routePath.reset()
+                var hasStartedRoute = false
                 val startPt = toHeadingUpScreen(routeAnchor.lat, routeAnchor.lng)
-                routePath.moveTo(startPt.x, startPt.y)
+                if (startPt.x.isFinite() && startPt.y.isFinite()) {
+                    routePath.moveTo(startPt.x, startPt.y)
+                    hasStartedRoute = true
+                }
                 val maxAheadPx = size.height * 1.9f
                 for (i in (startIdx + 1) until pts.size) {
                     val pt = toHeadingUpScreen(pts[i].lat, pts[i].lng)
                     if (!pt.x.isFinite() || !pt.y.isFinite()) continue
-                    routePath.lineTo(pt.x, pt.y)
+                    if (!hasStartedRoute) {
+                        routePath.moveTo(pt.x, pt.y)
+                        hasStartedRoute = true
+                    } else {
+                        routePath.lineTo(pt.x, pt.y)
+                    }
                     if (pt.y < -maxAheadPx) break
                 }
-                drawPath(
-                    path = routePath,
-                    color = Color.White,
-                    style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
-                )
+                if (hasStartedRoute) {
+                    drawPath(
+                        path = routePath,
+                        color = Color.White,
+                        style = Stroke(width = 8.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
+                    )
+                }
             }
 
             // 4. Destination monochrome ring when visible in viewport

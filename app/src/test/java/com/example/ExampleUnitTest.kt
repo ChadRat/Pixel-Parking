@@ -2342,7 +2342,95 @@ class ExampleUnitTest {
             asymmetric.first < symmetric.first
         )
     }
+
+    @Test
+    fun testHapticSportsCarFallbackWaveformLengthsMatchAndValidRange() {
+        val timings = com.example.util.HapticHelper.sportsCarFallbackTimings
+        val amplitudes = com.example.util.HapticHelper.sportsCarFallbackAmplitudes
+        assertEquals(
+            "VibrationEffect.createWaveform requires timings.size == amplitudes.size",
+            timings.size,
+            amplitudes.size
+        )
+        assertTrue("Waveform must be non-empty", timings.isNotEmpty())
+        assertTrue("All timings must be non-negative", timings.all { it >= 0L })
+        assertTrue("All amplitudes must be within 0..255", amplitudes.all { it in 0..255 })
+    }
+
+    @Test
+    fun testComputeOledCalloutClampedPositionHandlesTightAndNarrowViewports() {
+        // 1. Tight landscape / split-screen where botSafePx - bubbleH < topSafePx must return null, never throw
+        val tightResult = com.example.ui.components.computeOledCalloutClampedPosition(
+            turnX = 400f,
+            turnY = 200f,
+            canvasW = 800f,
+            topSafePx = 300f,
+            botSafePx = 320f,
+            bubbleW = 170f,
+            bubbleH = 80f,
+            minMarginPx = 12f,
+            gapPx = 10f
+        )
+        org.junit.Assert.assertNull("Tight viewport with inverted Y range must return null", tightResult)
+
+        // 2. Ultra-narrow viewport where canvasW < bubbleW + 2*minMarginPx must clamp without throwing
+        val narrowResult = com.example.ui.components.computeOledCalloutClampedPosition(
+            turnX = 60f,
+            turnY = 260f,
+            canvasW = 140f,
+            topSafePx = 120f,
+            botSafePx = 400f,
+            bubbleW = 170f,
+            bubbleH = 42f,
+            minMarginPx = 12f,
+            gapPx = 10f
+        )
+        assertNotNull("Narrow viewport should clamp safely", narrowResult)
+        assertEquals(12f, narrowResult!!.first, 0.01f)
+        assertTrue(narrowResult.second in 120f..(400f - 42f))
+
+        // 3. Non-finite inputs must return null
+        val nanResult = com.example.ui.components.computeOledCalloutClampedPosition(
+            turnX = Float.NaN,
+            turnY = 250f,
+            canvasW = 1080f,
+            topSafePx = 172f,
+            botSafePx = 1200f,
+            bubbleW = 170f,
+            bubbleH = 42f,
+            minMarginPx = 12f,
+            gapPx = 10f
+        )
+        org.junit.Assert.assertNull("NaN turnX must return null", nanResult)
+
+        // 4. Normal portrait placement clamps cleanly inside safe bounds
+        val normalResult = com.example.ui.components.computeOledCalloutClampedPosition(
+            turnX = 540f,
+            turnY = 600f,
+            canvasW = 1080f,
+            topSafePx = 172f,
+            botSafePx = 1200f,
+            bubbleW = 170f,
+            bubbleH = 42f,
+            minMarginPx = 12f,
+            gapPx = 10f
+        )
+        assertNotNull(normalResult)
+        assertTrue(normalResult!!.first in 12f..(1080f - 170f - 12f))
+        assertTrue(normalResult.second in 172f..(1200f - 42f))
+    }
+
+    @Test
+    fun testCompassStateCardinalDirectionHandlesNonFiniteAndNegativeAzimuth() {
+        assertEquals("North", com.example.sensor.CompassState(azimuthDegrees = Float.NaN).cardinalDirection)
+        assertEquals("North", com.example.sensor.CompassState(azimuthDegrees = Float.POSITIVE_INFINITY).cardinalDirection)
+        assertEquals("North", com.example.sensor.CompassState(azimuthDegrees = Float.NEGATIVE_INFINITY).cardinalDirection)
+        assertEquals("West", com.example.sensor.CompassState(azimuthDegrees = -90f).cardinalDirection)
+        assertEquals("North", com.example.sensor.CompassState(azimuthDegrees = 360f).cardinalDirection)
+        assertEquals("North-East", com.example.sensor.CompassState(azimuthDegrees = 45f).cardinalDirection)
+    }
 }
+
 
 
 

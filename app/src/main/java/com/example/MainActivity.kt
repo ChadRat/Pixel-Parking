@@ -564,10 +564,21 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
         )
     )
 
+    var programmaticTargetPage by remember { mutableStateOf<Int?>(null) }
+
     // Sync pager when selectedTab is changed programmatically with smooth animation
     LaunchedEffect(selectedTab) {
+        if (selectedTab != AppTab.HISTORY && showHistoryTabMap) {
+            showHistoryTabMap = false
+        }
         val targetIndex = mainTabs.indexOf(selectedTab)
-        if (targetIndex >= 0 && (pagerState.currentPage != targetIndex || pagerState.settledPage != targetIndex)) {
+        if (targetIndex < 0) {
+            programmaticTargetPage = null
+            return@LaunchedEffect
+        }
+        if (pagerState.currentPage != targetIndex || pagerState.settledPage != targetIndex) {
+            programmaticTargetPage = targetIndex
+            var cancelled = false
             try {
                 pagerState.animateScrollToPage(
                     page = targetIndex,
@@ -577,20 +588,26 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                     )
                 )
             } catch (e: kotlinx.coroutines.CancellationException) {
+                cancelled = true
                 throw e
             } catch (_: Throwable) {
                 runCatching { pagerState.scrollToPage(targetIndex) }
+            } finally {
+                if (!cancelled && programmaticTargetPage == targetIndex) {
+                    programmaticTargetPage = null
+                }
             }
+        } else if (programmaticTargetPage == targetIndex) {
+            programmaticTargetPage = null
         }
     }
 
-    // Sync ViewModel selectedTab ONLY when a user swipe gesture has completely settled onto a new main tab
+    // Sync ViewModel selectedTab when a user swipe or accessibility scroll settles onto a new main tab
     LaunchedEffect(pagerState) {
-        var userSwiped = false
         launch {
             pagerState.interactionSource.interactions.collect { interaction ->
                 if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
-                    userSwiped = true
+                    programmaticTargetPage = null
                 }
             }
         }
@@ -606,12 +623,17 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                 if (settledTab == AppTab.COMPASS_RADAR) {
                     registerWaypointInteraction()
                 }
-                if (userSwiped) {
-                    userSwiped = false
-                    val currentTab = latestSelectedTab
-                    if (settledTab != null && currentTab in mainTabs && currentTab != settledTab) {
-                        viewModel.selectTab(settledTab)
+                val activeTarget = programmaticTargetPage
+                if (activeTarget != null) {
+                    if (activeTarget == settledIndex) {
+                        programmaticTargetPage = null
                     }
+                    // Ignore intermediate settledPage emissions during rapid programmatic tab animations
+                    return@collect
+                }
+                val currentTab = latestSelectedTab
+                if (settledTab != null && currentTab in mainTabs && currentTab != settledTab) {
+                    viewModel.selectTab(settledTab)
                 }
             }
     }
@@ -704,8 +726,6 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                             onUserInteraction = { registerWaypointInteraction() },
                             onMapOpenChanged = { isOpen ->
                                 isHistoryMapOpen = isOpen
-                                isNavBarVisible = !isOpen
-                                viewModel.setHistoryMapOpen(isOpen)
                             }
                         )
                     }

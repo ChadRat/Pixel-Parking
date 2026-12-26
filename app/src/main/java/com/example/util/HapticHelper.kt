@@ -62,18 +62,56 @@ object HapticHelper {
         }
     }
 
-    fun performAlignmentTick(context: Context, profile: HapticProfile) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        val effective = getEffectiveProfile(context, profile)
+    internal val sportsCarFallbackTimings = longArrayOf(
+        // Starter cranks (3 pulses)
+        0, 24, 34, 26, 30, 28,
+        // Ignition bark & initial swell
+        20, 68, 12,
+        // Accelerating RPM rev pulses (shrinking gaps, peak amplitude)
+        28, 22, 22, 20, 16, 18, 13, 18, 11, 14, 22, 10, 42,
+        // Throttle lift-off & exhaust burble pops
+        26, 34, 36, 18, 44, 14
+    )
 
+    internal val sportsCarFallbackAmplitudes = intArrayOf(
+        0, 145, 0, 175, 0, 205,
+        0, 255, 0,
+        215, 0, 230, 0, 242, 0, 252, 0, 255, 0, 255, 0, 240,
+        0, 165, 0, 115, 0, 75
+    )
+
+    fun performAlignmentTick(context: Context, profile: HapticProfile) {
         try {
-            if (effective == HapticProfile.LRA_PRECISION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val effective = getEffectiveProfile(context, profile)
+
+            if (effective == HapticProfile.LRA_PRECISION &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_THUD
+                )
+            ) {
                 vibrator.vibrate(
                     VibrationEffect.startComposition()
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 10)
+                        .compose()
+                )
+            } else if (effective == HapticProfile.LRA_PRECISION &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
                         .compose()
                 )
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -84,16 +122,19 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(50)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun performClickTick(context: Context, profile: HapticProfile) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        val effective = getEffectiveProfile(context, profile)
-
         try {
-            if (effective == HapticProfile.LRA_PRECISION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val effective = getEffectiveProfile(context, profile)
+
+            if (effective == HapticProfile.LRA_PRECISION &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
+            ) {
                 vibrator.vibrate(
                     VibrationEffect.startComposition()
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
@@ -105,18 +146,18 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(20)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
      * Single crisp tactile click for Floor Level buttons without any secondary woop or rise.
      */
     fun performFloorButtonClick(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
             ) {
@@ -131,7 +172,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(18)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -139,15 +180,16 @@ object HapticHelper {
      * Intensity scales from 0.25f (moderate signal) to 1.0f (right next to the device).
      */
     fun performProximityPulse(context: Context, intensity: Float, isImmediate: Boolean = false) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        val clamped = intensity.coerceIn(0.25f, 1.0f)
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val clamped = intensity.coerceIn(0.25f, 1.0f)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_TICK
                 )
             ) {
                 val comp = VibrationEffect.startComposition()
@@ -158,6 +200,22 @@ object HapticHelper {
                     comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, clamped, 0)
                 } else {
                     comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_LOW_TICK, clamped, 0)
+                }
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_TICK
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                if (isImmediate) {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 0)
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, 0.95f, 55)
+                } else if (clamped >= 0.72f) {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, clamped, 0)
+                } else {
+                    comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_TICK, clamped, 0)
                 }
                 vibrator.vibrate(comp.compose())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
@@ -178,22 +236,44 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(if (isImmediate) 28 else 16)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun performConfirmationHaptic(context: Context, profile: HapticProfile) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        val effective = getEffectiveProfile(context, profile)
-
         try {
-            if (effective == HapticProfile.LRA_PRECISION && Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            val effective = getEffectiveProfile(context, profile)
+
+            if (effective == HapticProfile.LRA_PRECISION &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK,
+                    VibrationEffect.Composition.PRIMITIVE_SPIN,
+                    VibrationEffect.Composition.PRIMITIVE_THUD
+                )
+            ) {
                 vibrator.vibrate(
                     VibrationEffect.startComposition()
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 10)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_SPIN, 1.0f, 20)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 1.0f, 30)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 40)
+                        .compose()
+                )
+            } else if (effective == HapticProfile.LRA_PRECISION &&
+                Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                vibrator.vibrate(
+                    VibrationEffect.startComposition()
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 1.0f, 0)
+                        .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 16)
                         .addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 40)
                         .compose()
                 )
@@ -205,7 +285,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(0, 50, 30, 70, 30, 80), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     fun cancelVibration(context: Context) {
@@ -446,11 +526,11 @@ object HapticHelper {
      * Exactly three tactile clicks timed in an organic sequence matching takeoff, mid-turn, and lock-in.
      */
     fun performSearchQuarterTurnHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_CLICK
@@ -486,16 +566,16 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(60, 18, 320, 22, 360, 20), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
      * Strong haptic feedback released every 0.5s as timer circle is held down to reset
      */
     fun performHoldStepTick(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
             ) {
@@ -508,23 +588,23 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(45)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
      * Strong confirmation haptic burst when 3.0s hold completes and resets timer to 0
      */
     fun performResetConfirmation(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 70, 50, 140), -1))
             } else {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(200)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -585,10 +665,10 @@ object HapticHelper {
      * Matches the exact mechanical click primitive from the Settings gear icon animation.
      */
     fun performTimerDigitChangeHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
             ) {
@@ -604,11 +684,11 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(26)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             try {
                 @Suppress("DEPRECATION")
-                vibrator.vibrate(26)
-            } catch (_: Exception) {}
+                getVibrator(context)?.vibrate(26)
+            } catch (_: Throwable) {}
         }
     }
 
@@ -619,12 +699,12 @@ object HapticHelper {
      * high-RPM cylinder firing-order sweep -> exhaust overrun crackle-pop settle.
      */
     fun performSportsCarEngineHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_LOW_TICK,
                     VibrationEffect.Composition.PRIMITIVE_THUD,
@@ -656,23 +736,9 @@ object HapticHelper {
                 vibrator.vibrate(comp.compose())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 // High-resolution amplitude-modulated waveform matching the exact acoustic profile
-                val timings = longArrayOf(
-                    // Starter cranks (3 pulses)
-                    0, 24, 34, 26, 30, 28,
-                    // Ignition bark & initial swell
-                    20, 68, 12,
-                    // Accelerating RPM rev pulses (shrinking gaps, peak amplitude)
-                    28, 22, 22, 20, 16, 18, 13, 18, 11, 22, 10, 42,
-                    // Throttle lift-off & exhaust burble pops
-                    26, 34, 36, 18, 44, 14
+                vibrator.vibrate(
+                    VibrationEffect.createWaveform(sportsCarFallbackTimings, sportsCarFallbackAmplitudes, -1)
                 )
-                val amplitudes = intArrayOf(
-                    0, 145, 0, 175, 0, 205,
-                    0, 255, 0,
-                    215, 0, 230, 0, 242, 0, 252, 0, 255, 0, 255, 0, 240,
-                    0, 165, 0, 115, 0, 75
-                )
-                vibrator.vibrate(VibrationEffect.createWaveform(timings, amplitudes, -1))
             } else {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(
@@ -680,7 +746,7 @@ object HapticHelper {
                     -1
                 )
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -689,11 +755,11 @@ object HapticHelper {
      * and tight exhaust snap.
      */
     fun performMotorcycleEngineHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_CLICK,
@@ -723,19 +789,19 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(0, 22, 22, 42, 14, 20, 12, 30, 24, 16), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
      * Strong tactile lock-in confirmation haptic for confirming Vehicle Type selection.
      */
     fun performVehicleConfirmHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
                     VibrationEffect.Composition.PRIMITIVE_CLICK,
@@ -746,6 +812,16 @@ object HapticHelper {
                 comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 0)
                 comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 16)
                 comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_THUD, 0.92f, 36)
+                vibrator.vibrate(comp.compose())
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                vibrator.areAllPrimitivesSupported(
+                    VibrationEffect.Composition.PRIMITIVE_QUICK_RISE,
+                    VibrationEffect.Composition.PRIMITIVE_CLICK
+                )
+            ) {
+                val comp = VibrationEffect.startComposition()
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_QUICK_RISE, 0.85f, 0)
+                comp.addPrimitive(VibrationEffect.Composition.PRIMITIVE_CLICK, 1.0f, 16)
                 vibrator.vibrate(comp.compose())
             } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
                 vibrator.vibrate(
@@ -759,6 +835,6 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(0, 28, 32, 44), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 }

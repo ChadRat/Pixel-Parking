@@ -905,5 +905,323 @@ class ExampleRobolectricTest {
       parsedWalking.steps[1].startPolylineIndex in 1..2
     )
   }
+
+  @Test
+  fun `test navigation voice guide lazy init queue sync callback retry and mute safety`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val sampleRoute = com.example.navigation.ComputedRoute(
+      origin = com.example.navigation.NavLatLng(39.6600, 20.8500),
+      destination = com.example.navigation.NavLatLng(39.6650, 20.8550),
+      destinationTitle = "Egnatia 12",
+      travelMode = com.example.navigation.NavTravelMode.DRIVING,
+      polylinePoints = listOf(
+        com.example.navigation.NavLatLng(39.6600, 20.8500),
+        com.example.navigation.NavLatLng(39.6650, 20.8550)
+      ),
+      steps = listOf(
+        com.example.navigation.NavStep(
+          instruction = "Turn right onto Main Street",
+          streetName = "Main Street",
+          distanceMeters = 120.0,
+          durationSeconds = 20.0,
+          maneuverType = com.example.navigation.NavManeuverType.RIGHT,
+          maneuverPoint = com.example.navigation.NavLatLng(39.6620, 20.8520),
+          startPolylineIndex = 0
+        )
+      ),
+      totalDistanceMeters = 450.0,
+      totalDurationSeconds = 90.0,
+      exploredSegments = emptyList()
+    )
+    val progressState = com.example.navigation.LiveNavigationState(
+      currentStepIndex = 0,
+      distanceToNextTurnMeters = 100.0,
+      remainingDistanceMeters = 400.0,
+      remainingDurationSeconds = 80.0
+    )
+
+    // 1. Lazy init must NOT construct TextToSpeech while muted; pre-init queue must keep BOTH start & progress
+    var factoryCalls = 0
+    val spokenTexts = mutableListOf<String>()
+    var capturedListener: android.speech.tts.TextToSpeech.OnInitListener? = null
+    var speakReturnCode = android.speech.tts.TextToSpeech.SUCCESS
+
+    class FakeTts(ctx: Context) : android.speech.tts.TextToSpeech(ctx, null) {
+      var shutdownCalled = false
+      override fun setLanguage(loc: java.util.Locale?): Int = LANG_AVAILABLE
+      override fun setSpeechRate(speechRate: Float): Int = SUCCESS
+      override fun setPitch(pitch: Float): Int = SUCCESS
+      override fun setAudioAttributes(audioAttributes: android.media.AudioAttributes?): Int = SUCCESS
+      override fun setOnUtteranceProgressListener(listener: android.speech.tts.UtteranceProgressListener?): Int = SUCCESS
+      override fun speak(text: CharSequence?, queueMode: Int, params: android.os.Bundle?, utteranceId: String?): Int {
+        if (text != null) spokenTexts.add(text.toString())
+        return speakReturnCode
+      }
+      override fun stop(): Int = SUCCESS
+      override fun shutdown() { shutdownCalled = true }
+    }
+
+    val guide = com.example.navigation.NavigationVoiceGuide(
+      context = context,
+      initialGreek = false,
+      ttsFactory = { ctx, listener ->
+        factoryCalls++
+        capturedListener = listener
+        FakeTts(ctx)
+      }
+    )
+
+    // Default muted: announceStart must not spin up TTS
+    guide.announceStart(sampleRoute)
+    assertEquals("Muted guide must not lazily instantiate TTS", 0, factoryCalls)
+
+    // Unmute -> queue both announceStart and announceProgress before async onInit finishes
+    guide.isMuted = false
+    guide.announceStart(sampleRoute)
+    guide.announceProgress(sampleRoute, progressState)
+    assertEquals("Only one TTS engine should be initializing", 1, factoryCalls)
+    assertEquals("Nothing should speak before onInit(SUCCESS)", 0, spokenTexts.size)
+
+    capturedListener!!.onInit(android.speech.tts.TextToSpeech.SUCCESS)
+    assertEquals(
+      "Both queued announceStart and announceProgress utterances must flush in order",
+      2,
+      spokenTexts.size
+    )
+    guide.shutdown()
+
+    // 2. Synchronous OnInitListener firing INSIDE constructor must flush queued utterance immediately
+    val syncSpoken = mutableListOf<String>()
+    val syncGuide = com.example.navigation.NavigationVoiceGuide(
+      context = context,
+      initialGreek = false,
+      ttsFactory = { ctx, listener ->
+        val fake = object : android.speech.tts.TextToSpeech(ctx, null) {
+          override fun setLanguage(loc: java.util.Locale?): Int = LANG_AVAILABLE
+          override fun setSpeechRate(speechRate: Float): Int = SUCCESS
+          override fun setPitch(pitch: Float): Int = SUCCESS
+          override fun setAudioAttributes(audioAttributes: android.media.AudioAttributes?): Int = SUCCESS
+          override fun setOnUtteranceProgressListener(l: android.speech.tts.UtteranceProgressListener?): Int = SUCCESS
+          override fun speak(text: CharSequence?, queueMode: Int, params: android.os.Bundle?, utteranceId: String?): Int {
+            if (text != null) syncSpoken.add(text.toString())
+            return SUCCESS
+          }
+          override fun stop(): Int = SUCCESS
+          override fun shutdown() {}
+        }
+        listener.onInit(android.speech.tts.TextToSpeech.SUCCESS)
+        fake
+      }
+    )
+    syncGuide.isMuted = false
+    syncGuide.announceStart(sampleRoute)
+    assertEquals("Synchronous onInit inside constructor must speak queued start prompt", 1, syncSpoken.size)
+    syncGuide.shutdown()
+
+    // 3. Init failure must tear down failed engine, unmark pending keys, and allow subsequent retry to succeed
+    var retryCalls = 0
+    val retrySpoken = mutableListOf<String>()
+    var firstEngineShutdown = false
+    val retryGuide = com.example.navigation.NavigationVoiceGuide(
+      context = context,
+      initialGreek = false,
+      ttsFactory = { ctx, listener ->
+        retryCalls++
+        val attempt = retryCalls
+        val fake = object : android.speech.tts.TextToSpeech(ctx, null) {
+          override fun setLanguage(loc: java.util.Locale?): Int = LANG_AVAILABLE
+          override fun setSpeechRate(speechRate: Float): Int = SUCCESS
+          override fun setPitch(pitch: Float): Int = SUCCESS
+          override fun setAudioAttributes(audioAttributes: android.media.AudioAttributes?): Int = SUCCESS
+          override fun setOnUtteranceProgressListener(l: android.speech.tts.UtteranceProgressListener?): Int = SUCCESS
+          override fun speak(text: CharSequence?, queueMode: Int, params: android.os.Bundle?, utteranceId: String?): Int {
+            if (text != null) retrySpoken.add(text.toString())
+            return SUCCESS
+          }
+          override fun stop(): Int = SUCCESS
+          override fun shutdown() {
+            if (attempt == 1) firstEngineShutdown = true
+          }
+        }
+        listener.onInit(
+          if (attempt == 1) android.speech.tts.TextToSpeech.ERROR
+          else android.speech.tts.TextToSpeech.SUCCESS
+        )
+        fake
+      }
+    )
+    retryGuide.isMuted = false
+    retryGuide.announceStart(sampleRoute)
+    org.junit.Assert.assertTrue("Failed TTS engine must be shut down on init error", firstEngineShutdown)
+    assertEquals("Nothing should speak when first init fails", 0, retrySpoken.size)
+
+    // Retry same announcement — key must have been unmarked on failure so it speaks on retry!
+    retryGuide.announceStart(sampleRoute)
+    assertEquals("Second attempt must construct a fresh TTS engine", 2, retryCalls)
+    assertEquals("Retry after init failure must speak unmarked start announcement", 1, retrySpoken.size)
+    retryGuide.shutdown()
+
+    // 4. Muting while init is pending must unmark pending keys so unmuting later still speaks
+    val muteSpoken = mutableListOf<String>()
+    var muteListener: android.speech.tts.TextToSpeech.OnInitListener? = null
+    val muteGuide = com.example.navigation.NavigationVoiceGuide(
+      context = context,
+      initialGreek = false,
+      ttsFactory = { ctx, listener ->
+        muteListener = listener
+        object : android.speech.tts.TextToSpeech(ctx, null) {
+          override fun setLanguage(loc: java.util.Locale?): Int = LANG_AVAILABLE
+          override fun setSpeechRate(speechRate: Float): Int = SUCCESS
+          override fun setPitch(pitch: Float): Int = SUCCESS
+          override fun setAudioAttributes(audioAttributes: android.media.AudioAttributes?): Int = SUCCESS
+          override fun setOnUtteranceProgressListener(l: android.speech.tts.UtteranceProgressListener?): Int = SUCCESS
+          override fun speak(text: CharSequence?, queueMode: Int, params: android.os.Bundle?, utteranceId: String?): Int {
+            if (text != null) muteSpoken.add(text.toString())
+            return SUCCESS
+          }
+          override fun stop(): Int = SUCCESS
+          override fun shutdown() {}
+        }
+      }
+    )
+    muteGuide.isMuted = false
+    muteGuide.announceStart(sampleRoute)
+    muteGuide.isMuted = true
+    muteListener!!.onInit(android.speech.tts.TextToSpeech.SUCCESS)
+    assertEquals("Muted guide must not flush cancelled pending utterances", 0, muteSpoken.size)
+    muteGuide.isMuted = false
+    muteGuide.announceStart(sampleRoute)
+    assertEquals("Unmuting later must allow previously cancelled key to speak", 1, muteSpoken.size)
+    muteGuide.shutdown()
+
+    // 5. speak() returning ERROR must not crash or throw
+    speakReturnCode = android.speech.tts.TextToSpeech.ERROR
+    val errGuide = com.example.navigation.NavigationVoiceGuide(
+      context = context,
+      initialGreek = false,
+      ttsFactory = { ctx, listener ->
+        val fake = FakeTts(ctx)
+        listener.onInit(android.speech.tts.TextToSpeech.SUCCESS)
+        fake
+      }
+    )
+    errGuide.isMuted = false
+    errGuide.announceStart(sampleRoute)
+    errGuide.shutdown()
+  }
+
+  @Test
+  fun `test compass sensor manager non-finite smoothing and repeated null target bearing`() {
+    val context = ApplicationProvider.getApplicationContext<Context>()
+    val manager = com.example.sensor.CompassSensorManager(context)
+
+    // Non-finite inputs must terminate immediately (no infinite while loop) and return finite outputs
+    assertEquals(0f, manager.normalizeAngleDifference(Float.NaN), 0.001f)
+    assertEquals(0f, manager.normalizeAngleDifference(Float.POSITIVE_INFINITY), 0.001f)
+    assertEquals(0f, manager.normalizeAngleDifference(Float.NEGATIVE_INFINITY), 0.001f)
+    assertEquals(-90f, manager.normalizeAngleDifference(270f), 0.001f)
+    assertEquals(90f, manager.normalizeAngleDifference(-270f), 0.001f)
+
+    org.junit.Assert.assertTrue(manager.smoothAngle(Float.NaN, 90f, 0.2f).isFinite())
+    org.junit.Assert.assertTrue(manager.smoothAngle(45f, Float.NaN, 0.2f).isFinite())
+    org.junit.Assert.assertTrue(manager.smoothAngle(Float.POSITIVE_INFINITY, Float.NEGATIVE_INFINITY, 0.2f).isFinite())
+    val smoothedWrap = manager.smoothAngle(355f, 5f, 0.5f)
+    assertEquals(0f, smoothedWrap, 0.1f)
+
+    // Repeated setTargetBearing(null) calls must be idempotent and safe
+    manager.setTargetBearing(120f)
+    manager.setTargetBearing(null)
+    manager.setTargetBearing(null)
+    manager.setTargetBearing(Float.NaN)
+    manager.stopListening()
+  }
+
+  @Test
+  fun `test metaball liquid glass cache safely rejects non-finite coordinates`() {
+    val cache = com.example.ui.components.MetaballLiquidGlassEffectCache()
+    val res1 = cache.getOrCreate(
+      widthPx = Float.NaN,
+      heightPx = 100f,
+      density = 3f,
+      isDark = false,
+      highlightTint = androidx.compose.ui.graphics.Color.White,
+      glassTint = androidx.compose.ui.graphics.Color.Transparent,
+      glassTintAlpha = 0f,
+      c0x = 50f, c0y = 50f, hw0 = 20f, hh0 = 20f, r0 = 20f,
+      c1x = 80f, c1y = 50f, hw1 = 20f, hh1 = 20f, r1 = 20f,
+      smoothK = 12f
+    )
+    org.junit.Assert.assertNull(res1)
+    org.junit.Assert.assertFalse(cache.hasActiveEffect)
+
+    val res2 = cache.getOrCreate(
+      widthPx = 200f,
+      heightPx = 100f,
+      density = 3f,
+      isDark = false,
+      highlightTint = androidx.compose.ui.graphics.Color.White,
+      glassTint = androidx.compose.ui.graphics.Color.Transparent,
+      glassTintAlpha = Float.NaN,
+      c0x = Float.POSITIVE_INFINITY, c0y = 50f, hw0 = 20f, hh0 = 20f, r0 = 20f,
+      c1x = Float.NaN, c1y = 50f, hw1 = 20f, hh1 = 20f, r1 = 20f,
+      smoothK = Float.POSITIVE_INFINITY
+    )
+    org.junit.Assert.assertNull(res2)
+    org.junit.Assert.assertFalse(cache.hasActiveEffect)
+  }
+
+  @Test
+  fun `test high zoom vector engine cap and order roads preserves major roads`() {
+    val dummyLats = doubleArrayOf(39.66, 39.661)
+    val dummyLngs = doubleArrayOf(20.85, 20.851)
+    fun mkRoad(cls: com.example.ui.screens.VectorRoadClass, idx: Int) =
+      com.example.ui.screens.VectorRoadWay(
+        lats = dummyLats,
+        lngs = dummyLngs,
+        roadClass = cls,
+        name = "${cls.name}_$idx",
+        nameEl = null,
+        nameEn = null,
+        onewayDir = 0
+      )
+
+    val denseCityRoads = buildList {
+      repeat(300) { add(mkRoad(com.example.ui.screens.VectorRoadClass.FOOTPATH, it)) }
+      repeat(2) { add(mkRoad(com.example.ui.screens.VectorRoadClass.TERTIARY, it)) }
+      repeat(3) { add(mkRoad(com.example.ui.screens.VectorRoadClass.SECONDARY, it)) }
+      repeat(5) { add(mkRoad(com.example.ui.screens.VectorRoadClass.MOTORWAY_PRIMARY, it)) }
+    }
+
+    val visible = com.example.ui.screens.HighZoomVectorEngine.capAndOrderRoadsForRender(
+      roads = denseCityRoads,
+      maxCap = 260
+    )
+
+    assertEquals(260, visible.size)
+    assertEquals(
+      "All 5 MOTORWAY_PRIMARY roads must survive capping in dense cities",
+      5,
+      visible.count { it.roadClass == com.example.ui.screens.VectorRoadClass.MOTORWAY_PRIMARY }
+    )
+    assertEquals(
+      "All 3 SECONDARY roads must survive capping",
+      3,
+      visible.count { it.roadClass == com.example.ui.screens.VectorRoadClass.SECONDARY }
+    )
+    assertEquals(
+      "All 2 TERTIARY roads must survive capping",
+      2,
+      visible.count { it.roadClass == com.example.ui.screens.VectorRoadClass.TERTIARY }
+    )
+    for (i in 1 until visible.size) {
+      val prevPri = com.example.ui.screens.HighZoomVectorEngine.roadRenderPriority(visible[i - 1].roadClass)
+      val curPri = com.example.ui.screens.HighZoomVectorEngine.roadRenderPriority(visible[i].roadClass)
+      org.junit.Assert.assertTrue(
+        "Roads must be ordered ascending by render priority (index $i: $prevPri > $curPri)",
+        prevPri <= curPri
+      )
+    }
+  }
 }
+
 

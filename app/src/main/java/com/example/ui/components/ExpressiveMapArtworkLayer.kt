@@ -147,7 +147,7 @@ internal object ExpressiveMapArtworkLayer {
             titleEn = "Aristotle University", titleEl = "Α.Π.Θ.",
             art = LandmarkArt.UNIVERSITY, minZoom = 10.8f, priority = 76
         )
-    )
+    ).sortedByDescending { it.priority }
 
     // Stylized coastal sea-wave ripple coordinates across Thermaikos Gulf (matches Image 2)
     private val SEA_RIPPLES = listOf(
@@ -267,19 +267,8 @@ internal object ExpressiveMapArtworkLayer {
             }
         }
 
-        // 2. Global OSM Expressive POI Badges (viewport-culled O(1) linear projection, zero per-POI trig!)
-        if (clampedZoom >= 14.8f && HighZoomVectorEngine.cellCache.isNotEmpty()) {
-            drawGlobalExpressivePoiAccents(
-                safeCenterLat = safeCenterLat,
-                centerLng = centerLng,
-                worldSize = worldSize,
-                zoom = clampedZoom,
-                viewportCenterX = viewportCenterX,
-                viewportCenterY = viewportCenterY
-            )
-        }
-
-        // 3. Illustrated 3D Miniature Landmarks with crisp bilingual halo callouts
+        // 2. Illustrated 3D Miniature Landmarks FIRST (priority-sorted) so flagship landmarks
+        // and bilingual labels always claim placement rects before generic OSM cafe/POI badges
         val artScale = when {
             zoom < 12.2f -> 0.72f
             zoom < 14.2f -> 0.72f + (zoom - 12.2f) * 0.14f
@@ -356,6 +345,18 @@ internal object ExpressiveMapArtworkLayer {
                 native.drawText(secondaryLabel, labelX, labelY + subSp * 1.18f, subPaint)
             }
         }
+
+        // 3. Global OSM Expressive POI Badges (viewport-culled O(1) linear projection, zero per-POI trig!)
+        if (clampedZoom >= 14.8f && HighZoomVectorEngine.cellCache.isNotEmpty()) {
+            drawGlobalExpressivePoiAccents(
+                safeCenterLat = safeCenterLat,
+                centerLng = centerLng,
+                worldSize = worldSize,
+                zoom = clampedZoom,
+                viewportCenterX = viewportCenterX,
+                viewportCenterY = viewportCenterY
+            )
+        }
     }
 
     private fun DrawScope.drawGlobalExpressivePoiAccents(
@@ -392,7 +393,6 @@ internal object ExpressiveMapArtworkLayer {
             val pois = cell.pois
             for (pIdx in 0 until pois.size) {
                 if (diningDrawn >= 14 && monumentDrawn >= 6) return
-                if (++inspectedPois > 600) return
                 val poi = pois[pIdx]
                 val cat = poi.category
                 if (cat != VectorPoiCategory.FOOD_CAFE &&
@@ -406,6 +406,7 @@ internal object ExpressiveMapArtworkLayer {
                 if (!px.isFinite() || !py.isFinite() ||
                     px !in -24f..(size.width + 24f) || py !in -24f..(size.height + 24f)
                 ) continue
+                if (++inspectedPois > 600) return
                 val pt = Offset(px, py)
 
                 when (cat) {

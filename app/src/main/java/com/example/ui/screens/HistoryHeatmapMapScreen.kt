@@ -374,6 +374,7 @@ fun HistoryHeatmapMapScreen(
     var isNavFollowingUser by remember { mutableStateOf(true) }
     var isNavOverviewMode by remember { mutableStateOf(false) }
     var isNavVoiceMuted by remember { mutableStateOf(true) }
+    var isNavSideMenuExpanded by remember { mutableStateOf(true) }
     var showNavStepsSheet by remember { mutableStateOf(false) }
     var isManualOledMode by remember { mutableStateOf(false) }
     var showBetaNavDisclaimer by remember { mutableStateOf(false) }
@@ -414,17 +415,22 @@ fun HistoryHeatmapMapScreen(
         }
     }
 
-    // Smooth pulse clock while searching, previewing, or navigating (paused under OLED lockscreen overlay
-    // and throttled to ~30fps during SEARCHING_ROUTE to save GPU & battery).
+    // Smooth pulse clock while searching, previewing, or navigating (paused under OLED lockscreen overlay,
+    // ARRIVED, or Expressive Maps NAVIGATING where no pulsing halo is drawn, and throttled to ~30fps).
     val isOledNavVisible = (navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING ||
         navPhase == com.example.navigation.InAppNavigationPhase.ARRIVED) &&
         navRoute != null && (isDeviceLockedForNav || isManualOledMode)
-    LaunchedEffect(navPhase, isOledNavVisible) {
-        if (navPhase != com.example.navigation.InAppNavigationPhase.IDLE && !isOledNavVisible) {
+    val needsNavPulseClock = !isOledNavVisible && when (navPhase) {
+        com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE,
+        com.example.navigation.InAppNavigationPhase.ROUTE_PREVIEW -> true
+        com.example.navigation.InAppNavigationPhase.NAVIGATING -> !isExpressiveMaps
+        else -> false
+    }
+    LaunchedEffect(needsNavPulseClock) {
+        if (needsNavPulseClock) {
             val startNanos = withFrameNanos { it }
-            val throttleMs = if (navPhase == com.example.navigation.InAppNavigationPhase.SEARCHING_ROUTE) 33L else 0L
             while (isActive) {
-                if (throttleMs > 0L) delay(throttleMs)
+                delay(33L)
                 withFrameNanos { nowNanos ->
                     navPulseSecState.floatValue = (nowNanos - startNanos) / 1_000_000_000f
                 }
@@ -584,6 +590,9 @@ fun HistoryHeatmapMapScreen(
     val accentAmberColor = if (!isDark) Color(0xFFB86E2E) else Color(0xFFD99B66)
 
     // 3D Hue Map Button Palette (matching reference spherical 3D hue-shaded button)
+    // Expressive Maps renders a warm cream map surface even in Dark Mode, so floating translucent
+    // glass controls over the map canvas must follow the map surface luminance for legible icons.
+    val isMapSurfaceDark = isDark && !isExpressiveMaps
     val primHsl = remember(m3Primary) { colorToHsl(m3Primary) }
     val secHsl = remember(m3Secondary) { colorToHsl(m3Secondary) }
     val baseBtnHue = if (secHsl[1] > 0.08f) lerpHueDegrees(primHsl[0], secHsl[0], 0.22f) else primHsl[0]
@@ -591,32 +600,32 @@ fun HistoryHeatmapMapScreen(
     val highlightBtnHue = (baseBtnHue - 22f + 360f) % 360f
     val shadowBtnHue = (baseBtnHue + 18f) % 360f
 
-    val btn3dHighlightCore = if (!isDark) {
+    val btn3dHighlightCore = if (!isMapSurfaceDark) {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.46f).coerceIn(0.20f, 0.44f), 0.94f)
     } else {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.58f).coerceIn(0.28f, 0.56f), if (isOled) 0.36f else 0.42f)
     }
-    val btn3dMidTone = if (!isDark) {
+    val btn3dMidTone = if (!isMapSurfaceDark) {
         hslToColor(baseBtnHue, (baseBtnSat * 0.56f).coerceIn(0.26f, 0.52f), 0.84f)
     } else {
         hslToColor(baseBtnHue, (baseBtnSat * 0.68f).coerceIn(0.32f, 0.62f), if (isOled) 0.24f else 0.29f)
     }
-    val btn3dShadowCrescent = if (!isDark) {
+    val btn3dShadowCrescent = if (!isMapSurfaceDark) {
         hslToColor(shadowBtnHue, (baseBtnSat * 0.78f).coerceIn(0.38f, 0.68f), 0.56f)
     } else {
         hslToColor(shadowBtnHue, (baseBtnSat * 0.82f).coerceIn(0.40f, 0.74f), if (isOled) 0.10f else 0.14f)
     }
-    val btn3dRimBounce = if (!isDark) {
+    val btn3dRimBounce = if (!isMapSurfaceDark) {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.56f).coerceIn(0.26f, 0.50f), 0.74f)
     } else {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.66f).coerceIn(0.32f, 0.58f), if (isOled) 0.26f else 0.32f)
     }
-    val btn3dBorderColor = if (!isDark) {
+    val btn3dBorderColor = if (!isMapSurfaceDark) {
         hslToColor(shadowBtnHue, (baseBtnSat * 0.88f).coerceIn(0.45f, 0.78f), 0.25f)
     } else {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.76f).coerceIn(0.38f, 0.70f), if (isOled) 0.46f else 0.54f)
     }
-    val btn3dContentColor = if (!isDark) {
+    val btn3dContentColor = if (!isMapSurfaceDark) {
         hslToColor(shadowBtnHue, (baseBtnSat * 0.92f).coerceIn(0.50f, 0.85f), 0.19f)
     } else {
         hslToColor(highlightBtnHue, (baseBtnSat * 0.65f).coerceIn(0.34f, 0.64f), 0.92f)
@@ -1024,6 +1033,7 @@ fun HistoryHeatmapMapScreen(
             modifier = Modifier
                 .fillMaxSize()
                 .drawWithContent {
+                    if (isOledNavVisible) return@drawWithContent
                     val w = size.width
                     val h = size.height
                     if (useLiquidGlassShader &&
@@ -1607,25 +1617,27 @@ fun HistoryHeatmapMapScreen(
             }
         }
 
-        // Dedicated 120fps Live Bidirectional Street Search & Navigation Overlay Canvas
-        com.example.ui.components.HistoryMapRouteCanvasOverlay(
-            phase = navPhase,
-            route = navRoute,
-            liveNavState = navLiveState,
-            pendingOrigin = navPendingOrigin,
-            pendingDestination = navPendingDest,
-            liveSearchBuffer = navLiveSearchBuffer,
-            liveSearchGenerationState = navLiveSearchGenState,
-            searchAnimProgressState = navSearchProgressState,
-            pulseTimeSecState = navPulseSecState,
-            centerLatState = centerLatState,
-            centerLngState = centerLngState,
-            zoomState = zoomState,
-            viewportCenterX = mapCenterX,
-            viewportCenterY = mapCenterY,
-            isDark = isDark,
-            isExpressiveMaps = isExpressiveMaps
-        )
+        // Dedicated 120fps Live Bidirectional Street Search & Navigation Overlay Canvas (skipped under opaque OLED overlay)
+        if (!isOledNavVisible) {
+            com.example.ui.components.HistoryMapRouteCanvasOverlay(
+                phase = navPhase,
+                route = navRoute,
+                liveNavState = navLiveState,
+                pendingOrigin = navPendingOrigin,
+                pendingDestination = navPendingDest,
+                liveSearchBuffer = navLiveSearchBuffer,
+                liveSearchGenerationState = navLiveSearchGenState,
+                searchAnimProgressState = navSearchProgressState,
+                pulseTimeSecState = navPulseSecState,
+                centerLatState = centerLatState,
+                centerLngState = centerLngState,
+                zoomState = zoomState,
+                viewportCenterX = mapCenterX,
+                viewportCenterY = mapCenterY,
+                isDark = isDark,
+                isExpressiveMaps = isExpressiveMaps
+            )
+        }
 
         // UNIFIED LIQUID-GLASS TOP CONTROLS WITH CELL-DIVISION (MITOSIS) & MORPHING CHOREOGRAPHY
         // 1. Open 3-dot menu: cell divides from 3-dot button into a smaller circle, then smoothly expands
@@ -1642,6 +1654,8 @@ fun HistoryHeatmapMapScreen(
         val topPillAnim = remember { Animatable(if (isFarAwayPickerMode) 1f else 0f) }
         var topPillAnimJob by remember { mutableStateOf<kotlinx.coroutines.Job?>(null) }
         val mitosisBridgePath = remember { Path() }
+        val mitosisTopEdgePath = remember { Path() }
+        val mitosisBotEdgePath = remember { Path() }
 
         // Route Finder & Live Navigation Orchestration Helpers (placed inside BoxWithConstraints for viewport metrics)
         fun framePointsInCamera(points: List<com.example.navigation.NavLatLng>, bottomReserveDp: Float = 260f) {
@@ -1770,6 +1784,7 @@ fun HistoryHeatmapMapScreen(
 
                 if (!isActive || token != navSearchToken) return@launch
                 com.example.util.HapticHelper.performFloorButtonClick(context)
+                navLiveSearchBuffer = null
                 navPhase = com.example.navigation.InAppNavigationPhase.ROUTE_PREVIEW
             }
         }
@@ -1781,9 +1796,11 @@ fun HistoryHeatmapMapScreen(
             navSessionId++
             navRerouteJob?.cancel()
             navRerouteJob = null
+            navLiveSearchBuffer = null
             navPhase = com.example.navigation.InAppNavigationPhase.NAVIGATING
             isNavFollowingUser = true
             isNavOverviewMode = false
+            isNavSideMenuExpanded = true
             showNavStepsSheet = false
             isManualOledMode = false
             lastRerouteMs = System.currentTimeMillis()
@@ -1820,6 +1837,22 @@ fun HistoryHeatmapMapScreen(
 
         val latestLocation by rememberUpdatedState(currentLocation)
         val latestCompassAzimuth by rememberUpdatedState(compassState.azimuthDegrees)
+
+        // Keep surrounding vector street tiles loaded while driving in OLED lockscreen mode
+        // even though the underlying full-map camera updates are paused to save GPU/battery.
+        LaunchedEffect(isOledNavVisible, navLiveState.userSnappedPoint) {
+            if (!isOledNavVisible) return@LaunchedEffect
+            val pt = navLiveState.userSnappedPoint ?: navRoute?.origin ?: return@LaunchedEffect
+            if (!pt.lat.isFinite() || !pt.lng.isFinite()) return@LaunchedEffect
+            HighZoomVectorEngine.onMapOpened()
+            HighZoomVectorEngine.scheduleViewport(
+                cacheDir = context.cacheDir,
+                centerLat = pt.lat,
+                centerLng = pt.lng,
+                zoom = 16.5f,
+                onCellLoaded = { MapTileEngine.requestRedraw() }
+            )
+        }
 
         // Live GPS turn-by-turn tracking, follow-camera, voice prompts, and auto-rerouting
         // (keyed on GPS/phase/route only — never restarted at 60Hz by compass sensor jitter)
@@ -2072,9 +2105,9 @@ fun HistoryHeatmapMapScreen(
                 .height(140.dp)
         ) {
             val topPillPVal = topPillAnim.value.coerceIn(0f, 1f)
-            val isDotMitosisLive = useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null && (
+            val isDotMitosisLive = useLiquidGlassShader && isMapButtons3dHue && (
                 ((topPillStage == TopPillLiquidStage.OPENING_MENU || topPillStage == TopPillLiquidStage.CLOSING_MENU) && topPillPVal in 0.01f..0.44f) ||
-                (topPillStage == TopPillLiquidStage.MERGING_FROM_PICKER && topPillPVal in 0.44f..0.98f)
+                (topPillStage == TopPillLiquidStage.MERGING_FROM_PICKER && topPillPVal in 0.44f..1.0f)
             )
             if (topPillStage != TopPillLiquidStage.CLOSED) {
                 SubcomposeLayout(
@@ -2234,7 +2267,7 @@ fun HistoryHeatmapMapScreen(
                             // Phase 2 (0.44..1.0): Opposite cell-division merge smoothly into the 3-dot button
                             val circleEnd = 0.44f
                             val midMergeX = lerpFloat(pickerSlotCenterX, dotCenterX, 0.30f)
-                            if (p <= circleEnd) {
+                            if (p < circleEnd) {
                                 val circleT = quinticSmoothstep(p / circleEnd)
                                 curW = lerpFloat(pickerFullW, dotSizePx, circleT)
                                 curH = lerpFloat(pickerFullH, dotSizePx, circleT)
@@ -2276,13 +2309,13 @@ fun HistoryHeatmapMapScreen(
 
                     val bridgePlaceable = if (showMitosisBridge && pillAlpha > 0.02f) {
                         subcompose("liquid_mitosis_bridge") {
-                            if (useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null) {
+                            if (useLiquidGlassShader && isMapButtons3dHue) {
                                 Box(modifier = Modifier.fillMaxSize()) {
                                     val dotGlassHost = remember(
                                         useLiquidGlassShader,
                                         mapGraphicsLayer,
                                         mapCanvasRootOffset,
-                                        isDark,
+                                        isMapSurfaceDark,
                                         isOled,
                                         btn3dMidTone,
                                         btn3dHighlightCore
@@ -2295,10 +2328,11 @@ fun HistoryHeatmapMapScreen(
                                             centerLngState = centerLngState,
                                             zoomState = zoomState,
                                             tileLoadGenerationState = tileLoadGenerationState,
-                                            isDark = isDark,
-                                            isOled = isOled,
+                                            isDark = isMapSurfaceDark,
+                                            isOled = isOled && isMapSurfaceDark,
                                             accentTint = btn3dMidTone,
-                                            highlightTint = btn3dHighlightCore
+                                            highlightTint = btn3dHighlightCore,
+                                            mapCenterYState = mapCenterYState
                                         )
                                     }
                                     val bridgeSmoothK = dotRadiusPx * 1.25f * pillAlpha
@@ -2320,9 +2354,11 @@ fun HistoryHeatmapMapScreen(
                                         r1 = dotRadiusPx * 0.96f,
                                         c2 = Offset(curCenterX, curCenterY),
                                         r2 = bridgeCircle2Radius * 0.96f,
-                                        isDark = isDark,
+                                        isDark = isMapSurfaceDark,
                                         alphaScale = pillAlpha,
-                                        outPath = mitosisBridgePath
+                                        outPath = mitosisBridgePath,
+                                        topEdgePath = mitosisTopEdgePath,
+                                        botEdgePath = mitosisBotEdgePath
                                     )
                                 }
                             }
@@ -2370,7 +2406,7 @@ fun HistoryHeatmapMapScreen(
                         ) {
                             Box(contentAlignment = Alignment.Center) {
                                 val useLiveMetaballBridge = showMitosisBridge && pillAlpha > 0.02f &&
-                                    useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null
+                                    useLiquidGlassShader && isMapButtons3dHue
                                 MapButtonGlassBackdrop(
                                     isEnabled = isMapButtons3dHue && !useLiveMetaballBridge,
                                     isGlassMode = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
@@ -2382,12 +2418,13 @@ fun HistoryHeatmapMapScreen(
                                     zoomState = zoomState,
                                     tileLoadGenerationState = tileLoadGenerationState,
                                     isCapsule = true,
-                                    isDark = isDark,
-                                    isOled = isOled,
+                                    isDark = isMapSurfaceDark,
+                                    isOled = isOled && isMapSurfaceDark,
                                     highlightCore = btn3dHighlightCore,
                                     midTone = btn3dMidTone,
                                     shadowCrescent = btn3dShadowCrescent,
-                                    rimBounce = btn3dRimBounce
+                                    rimBounce = btn3dRimBounce,
+                                    mapCenterYState = mapCenterYState
                                 )
 
                                 // "Add a spot to the map" content layer
@@ -2529,13 +2566,14 @@ fun HistoryHeatmapMapScreen(
                         zoomState = zoomState,
                         tileLoadGenerationState = tileLoadGenerationState,
                         isCapsule = false,
-                        isDark = isDark,
-                        isOled = isOled,
+                        isDark = isMapSurfaceDark,
+                        isOled = isOled && isMapSurfaceDark,
                         highlightCore = btn3dHighlightCore,
                         midTone = btn3dMidTone,
                         shadowCrescent = btn3dShadowCrescent,
                         rimBounce = btn3dRimBounce,
-                        cornerRadiusDp = backCorner
+                        cornerRadiusDp = backCorner,
+                        mapCenterYState = mapCenterYState
                     )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
@@ -2608,13 +2646,14 @@ fun HistoryHeatmapMapScreen(
                         zoomState = zoomState,
                         tileLoadGenerationState = tileLoadGenerationState,
                         isCapsule = false,
-                        isDark = isDark,
-                        isOled = isOled,
+                        isDark = isMapSurfaceDark,
+                        isOled = isOled && isMapSurfaceDark,
                         highlightCore = btn3dHighlightCore,
                         midTone = btn3dMidTone,
                         shadowCrescent = btn3dShadowCrescent,
                         rimBounce = btn3dRimBounce,
-                        cornerRadiusDp = dotCorner
+                        cornerRadiusDp = dotCorner,
+                        mapCenterYState = mapCenterYState
                     )
                     Icon(
                         imageVector = Icons.Default.MoreVert,
@@ -2726,13 +2765,14 @@ fun HistoryHeatmapMapScreen(
                     zoomState = zoomState,
                     tileLoadGenerationState = tileLoadGenerationState,
                     isCapsule = false,
-                    isDark = isDark,
-                    isOled = isOled,
+                    isDark = isMapSurfaceDark,
+                    isOled = isOled && isMapSurfaceDark,
                     highlightCore = btn3dHighlightCore,
                     midTone = btn3dMidTone,
                     shadowCrescent = btn3dShadowCrescent,
                     rimBounce = btn3dRimBounce,
-                    cornerRadiusDp = myLocCorner
+                    cornerRadiusDp = myLocCorner,
+                    mapCenterYState = mapCenterYState
                 )
                 Icon(
                     imageVector = Icons.Default.MyLocation,
@@ -2766,12 +2806,13 @@ fun HistoryHeatmapMapScreen(
                 controlBgColor = controlBgColor,
                 isMapButtons3dHue = isMapButtons3dHue,
                 isMapButtonsLensWarp = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
-                isDark = isDark,
-                isOled = isOled,
+                isDark = isMapSurfaceDark,
+                isOled = isOled && isMapSurfaceDark,
                 highlightCore = btn3dHighlightCore,
                 midTone = btn3dMidTone,
                 shadowCrescent = btn3dShadowCrescent,
-                rimBounce = btn3dRimBounce
+                rimBounce = btn3dRimBounce,
+                mapCenterYState = mapCenterYState
             )
         }
 
@@ -3309,7 +3350,7 @@ fun HistoryHeatmapMapScreen(
             useLiquidGlassShader,
             mapGraphicsLayer,
             mapCanvasRootOffset,
-            isDark,
+            isMapSurfaceDark,
             isOled,
             btn3dMidTone,
             btn3dHighlightCore
@@ -3322,10 +3363,11 @@ fun HistoryHeatmapMapScreen(
                 centerLngState = centerLngState,
                 zoomState = zoomState,
                 tileLoadGenerationState = tileLoadGenerationState,
-                isDark = isDark,
-                isOled = isOled,
+                isDark = isMapSurfaceDark,
+                isOled = isOled && isMapSurfaceDark,
                 accentTint = btn3dMidTone,
-                highlightTint = btn3dHighlightCore
+                highlightTint = btn3dHighlightCore,
+                mapCenterYState = mapCenterYState
             )
         }
         CompositionLocalProvider(LocalExpressiveLiquidGlassHost provides navLiquidGlassHost) {
@@ -3443,7 +3485,9 @@ fun HistoryHeatmapMapScreen(
                 onEnterOledMode = {
                     com.example.util.HapticHelper.performFloorButtonClick(context)
                     isManualOledMode = true
-                }
+                },
+                menuExpanded = isNavSideMenuExpanded,
+                onMenuExpandedChange = { isNavSideMenuExpanded = it }
             )
         }
 
@@ -3574,7 +3618,8 @@ private fun BoxScope.MapButtonGlassBackdrop(
     midTone: Color,
     shadowCrescent: Color,
     rimBounce: Color,
-    cornerRadiusDp: Dp? = null
+    cornerRadiusDp: Dp? = null,
+    mapCenterYState: FloatState? = null
 ) {
     if (!isEnabled) return
     val density = LocalDensity.current
@@ -3583,7 +3628,7 @@ private fun BoxScope.MapButtonGlassBackdrop(
     val btnRootPosState = remember { mutableStateOf(Offset.Zero) }
     val hasPositionedState = remember { mutableStateOf(false) }
     val effectCache = remember { LiquidGlassEffectCache() }
-    val currentUseLive = useLiveLiquidGlass && isGlassMode && mapGraphicsLayer != null
+    val liveLayer = if (useLiveLiquidGlass && isGlassMode) mapGraphicsLayer else null
     val clipShape = if (cornerRadiusDp != null) RoundedCornerShape(cornerRadiusDp) else CircleShape
     val cornerPxOverride = cornerRadiusDp?.let { with(density) { it.toPx() } }
 
@@ -3604,7 +3649,7 @@ private fun BoxScope.MapButtonGlassBackdrop(
                 shape = clipShape
                 val bw = size.width
                 val bh = size.height
-                renderEffect = if (currentUseLive && bw >= 12f && bh >= 12f && bw.isFinite() && bh.isFinite()) {
+                renderEffect = if (liveLayer != null && bw >= 12f && bh >= 12f && bw.isFinite() && bh.isFinite()) {
                     val rPx = cornerPxOverride ?: (min(bw, bh) * 0.5f)
                     effectCache.getOrCreate(
                         widthPx = bw,
@@ -3620,6 +3665,7 @@ private fun BoxScope.MapButtonGlassBackdrop(
                         bottomLeftPx = rPx
                     )
                 } else {
+                    effectCache.clearActive()
                     null
                 }
             }
@@ -3628,19 +3674,21 @@ private fun BoxScope.MapButtonGlassBackdrop(
         val h = size.height
         if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@Canvas
 
-        if (currentUseLive && mapGraphicsLayer != null) {
-            // Read camera & tile generation ONLY in draw phase so liquid glass refracts live at 120fps
+        if (liveLayer != null && effectCache.hasActiveEffect) {
+            // Read camera, sheet center & tile generation ONLY in draw phase so liquid glass refracts live at 120fps
             val drawLat = centerLatState.doubleValue
             val drawLng = centerLngState.doubleValue
             val drawZoom = zoomState.floatValue
             val drawGen = tileLoadGenerationState.intValue
+            val drawCenterY = mapCenterYState?.floatValue ?: 0f
             val positioned = hasPositionedState.value
             val btnPos = btnRootPosState.value
             if (positioned &&
-                !mapGraphicsLayer.isReleased &&
-                mapGraphicsLayer.size.width > 0 &&
-                mapGraphicsLayer.size.height > 0 &&
-                drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawGen >= 0
+                !liveLayer.isReleased &&
+                liveLayer.size.width > 0 &&
+                liveLayer.size.height > 0 &&
+                drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() &&
+                drawCenterY.isFinite() && drawGen >= 0
             ) {
                 val dx = mapCanvasRootOffset.x - btnPos.x
                 val dy = mapCanvasRootOffset.y - btnPos.y
@@ -3650,7 +3698,7 @@ private fun BoxScope.MapButtonGlassBackdrop(
                         clipRect(left = 0f, top = 0f, right = w, bottom = h) {
                             drawRect(color = if (isDark) Color(0xFF0A0D12) else Color(0xFFF2F5F9))
                             translate(left = dx, top = dy) {
-                                drawLayer(mapGraphicsLayer)
+                                drawLayer(liveLayer)
                             }
                         }
                         drewLiveLayer = true
@@ -3668,7 +3716,8 @@ private fun BoxScope.MapButtonGlassBackdrop(
                 isOled -> Color(0xFF0A0D12).copy(alpha = 0.16f)
                 else -> Color(0xFF141B26).copy(alpha = 0.18f)
             }
-            val cornerR = CornerRadius(h * 0.5f, h * 0.5f)
+            val cornerPx = (cornerPxOverride ?: (h * 0.5f)).coerceIn(0f, min(w, h) * 0.5f)
+            val cornerR = CornerRadius(cornerPx, cornerPx)
             drawRoundRect(color = baseTint, cornerRadius = cornerR)
             drawRoundRect(
                 brush = Brush.linearGradient(
@@ -3742,7 +3791,8 @@ private fun BoxScope.MapScaleBarGlassOverlay(
     highlightCore: Color,
     midTone: Color,
     shadowCrescent: Color,
-    rimBounce: Color
+    rimBounce: Color,
+    mapCenterYState: FloatState? = null
 ) {
     val density = LocalDensity.current
     val scaleLat = centerLatState.doubleValue.takeIf { it.isFinite() }?.coerceIn(-80.0, 80.0) ?: 39.6650
@@ -3831,7 +3881,8 @@ private fun BoxScope.MapScaleBarGlassOverlay(
                 highlightCore = highlightCore,
                 midTone = midTone,
                 shadowCrescent = shadowCrescent,
-                rimBounce = rimBounce
+                rimBounce = rimBounce,
+                mapCenterYState = mapCenterYState
             )
             Canvas(modifier = Modifier.fillMaxSize()) {
                 val padX = 11.dp.toPx()
@@ -7002,9 +7053,9 @@ internal object MapTileEngine {
                     } else if (!useDark) {
                         // Daylight / Expressive forest tree icons and park text -> rich botanical olive-emerald
                         val fgStrength = ((174 - lum) + localDip * 3).coerceIn(12, 180)
-                        val targetR = (if (useExpressiveMaps) 64 else 54 - (fgStrength * 18) / 100).coerceIn(22, 70)
-                        val targetG = (if (useExpressiveMaps) 124 else 132 - (fgStrength * 24) / 100).coerceIn(82, 138)
-                        val targetB = (if (useExpressiveMaps) 58 else 78 - (fgStrength * 18) / 100).coerceIn(42, 84)
+                        val targetR = ((if (useExpressiveMaps) 64 else 54) - (fgStrength * 18) / 100).coerceIn(22, 70)
+                        val targetG = ((if (useExpressiveMaps) 124 else 132) - (fgStrength * 24) / 100).coerceIn(82, 138)
+                        val targetB = ((if (useExpressiveMaps) 58 else 78) - (fgStrength * 18) / 100).coerceIn(42, 84)
                         outR = (outR * (256 - wGreen) + targetR * wGreen) shr 8
                         outG = (outG * (256 - wGreen) + targetG * wGreen) shr 8
                         outB = (outB * (256 - wGreen) + targetB * wGreen) shr 8
@@ -7411,7 +7462,9 @@ private fun DrawScope.drawLiquidMitosisBridge(
     r2: Float,
     isDark: Boolean,
     alphaScale: Float,
-    outPath: Path
+    outPath: Path,
+    topEdgePath: Path,
+    botEdgePath: Path
 ) {
     val dx = c2.x - c1.x
     val dy = c2.y - c1.y
@@ -7469,17 +7522,15 @@ private fun DrawScope.drawLiquidMitosisBridge(
         Color(0xFFFFFFFF).copy(alpha = 0.78f * bridgeStrength)
     }
     // Luminous liquid-glass rim specular curves along both pinched hyperbolic edges
-    val topEdge = Path().apply {
-        moveTo(p1TopX, p1TopY)
-        quadraticTo(ctrlTopX, ctrlTopY, p2TopX, p2TopY)
-    }
-    val botEdge = Path().apply {
-        moveTo(p1BotX, p1BotY)
-        quadraticTo(ctrlBotX, ctrlBotY, p2BotX, p2BotY)
-    }
+    topEdgePath.reset()
+    topEdgePath.moveTo(p1TopX, p1TopY)
+    topEdgePath.quadraticTo(ctrlTopX, ctrlTopY, p2TopX, p2TopY)
+    botEdgePath.reset()
+    botEdgePath.moveTo(p1BotX, p1BotY)
+    botEdgePath.quadraticTo(ctrlBotX, ctrlBotY, p2BotX, p2BotY)
     val rimWidth = 1.4.dp.toPx()
-    drawPath(path = topEdge, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
-    drawPath(path = botEdge, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
+    drawPath(path = topEdgePath, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
+    drawPath(path = botEdgePath, color = rimColor, style = Stroke(width = rimWidth, cap = StrokeCap.Round))
 }
 
 internal fun computeInitialCamera(

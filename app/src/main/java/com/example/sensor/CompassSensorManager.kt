@@ -29,7 +29,9 @@ data class CompassState(
 ) {
     val cardinalDirection: String
         get() {
-            val index = (((azimuthDegrees + 22.5f) % 360f) / 45f).toInt()
+            if (!azimuthDegrees.isFinite()) return "North"
+            val normalized = ((azimuthDegrees % 360f) + 360f) % 360f
+            val index = (((normalized + 22.5f) % 360f) / 45f).toInt()
             return when (index) {
                 0 -> "North"
                 1 -> "North-East"
@@ -49,18 +51,23 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     var hapticProfile: HapticProfile = HapticProfile.AUTO
     var waypointHapticMode: WaypointHapticMode = WaypointHapticMode.AUTO_ADAPTIVE
+    @Volatile
+    var waypointHapticsActive: Boolean = false
 
     val adaptiveHapticScheduler = AdaptiveWaypointHapticScheduler(context)
 
     private val _compassState = MutableStateFlow(CompassState())
     val compassState: StateFlow<CompassState> = _compassState.asStateFlow()
 
+    @Volatile
     private var targetBearing: Float? = null
     private var lastVibratedTimestamp = 0L
     @Volatile
     private var magneticDeclinationDeg: Float = 0f
 
+    private val sensorLock = Any()
     private val rotationMatrix = FloatArray(9)
+    private val displayRemappedMatrix = FloatArray(9)
     private val remappedMatrix = FloatArray(9)
     private val orientationAngles = FloatArray(3)
     private val remappedAngles = FloatArray(3)
@@ -105,18 +112,12 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         } catch (_: Exception) {}
     }
 
-    private fun getDisplayRotationOffsetDegrees(): Float {
+    private fun getDisplayRotation(): Int {
         return try {
             val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
-            val rotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
-            when (rotation) {
-                Surface.ROTATION_90 -> 90f
-                Surface.ROTATION_180 -> 180f
-                Surface.ROTATION_270 -> 270f
-                else -> 0f
-            }
+            dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
         } catch (_: Throwable) {
-            0f
+            Surface.ROTATION_0
         }
     }
 
@@ -145,10 +146,12 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     }
 
     fun setTargetBearing(bearing: Float?) {
-        if (bearing == null) {
+        val sanitized = bearing?.takeIf { it.isFinite() }
+        val prev = this.targetBearing
+        this.targetBearing = sanitized
+        if (sanitized == null && prev != null) {
             cancelVibration()
         }
-        this.targetBearing = bearing
     }
 
     fun cancelVibration() {
@@ -156,55 +159,69 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     }
 
     fun startListening() {
-        if (isListening) return
-        val mgr = sensorManager ?: return
-        try {
-            val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-            hasRotationVector = rotationVectorSensor != null
-            hasMagnetometer = magSensor != null
+        synchronized(sensorLock) {
+            if (isListening) return
+            val mgr = sensorManager ?: return
+            try {
+                val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+                val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+                hasRotationVector = rotationVectorSensor != null
+                hasMagnetometer = magSensor != null
 
-            if (rotationVectorSensor != null) {
-                mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
-            } else {
-                // Fallback to Accelerometer + Magnetic field sensors
-                val accelSensor = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-                if (accelSensor != null) mgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
-            }
-
-            // Register magnetic field sensor: use low-power 500ms hardware FIFO batching when rotation vector is available
-            // since magnetometer is only needed to detect strong magnetic interference in that mode.
-            if (magSensor != null) {
-                if (hasRotationVector) {
-                    mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_NORMAL, 500_000)
+                if (rotationVectorSensor != null) {
+                    mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
                 } else {
-                    mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+                    // Fallback to Accelerometer + Magnetic field sensors
+                    val accelSensor = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                    if (accelSensor != null) mgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
                 }
+
+                // Register magnetic field sensor: use low-power 500ms hardware FIFO batching when rotation vector is available
+                // since magnetometer is only needed to detect strong magnetic interference in that mode.
+                if (magSensor != null) {
+                    if (hasRotationVector) {
+                        mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_NORMAL, 500_000)
+                    } else {
+                        mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+                    }
+                }
+                isListening = true
+            } catch (_: Throwable) {
+                runCatching { mgr.unregisterListener(this) }
+                isListening = false
             }
-            isListening = true
-        } catch (_: Throwable) {
-            isListening = false
         }
     }
 
     fun stopListening() {
-        cancelVibration()
-        if (!isListening) return
-        try {
-            sensorManager?.unregisterListener(this)
-        } catch (_: Throwable) {}
-        isListening = false
-        hasGravity = false
-        hasGeomagnetic = false
+        synchronized(sensorLock) {
+            if (!isListening) return
+            cancelVibration()
+            try {
+                sensorManager?.unregisterListener(this)
+            } catch (_: Throwable) {}
+            isListening = false
+            hasGravity = false
+            hasGeomagnetic = false
+            lastSampleTimestamp = 0L
+            lastEmitTimestamp = 0L
+            if (!smoothedAzimuth.isFinite()) {
+                smoothedAzimuth = 0f
+            }
+        }
     }
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null) return
         val values = event.values ?: return
         if (values.size < 3) return
+        if (!values[0].isFinite() || !values[1].isFinite() || !values[2].isFinite()) return
 
         try {
             if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                for (i in 3 until values.size) {
+                    if (!values[i].isFinite()) return
+                }
                 if (!hasMagnetometer) {
                     magAccuracy = event.accuracy
                 }
@@ -241,54 +258,91 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     }
 
     private fun processRotationMatrix(accuracy: Int) {
+        for (i in rotationMatrix.indices) {
+            if (!rotationMatrix[i].isFinite()) return
+        }
+
+        // Always use original physical pitch and roll for UI consistency
         SensorManager.getOrientation(rotationMatrix, orientationAngles)
         val originalPitch = Math.toDegrees(orientationAngles[1].toDouble()).toFloat()
         val originalRoll = Math.toDegrees(orientationAngles[2].toDouble()).toFloat()
+        if (!originalPitch.isFinite() || !originalRoll.isFinite()) return
+
+        // Remap rotation matrix for current screen orientation (portrait/landscape) BEFORE evaluating
+        // upright camera-axis fallback so landscape upright readings stay right-handed and accurate.
+        val remappedOk = when (getDisplayRotation()) {
+            Surface.ROTATION_90 -> SensorManager.remapCoordinateSystem(
+                rotationMatrix,
+                SensorManager.AXIS_Y,
+                SensorManager.AXIS_MINUS_X,
+                displayRemappedMatrix
+            )
+            Surface.ROTATION_180 -> SensorManager.remapCoordinateSystem(
+                rotationMatrix,
+                SensorManager.AXIS_MINUS_X,
+                SensorManager.AXIS_MINUS_Y,
+                displayRemappedMatrix
+            )
+            Surface.ROTATION_270 -> SensorManager.remapCoordinateSystem(
+                rotationMatrix,
+                SensorManager.AXIS_MINUS_Y,
+                SensorManager.AXIS_X,
+                displayRemappedMatrix
+            )
+            else -> {
+                System.arraycopy(rotationMatrix, 0, displayRemappedMatrix, 0, 9)
+                true
+            }
+        }
+        if (!remappedOk) {
+            System.arraycopy(rotationMatrix, 0, displayRemappedMatrix, 0, 9)
+        }
 
         // Dynamically select the most horizontal axis to avoid gimbal lock and backwards readings
-        // rotationMatrix[7] is the Up component of the Device Y axis (Top)
-        // rotationMatrix[8] is the Up component of the Device Z axis (Screen). So -rotationMatrix[8] is Camera.
-        val yUp = kotlin.math.abs(rotationMatrix[7])
-        val cameraUp = kotlin.math.abs(rotationMatrix[8])
+        // displayRemappedMatrix[7] is the Up component of the Screen Y axis (Top)
+        // displayRemappedMatrix[8] is the Up component of the Screen Z axis (Normal). So -Z is back camera.
+        val yUp = kotlin.math.abs(displayRemappedMatrix[7])
+        val cameraUp = kotlin.math.abs(displayRemappedMatrix[8])
 
-        var rawAzimuth = Math.toDegrees(orientationAngles[0].toDouble()).toFloat()
-
-        if (cameraUp < yUp) {
+        var rawAzimuth = if (cameraUp < yUp) {
             // Camera axis is more horizontal than Top. Preserve right-handed frame and avoid
-            // a 180° flip when the phone top is tilted downward past 45° (rotationMatrix[7] < 0).
-            remappedMatrix[0] = rotationMatrix[0]
-            remappedMatrix[3] = rotationMatrix[3]
-            remappedMatrix[6] = rotationMatrix[6]
+            // a 180° flip when the phone top is tilted downward past 45° (displayRemappedMatrix[7] < 0).
+            remappedMatrix[0] = displayRemappedMatrix[0]
+            remappedMatrix[3] = displayRemappedMatrix[3]
+            remappedMatrix[6] = displayRemappedMatrix[6]
 
-            if (rotationMatrix[7] >= 0f) {
+            if (displayRemappedMatrix[7] >= 0f) {
                 // Top pitched up: New X = X, New Y = -Z (back camera), New Z = Y
-                remappedMatrix[1] = -rotationMatrix[2]
-                remappedMatrix[4] = -rotationMatrix[5]
-                remappedMatrix[7] = -rotationMatrix[8]
+                remappedMatrix[1] = -displayRemappedMatrix[2]
+                remappedMatrix[4] = -displayRemappedMatrix[5]
+                remappedMatrix[7] = -displayRemappedMatrix[8]
 
-                remappedMatrix[2] = rotationMatrix[1]
-                remappedMatrix[5] = rotationMatrix[4]
-                remappedMatrix[8] = rotationMatrix[7]
+                remappedMatrix[2] = displayRemappedMatrix[1]
+                remappedMatrix[5] = displayRemappedMatrix[4]
+                remappedMatrix[8] = displayRemappedMatrix[7]
             } else {
                 // Top pitched down: New X = X, New Y = +Z (screen normal), New Z = -Y
-                remappedMatrix[1] = rotationMatrix[2]
-                remappedMatrix[4] = rotationMatrix[5]
-                remappedMatrix[7] = rotationMatrix[8]
+                remappedMatrix[1] = displayRemappedMatrix[2]
+                remappedMatrix[4] = displayRemappedMatrix[5]
+                remappedMatrix[7] = displayRemappedMatrix[8]
 
-                remappedMatrix[2] = -rotationMatrix[1]
-                remappedMatrix[5] = -rotationMatrix[4]
-                remappedMatrix[8] = -rotationMatrix[7]
+                remappedMatrix[2] = -displayRemappedMatrix[1]
+                remappedMatrix[5] = -displayRemappedMatrix[4]
+                remappedMatrix[8] = -displayRemappedMatrix[7]
             }
 
             SensorManager.getOrientation(remappedMatrix, remappedAngles)
-            rawAzimuth = Math.toDegrees(remappedAngles[0].toDouble()).toFloat()
+            Math.toDegrees(remappedAngles[0].toDouble()).toFloat()
+        } else {
+            SensorManager.getOrientation(displayRemappedMatrix, remappedAngles)
+            Math.toDegrees(remappedAngles[0].toDouble()).toFloat()
         }
+        if (!rawAzimuth.isFinite()) return
 
-        // Convert Magnetic North -> True North and compensate for current screen rotation (portrait/landscape)
-        val displayOffset = getDisplayRotationOffsetDegrees()
-        val normalizedAzimuth = (((rawAzimuth + magneticDeclinationDeg + displayOffset) % 360f) + 360f) % 360f
+        // Convert Magnetic North -> True North
+        val normalizedAzimuth = (((rawAzimuth + magneticDeclinationDeg) % 360f) + 360f) % 360f
+        if (!normalizedAzimuth.isFinite()) return
 
-        // Always use original physical pitch and roll for UI consistency
         val pitch = originalPitch
         val roll = originalRoll
 
@@ -310,7 +364,9 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         smoothedAzimuth = smoothAngle(smoothedAzimuth, normalizedAzimuth, smoothFactor)
 
         val isAligned = checkAlignment(smoothedAzimuth)
-        adaptiveHapticScheduler.checkCardinalSweep(smoothedAzimuth, waypointHapticMode)
+        if (waypointHapticsActive) {
+            adaptiveHapticScheduler.checkCardinalSweep(smoothedAzimuth, waypointHapticMode)
+        }
 
         val isAccuracyLow = accuracy == SensorManager.SENSOR_STATUS_UNRELIABLE
         val isJittery = instabilitySpikeCount >= 3
@@ -390,7 +446,7 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         val target = targetBearing ?: return false
         val diff = abs(normalizeAngleDifference(target - currentAzimuth))
         val aligned = diff <= 8f // Within 8 degrees of target
-        if (aligned && System.currentTimeMillis() - lastVibratedTimestamp > 1200L) {
+        if (aligned && waypointHapticsActive && System.currentTimeMillis() - lastVibratedTimestamp > 1200L) {
             triggerTargetHaptic()
             lastVibratedTimestamp = System.currentTimeMillis()
         }
@@ -401,17 +457,18 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         adaptiveHapticScheduler.playPattern(HapticPatternEvent.BEARING_LOCK, waypointHapticMode)
     }
 
-    private fun normalizeAngleDifference(angle: Float): Float {
+    internal fun normalizeAngleDifference(angle: Float): Float {
+        if (!angle.isFinite()) return 0f
         var diff = angle % 360f
         if (diff > 180f) diff -= 360f
         if (diff < -180f) diff += 360f
         return diff
     }
 
-    private fun smoothAngle(current: Float, target: Float, factor: Float): Float {
-        var diff = target - current
-        while (diff < -180f) diff += 360f
-        while (diff > 180f) diff -= 360f
-        return (current + diff * factor + 360f) % 360f
+    internal fun smoothAngle(current: Float, target: Float, factor: Float): Float {
+        if (!target.isFinite()) return if (current.isFinite()) ((current % 360f) + 360f) % 360f else 0f
+        if (!current.isFinite() || !factor.isFinite()) return ((target % 360f) + 360f) % 360f
+        val diff = normalizeAngleDifference(target - current)
+        return (((current + diff * factor) % 360f) + 360f) % 360f
     }
 }

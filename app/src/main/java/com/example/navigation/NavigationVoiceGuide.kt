@@ -15,10 +15,23 @@ import kotlin.math.roundToInt
  * Supports Greek and English, navigation audio ducking, pending pre-init queue, and
  * duplicate-suppression across all maneuver thresholds.
  */
-class NavigationVoiceGuide(
+class NavigationVoiceGuide internal constructor(
     context: Context,
-    initialGreek: Boolean
+    initialGreek: Boolean,
+    private val ttsFactory: (Context, TextToSpeech.OnInitListener) -> TextToSpeech
 ) {
+    constructor(context: Context, initialGreek: Boolean) : this(
+        context = context,
+        initialGreek = initialGreek,
+        ttsFactory = { ctx, listener -> TextToSpeech(ctx, listener) }
+    )
+
+    private data class PendingUtterance(
+        val key: String,
+        val text: String,
+        val queueAdd: Boolean
+    )
+
     private val appContext = context.applicationContext
     private val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
     private val lock = Any()
@@ -39,7 +52,8 @@ class NavigationVoiceGuide(
             synchronized(lock) {
                 _isMuted = value
                 if (value) {
-                    pendingUtterance = null
+                    clearPendingUtterancesLocked(unmarkSpoken = true)
+                    activeUtteranceIds.clear()
                     try {
                         tts?.stop()
                     } catch (_: Throwable) {}
@@ -49,7 +63,8 @@ class NavigationVoiceGuide(
         }
 
     private val spokenKeys = HashSet<String>(32)
-    private var pendingUtterance: Pair<String, String>? = null
+    private val pendingUtterances = ArrayDeque<PendingUtterance>(4)
+    private val activeUtteranceIds = HashSet<String>(8)
     private var startAnnouncementUntilMs: Long = 0L
     private var audioFocusRequest: AudioFocusRequest? = null
 
@@ -58,63 +73,141 @@ class NavigationVoiceGuide(
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
+    private fun clearPendingUtterancesLocked(unmarkSpoken: Boolean) {
+        if (unmarkSpoken) {
+            for (item in pendingUtterances) {
+                spokenKeys.remove(item.key)
+            }
+        }
+        pendingUtterances.clear()
+    }
+
+    private fun finishInitLocked(engine: TextToSpeech?, status: Int): List<PendingUtterance> {
+        isInitializing = false
+        val resolvedEngine = tts ?: engine
+        if (isShutdown) {
+            clearPendingUtterancesLocked(unmarkSpoken = false)
+            try {
+                resolvedEngine?.stop()
+                resolvedEngine?.shutdown()
+            } catch (_: Throwable) {}
+            tts = null
+            isReady = false
+            return emptyList()
+        }
+        if (status == TextToSpeech.SUCCESS && resolvedEngine != null) {
+            tts = resolvedEngine
+            configureEngineLocked(resolvedEngine)
+            isReady = true
+            return if (!_isMuted && pendingUtterances.isNotEmpty()) {
+                val drained = ArrayList(pendingUtterances)
+                pendingUtterances.clear()
+                drained
+            } else {
+                clearPendingUtterancesLocked(unmarkSpoken = _isMuted)
+                emptyList()
+            }
+        }
+        // Init failed: tear down engine so future cues can retry cleanly without poisoning spokenKeys
+        isReady = false
+        clearPendingUtterancesLocked(unmarkSpoken = true)
+        try {
+            resolvedEngine?.stop()
+            resolvedEngine?.shutdown()
+        } catch (_: Throwable) {}
+        tts = null
+        return emptyList()
+    }
+
+    private fun drainPending(items: List<PendingUtterance>) {
+        items.forEachIndexed { idx, item ->
+            speakNow(item.key, item.text, queueAdd = idx > 0 || item.queueAdd)
+        }
+    }
+
     /**
      * Lazily initializes Android TextToSpeech only when the first turn-by-turn cue is spoken.
-     * Avoids binding the TTS service synchronously when the user merely opens the History Map.
+     * Avoids binding the TTS service synchronously when the user merely opens the History Map,
+     * and constructs TextToSpeech outside [lock] while safely handling synchronous OnInitListener callbacks.
      */
-    private fun ensureInitializedLocked() {
-        if (isShutdown || isReady || isInitializing || tts != null) return
-        isInitializing = true
+    private fun ensureInitializedAsync() {
+        synchronized(lock) {
+            if (isShutdown || isReady || isInitializing || tts != null) return
+            isInitializing = true
+        }
+        var createdEngine: TextToSpeech? = null
+        var ctorFinished = false
+        var syncCallbackStatus: Int? = null
         try {
-            var createdEngine: TextToSpeech? = null
-            createdEngine = TextToSpeech(appContext) { status ->
+            createdEngine = ttsFactory(appContext, TextToSpeech.OnInitListener { status ->
                 try {
-                    val toSpeakAfterInit: Pair<String, String>?
+                    val toSpeakAfterInit: List<PendingUtterance>
                     synchronized(lock) {
-                        isInitializing = false
-                        val engine = tts ?: createdEngine
-                        if (isShutdown) {
-                            try {
-                                engine?.stop()
-                                engine?.shutdown()
-                            } catch (_: Throwable) {}
-                            tts = null
-                            isReady = false
-                            return@TextToSpeech
+                        if (!ctorFinished) {
+                            syncCallbackStatus = status
+                            return@OnInitListener
                         }
-                        if (status == TextToSpeech.SUCCESS && engine != null) {
-                            tts = engine
-                            configureEngineLocked(engine)
-                            isReady = true
-                            toSpeakAfterInit = if (!_isMuted) pendingUtterance else null
-                            pendingUtterance = null
-                        } else {
-                            isReady = false
-                            toSpeakAfterInit = null
-                        }
+                        toSpeakAfterInit = finishInitLocked(createdEngine, status)
                     }
-                    if (toSpeakAfterInit != null) {
-                        speakNow(toSpeakAfterInit.first, toSpeakAfterInit.second, queueAdd = false)
-                    }
+                    drainPending(toSpeakAfterInit)
                 } catch (_: Throwable) {
                     synchronized(lock) {
                         isInitializing = false
                         isReady = false
+                        clearPendingUtterancesLocked(unmarkSpoken = true)
+                    }
+                }
+            })
+            val toSpeakAfterInit: List<PendingUtterance>
+            synchronized(lock) {
+                ctorFinished = true
+                val syncStatus = syncCallbackStatus
+                toSpeakAfterInit = when {
+                    syncStatus != null -> finishInitLocked(createdEngine, syncStatus)
+                    isShutdown -> {
+                        isInitializing = false
+                        clearPendingUtterancesLocked(unmarkSpoken = false)
+                        try {
+                            createdEngine.stop()
+                            createdEngine.shutdown()
+                        } catch (_: Throwable) {}
+                        emptyList()
+                    }
+                    else -> {
+                        if (tts == null) {
+                            tts = createdEngine
+                        }
+                        emptyList()
                     }
                 }
             }
-            if (isShutdown) {
-                isInitializing = false
-                try {
-                    createdEngine.stop()
-                    createdEngine.shutdown()
-                } catch (_: Throwable) {}
-            } else if (tts == null) {
-                tts = createdEngine
-            }
+            drainPending(toSpeakAfterInit)
         } catch (_: Throwable) {
-            isInitializing = false
-            isReady = false
+            synchronized(lock) {
+                isInitializing = false
+                isReady = false
+                clearPendingUtterancesLocked(unmarkSpoken = true)
+                try {
+                    createdEngine?.stop()
+                    createdEngine?.shutdown()
+                } catch (_: Throwable) {}
+                if (tts === createdEngine) {
+                    tts = null
+                }
+            }
+        }
+    }
+
+    private fun onUtteranceFinished(utteranceId: String?) {
+        synchronized(lock) {
+            if (utteranceId != null) {
+                activeUtteranceIds.remove(utteranceId)
+            } else {
+                activeUtteranceIds.clear()
+            }
+            if (activeUtteranceIds.isEmpty()) {
+                abandonAudioFocusLocked()
+            }
         }
     }
 
@@ -128,14 +221,17 @@ class NavigationVoiceGuide(
             engine.setOnUtteranceProgressListener(object : UtteranceProgressListener() {
                 override fun onStart(utteranceId: String?) {}
                 override fun onDone(utteranceId: String?) {
-                    synchronized(lock) { abandonAudioFocusLocked() }
+                    onUtteranceFinished(utteranceId)
+                }
+                override fun onStop(utteranceId: String?, interrupted: Boolean) {
+                    onUtteranceFinished(utteranceId)
                 }
                 @Deprecated("Deprecated in Java")
                 override fun onError(utteranceId: String?) {
-                    synchronized(lock) { abandonAudioFocusLocked() }
+                    onUtteranceFinished(utteranceId)
                 }
                 override fun onError(utteranceId: String?, errorCode: Int) {
-                    synchronized(lock) { abandonAudioFocusLocked() }
+                    onUtteranceFinished(utteranceId)
                 }
             })
         } catch (_: Throwable) {}
@@ -228,18 +324,30 @@ class NavigationVoiceGuide(
     private fun speakOnce(key: String, text: String, queueAdd: Boolean) {
         if (text.isBlank()) return
         val shouldSpeakNow: Boolean
+        val needsInit: Boolean
         synchronized(lock) {
             if (isShutdown || _isMuted) return
             if (!spokenKeys.add(key)) return
             if (!isReady || tts == null) {
-                pendingUtterance = key to text
-                ensureInitializedLocked()
+                if (!queueAdd) {
+                    clearPendingUtterancesLocked(unmarkSpoken = true)
+                } else {
+                    while (pendingUtterances.size >= 4) {
+                        val dropped = pendingUtterances.removeFirst()
+                        spokenKeys.remove(dropped.key)
+                    }
+                }
+                pendingUtterances.addLast(PendingUtterance(key, text, queueAdd))
                 shouldSpeakNow = false
+                needsInit = !isInitializing && tts == null
             } else {
                 shouldSpeakNow = true
+                needsInit = false
             }
         }
-        if (shouldSpeakNow) {
+        if (needsInit) {
+            ensureInitializedAsync()
+        } else if (shouldSpeakNow) {
             speakNow(key, text, queueAdd)
         }
     }
@@ -250,10 +358,20 @@ class NavigationVoiceGuide(
             val engine = tts ?: return
             requestAudioFocusLocked()
             val mode = if (queueAdd) TextToSpeech.QUEUE_ADD else TextToSpeech.QUEUE_FLUSH
-            try {
+            if (!queueAdd) {
+                activeUtteranceIds.clear()
+            }
+            activeUtteranceIds.add(key)
+            val result = try {
                 engine.speak(text, mode, null, key)
             } catch (_: Throwable) {
-                abandonAudioFocusLocked()
+                TextToSpeech.ERROR
+            }
+            if (result == TextToSpeech.ERROR) {
+                activeUtteranceIds.remove(key)
+                if (activeUtteranceIds.isEmpty()) {
+                    abandonAudioFocusLocked()
+                }
             }
         }
     }
@@ -294,7 +412,8 @@ class NavigationVoiceGuide(
     fun reset() {
         synchronized(lock) {
             spokenKeys.clear()
-            pendingUtterance = null
+            pendingUtterances.clear()
+            activeUtteranceIds.clear()
             startAnnouncementUntilMs = 0L
             try {
                 tts?.stop()
@@ -308,7 +427,8 @@ class NavigationVoiceGuide(
             isShutdown = true
             isReady = false
             isInitializing = false
-            pendingUtterance = null
+            pendingUtterances.clear()
+            activeUtteranceIds.clear()
             spokenKeys.clear()
             try {
                 tts?.stop()

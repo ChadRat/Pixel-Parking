@@ -42,6 +42,10 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -171,8 +175,11 @@ internal fun ExpressiveMorphIconButton(
     testTag: String? = null
 ) {
     val glassHost = LocalExpressiveLiquidGlassHost.current
-    val hasLiveGlass = liveGlassEnabled && glassHost?.isEnabled == true && glassHost.mapGraphicsLayer != null
-    val suppressSolidSurface = hasLiveGlass || backdropAlpha < 0.99f
+    val hasLiveGlass = liveGlassEnabled &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        glassHost?.isEnabled == true &&
+        glassHost.mapGraphicsLayer != null
+    val safeBackdropAlpha = backdropAlpha.coerceIn(0f, 1f)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -182,6 +189,13 @@ internal fun ExpressiveMorphIconButton(
                 groupPressedIndexState.intValue = groupIndex
             } else if (groupPressedIndexState.intValue == groupIndex) {
                 groupPressedIndexState.intValue = -1
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(groupPressedIndexState, groupIndex) {
+            onDispose {
+                if (groupPressedIndexState.intValue == groupIndex) {
+                    groupPressedIndexState.intValue = -1
+                }
             }
         }
     }
@@ -197,7 +211,7 @@ internal fun ExpressiveMorphIconButton(
         isSelected -> selectedCornerDp
         else -> restCornerDp
     }
-    val cornerRadius by animateDpAsState(
+    val rawCornerRadius by animateDpAsState(
         targetValue = targetCorner,
         animationSpec = spring(
             dampingRatio = 0.50f,
@@ -205,6 +219,7 @@ internal fun ExpressiveMorphIconButton(
         ),
         label = "expressive_icon_corner"
     )
+    val cornerRadius = rawCornerRadius.coerceAtLeast(0.dp)
     val scaleXAnim by animateFloatAsState(
         targetValue = when {
             isPressed -> pressScaleX
@@ -246,15 +261,19 @@ internal fun ExpressiveMorphIconButton(
         label = "expressive_icon_fg"
     )
 
-    val taggedModifier = if (testTag != null) modifier.testTag(testTag) else modifier
+    val taggedModifier = (if (testTag != null) modifier.testTag(testTag) else modifier)
+        .semantics {
+            role = Role.Button
+            selected = isSelected
+        }
 
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(cornerRadius),
-        color = if (suppressSolidSurface) Color.Transparent else animBg,
-        border = if (suppressSolidSurface) null else BorderStroke(1.dp, borderBrush),
-        shadowElevation = if (suppressSolidSurface) 0.dp else shadowElevation,
+        color = if (hasLiveGlass) Color.Transparent else animBg.copy(alpha = animBg.alpha * safeBackdropAlpha),
+        border = if (hasLiveGlass || safeBackdropAlpha <= 0.05f) null else BorderStroke(1.dp, borderBrush),
+        shadowElevation = if (hasLiveGlass || safeBackdropAlpha <= 0.5f) 0.dp else shadowElevation,
         modifier = taggedModifier
             .size(width = width.coerceAtLeast(48.dp), height = height.coerceAtLeast(48.dp))
             .graphicsLayer {
@@ -264,7 +283,7 @@ internal fun ExpressiveMorphIconButton(
             }
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (hasLiveGlass && backdropAlpha > 0.005f) {
+            if (hasLiveGlass && safeBackdropAlpha > 0.005f) {
                 ExpressiveLiquidGlassBackdrop(
                     glassHost = glassHost,
                     topStart = cornerRadius,
@@ -275,7 +294,7 @@ internal fun ExpressiveMorphIconButton(
                     fallbackColor = animBg,
                     borderBrush = borderBrush,
                     liveTintAlpha = if (isSelected) (liveTintAlpha + 0.14f).coerceAtMost(0.62f) else liveTintAlpha,
-                    layerAlpha = backdropAlpha
+                    layerAlpha = safeBackdropAlpha
                 )
             }
             Icon(
@@ -313,11 +332,15 @@ internal fun ExpressiveTonalPillButton(
     backdropAlpha: Float = 1f,
     groupPressedIndexState: MutableIntState? = null,
     groupIndex: Int = -1,
+    transformOrigin: TransformOrigin = TransformOrigin(1.0f, 0.5f),
     testTag: String? = null
 ) {
     val glassHost = LocalExpressiveLiquidGlassHost.current
-    val hasLiveGlass = liveGlassEnabled && glassHost?.isEnabled == true && glassHost.mapGraphicsLayer != null
-    val suppressSolidSurface = hasLiveGlass || backdropAlpha < 0.99f
+    val hasLiveGlass = liveGlassEnabled &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        glassHost?.isEnabled == true &&
+        glassHost.mapGraphicsLayer != null
+    val safeBackdropAlpha = backdropAlpha.coerceIn(0f, 1f)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -327,6 +350,13 @@ internal fun ExpressiveTonalPillButton(
                 groupPressedIndexState.intValue = groupIndex
             } else if (groupPressedIndexState.intValue == groupIndex) {
                 groupPressedIndexState.intValue = -1
+            }
+        }
+        androidx.compose.runtime.DisposableEffect(groupPressedIndexState, groupIndex) {
+            onDispose {
+                if (groupPressedIndexState.intValue == groupIndex) {
+                    groupPressedIndexState.intValue = -1
+                }
             }
         }
     }
@@ -342,7 +372,7 @@ internal fun ExpressiveTonalPillButton(
         isSelected -> 16.dp
         else -> 26.dp
     }
-    val cornerRadius by animateDpAsState(
+    val rawCornerRadius by animateDpAsState(
         targetValue = targetCorner,
         animationSpec = spring(
             dampingRatio = 0.52f,
@@ -350,6 +380,7 @@ internal fun ExpressiveTonalPillButton(
         ),
         label = "expressive_pill_corner"
     )
+    val cornerRadius = rawCornerRadius.coerceAtLeast(0.dp)
     val scaleXAnim by animateFloatAsState(
         targetValue = when {
             isPressed -> 1.035f
@@ -391,15 +422,19 @@ internal fun ExpressiveTonalPillButton(
         label = "expressive_pill_fg"
     )
 
-    val taggedModifier = if (testTag != null) modifier.testTag(testTag) else modifier
+    val taggedModifier = (if (testTag != null) modifier.testTag(testTag) else modifier)
+        .semantics {
+            role = Role.Button
+            selected = isSelected
+        }
 
     Surface(
         onClick = onClick,
         interactionSource = interactionSource,
         shape = RoundedCornerShape(cornerRadius),
-        color = if (suppressSolidSurface) Color.Transparent else animBg,
-        border = if (suppressSolidSurface) null else BorderStroke(1.dp, borderBrush),
-        shadowElevation = if (suppressSolidSurface) 0.dp else shadowElevation,
+        color = if (hasLiveGlass) Color.Transparent else animBg.copy(alpha = animBg.alpha * safeBackdropAlpha),
+        border = if (hasLiveGlass || safeBackdropAlpha <= 0.05f) null else BorderStroke(1.dp, borderBrush),
+        shadowElevation = if (hasLiveGlass || safeBackdropAlpha <= 0.5f) 0.dp else shadowElevation,
         modifier = taggedModifier
             .then(if (minWidth > 0.dp) Modifier.widthIn(min = minWidth) else Modifier)
             .heightIn(min = height.coerceAtLeast(48.dp))
@@ -407,11 +442,11 @@ internal fun ExpressiveTonalPillButton(
                 scaleX = scaleXAnim
                 scaleY = scaleYAnim
                 translationY = pushShiftY
-                transformOrigin = TransformOrigin(1.0f, 0.5f)
+                this.transformOrigin = transformOrigin
             }
     ) {
         Box(contentAlignment = Alignment.CenterStart) {
-            if (hasLiveGlass && backdropAlpha > 0.005f) {
+            if (hasLiveGlass && safeBackdropAlpha > 0.005f) {
                 ExpressiveLiquidGlassBackdrop(
                     glassHost = glassHost,
                     topStart = cornerRadius,
@@ -422,7 +457,7 @@ internal fun ExpressiveTonalPillButton(
                     fallbackColor = animBg,
                     borderBrush = borderBrush,
                     liveTintAlpha = if (isSelected) (liveTintAlpha + 0.14f).coerceAtMost(0.64f) else liveTintAlpha,
-                    layerAlpha = backdropAlpha
+                    layerAlpha = safeBackdropAlpha
                 )
             }
             Row(
@@ -471,8 +506,10 @@ internal fun ExpressiveFabMenuTrigger(
     testTag: String? = null
 ) {
     val glassHost = LocalExpressiveLiquidGlassHost.current
-    val hasLiveGlass = glassHost?.isEnabled == true && glassHost.mapGraphicsLayer != null
-    val suppressSolidSurface = hasLiveGlass || backdropAlpha < 0.99f
+    val hasLiveGlass = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        glassHost?.isEnabled == true &&
+        glassHost.mapGraphicsLayer != null
+    val safeBackdropAlpha = backdropAlpha.coerceIn(0f, 1f)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -493,7 +530,7 @@ internal fun ExpressiveFabMenuTrigger(
         expanded -> 26.dp
         else -> 18.dp
     }
-    val cornerRadius by animateDpAsState(
+    val rawCornerRadius by animateDpAsState(
         targetValue = targetCorner,
         animationSpec = spring(
             dampingRatio = 0.54f,
@@ -501,6 +538,7 @@ internal fun ExpressiveFabMenuTrigger(
         ),
         label = "expressive_fab_corner"
     )
+    val cornerRadius = rawCornerRadius.coerceAtLeast(0.dp)
     val iconRotation by animateFloatAsState(
         targetValue = if (expanded) 90f else 0f,
         animationSpec = spring(
@@ -520,23 +558,28 @@ internal fun ExpressiveFabMenuTrigger(
         label = "expressive_fab_fg"
     )
 
-    val taggedModifier = if (testTag != null) modifier.testTag(testTag) else modifier
+    val surfaceModifier = Modifier
+        .size(visualSize.coerceAtLeast(48.dp))
+        .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
+        .semantics {
+            role = Role.Button
+        }
 
     Box(
         contentAlignment = Alignment.Center,
-        modifier = taggedModifier.size(size.coerceAtLeast(48.dp))
+        modifier = modifier.defaultMinSize(minWidth = size.coerceAtLeast(48.dp), minHeight = size.coerceAtLeast(48.dp))
     ) {
         Surface(
             onClick = onClick,
             interactionSource = interactionSource,
             shape = RoundedCornerShape(cornerRadius),
-            color = if (suppressSolidSurface) Color.Transparent else animBg,
-            border = if (suppressSolidSurface) null else BorderStroke(1.dp, borderBrush),
-            shadowElevation = if (suppressSolidSurface) 0.dp else 8.dp,
-            modifier = Modifier.size(visualSize.coerceAtLeast(48.dp))
+            color = if (hasLiveGlass) Color.Transparent else animBg.copy(alpha = animBg.alpha * safeBackdropAlpha),
+            border = if (hasLiveGlass || safeBackdropAlpha <= 0.05f) null else BorderStroke(1.dp, borderBrush),
+            shadowElevation = if (hasLiveGlass || safeBackdropAlpha <= 0.5f) 0.dp else 8.dp,
+            modifier = surfaceModifier
         ) {
             Box(contentAlignment = Alignment.Center) {
-                if (hasLiveGlass && backdropAlpha > 0.005f) {
+                if (hasLiveGlass && safeBackdropAlpha > 0.005f) {
                     ExpressiveLiquidGlassBackdrop(
                         glassHost = glassHost,
                         topStart = cornerRadius,
@@ -547,7 +590,7 @@ internal fun ExpressiveFabMenuTrigger(
                         fallbackColor = animBg,
                         borderBrush = borderBrush,
                         liveTintAlpha = if (expanded) 0.52f else 0.44f,
-                        layerAlpha = backdropAlpha
+                        layerAlpha = safeBackdropAlpha
                     )
                 }
                 Icon(
@@ -589,8 +632,11 @@ internal fun ExpressiveSplitSegment(
     content: @Composable RowScope.() -> Unit
 ) {
     val glassHost = LocalExpressiveLiquidGlassHost.current
-    val hasLiveGlass = liveGlassEnabled && glassHost?.isEnabled == true && glassHost.mapGraphicsLayer != null
-    val suppressSolidSurface = hasLiveGlass || backdropAlpha < 0.99f
+    val hasLiveGlass = liveGlassEnabled &&
+        android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        glassHost?.isEnabled == true &&
+        glassHost.mapGraphicsLayer != null
+    val safeBackdropAlpha = backdropAlpha.coerceIn(0f, 1f)
     val interactionSource = remember { MutableInteractionSource() }
     val isPressed by interactionSource.collectIsPressedAsState()
 
@@ -602,6 +648,13 @@ internal fun ExpressiveSplitSegment(
                 groupPressedIndexState.intValue = -1
             }
         }
+        androidx.compose.runtime.DisposableEffect(groupPressedIndexState, groupIndex) {
+            onDispose {
+                if (groupPressedIndexState.intValue == groupIndex) {
+                    groupPressedIndexState.intValue = -1
+                }
+            }
+        }
     }
 
     val activeGroupIdx = groupPressedIndexState?.intValue ?: -1
@@ -610,26 +663,30 @@ internal fun ExpressiveSplitSegment(
         if (groupIndex < activeGroupIdx) -1f else 1f
     } else 0f
 
-    val animTopStart by animateDpAsState(
+    val rawTopStart by animateDpAsState(
         targetValue = if (isPressed) 12.dp else topStart,
         animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
         label = "split_ts"
     )
-    val animBottomStart by animateDpAsState(
+    val rawBottomStart by animateDpAsState(
         targetValue = if (isPressed) 12.dp else bottomStart,
         animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
         label = "split_bs"
     )
-    val animTopEnd by animateDpAsState(
+    val rawTopEnd by animateDpAsState(
         targetValue = if (isPressed) 12.dp else topEnd,
         animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
         label = "split_te"
     )
-    val animBottomEnd by animateDpAsState(
+    val rawBottomEnd by animateDpAsState(
         targetValue = if (isPressed) 12.dp else bottomEnd,
         animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
         label = "split_be"
     )
+    val animTopStart = rawTopStart.coerceAtLeast(0.dp)
+    val animBottomStart = rawBottomStart.coerceAtLeast(0.dp)
+    val animTopEnd = rawTopEnd.coerceAtLeast(0.dp)
+    val animBottomEnd = rawBottomEnd.coerceAtLeast(0.dp)
     val scaleXAnim by animateFloatAsState(
         targetValue = when {
             isPressed -> 1.035f
@@ -660,7 +717,10 @@ internal fun ExpressiveSplitSegment(
         label = "split_bg"
     )
 
-    val taggedModifier = if (testTag != null) modifier.testTag(testTag) else modifier
+    val taggedModifier = (if (testTag != null) modifier.testTag(testTag) else modifier)
+        .semantics {
+            role = Role.Button
+        }
 
     Surface(
         onClick = onClick,
@@ -671,9 +731,9 @@ internal fun ExpressiveSplitSegment(
             topEnd = animTopEnd,
             bottomEnd = animBottomEnd
         ),
-        color = if (suppressSolidSurface) Color.Transparent else animBg,
-        border = if (suppressSolidSurface) null else BorderStroke(1.dp, borderBrush),
-        shadowElevation = if (suppressSolidSurface) 0.dp else shadowElevation,
+        color = if (hasLiveGlass) Color.Transparent else animBg.copy(alpha = animBg.alpha * safeBackdropAlpha),
+        border = if (hasLiveGlass || safeBackdropAlpha <= 0.05f) null else BorderStroke(1.dp, borderBrush),
+        shadowElevation = if (hasLiveGlass || safeBackdropAlpha <= 0.5f) 0.dp else shadowElevation,
         modifier = taggedModifier
             .defaultMinSize(minWidth = 48.dp, minHeight = 52.dp)
             .graphicsLayer {
@@ -683,7 +743,7 @@ internal fun ExpressiveSplitSegment(
             }
     ) {
         Box(contentAlignment = Alignment.Center) {
-            if (hasLiveGlass && backdropAlpha > 0.005f) {
+            if (hasLiveGlass && safeBackdropAlpha > 0.005f) {
                 ExpressiveLiquidGlassBackdrop(
                     glassHost = glassHost,
                     topStart = animTopStart,
@@ -694,7 +754,7 @@ internal fun ExpressiveSplitSegment(
                     fallbackColor = animBg,
                     borderBrush = borderBrush,
                     liveTintAlpha = liveTintAlpha,
-                    layerAlpha = backdropAlpha
+                    layerAlpha = safeBackdropAlpha
                 )
             }
             Row(

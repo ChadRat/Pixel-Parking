@@ -90,8 +90,8 @@ fun AnimatedNavIcon(
             }
 
             if (tab == AppTab.HISTORY) {
-                // Animate squiggly arrow by an additional +180° (half turn) with smooth start & finish, staying at the target
-                val targetRot = historyRotationAnim.value + 180f
+                // Animate squiggly arrow to exact half-turn multiple so rapid retaps always finish upright
+                val targetRot = triggerCount * 180f
                 launch {
                     historyRotationAnim.animateTo(
                         targetValue = targetRot,

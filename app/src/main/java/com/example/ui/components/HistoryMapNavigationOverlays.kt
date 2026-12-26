@@ -1018,7 +1018,7 @@ fun ActiveNavigationTopBanner(
             val hasStreet = nextStep.streetName.isNotBlank()
             val streetPullPx = with(density) { (1f - splitClamped) * 32.dp.toPx() }
             var chipBoxSize by remember { mutableStateOf(IntSize.Zero) }
-            val metaballActive = hasStreet && splitClamped > 0.01f && splitClamped < 0.96f
+            val metaballActive = hasStreet && splitClamped < 0.96f
             val metaballAlpha = if (!metaballActive) 0f else (1f - ((splitClamped - 0.76f) / 0.20f).coerceIn(0f, 1f))
             val individualGlassAlpha = if (!hasStreet || !hasLiveGlass || splitClamped >= 0.96f) {
                 1f
@@ -1195,24 +1195,34 @@ fun ActiveNavigationSideControls(
     onToggleOverview: () -> Unit,
     onEnterOledMode: () -> Unit,
     modifier: Modifier = Modifier,
-    isDark: Boolean = true
+    isDark: Boolean = true,
+    menuExpanded: Boolean? = null,
+    onMenuExpandedChange: ((Boolean) -> Unit)? = null
 ) {
     val palette = rememberExpressiveNavPalette(isDark = isDark, isOled = isOled)
     val density = LocalDensity.current
     val glassHost = LocalExpressiveLiquidGlassHost.current
-    val hasLiveGlass = glassHost?.isEnabled == true && glassHost.mapGraphicsLayer != null
+    val hasLiveGlass = android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU &&
+        glassHost?.isEnabled == true &&
+        glassHost.mapGraphicsLayer != null
 
-    var isMenuExpanded by remember { mutableStateOf(false) }
+    var internalMenuExpanded by remember { mutableStateOf(false) }
+    val isMenuExpanded = menuExpanded ?: internalMenuExpanded
+    val setMenuExpanded: (Boolean) -> Unit = { next ->
+        if (onMenuExpandedChange != null) onMenuExpandedChange(next) else internalMenuExpanded = next
+    }
     val menuGroupPress = rememberExpressiveGroupPressState()
 
     // Staggered elastic spring animatables: pBot emerges first (closest to FAB), then pMid, then pTop
-    val pBotAnim = remember { Animatable(0f) }
-    val pMidAnim = remember { Animatable(0f) }
-    val pTopAnim = remember { Animatable(0f) }
+    val pBotAnim = remember { Animatable(if (menuExpanded == true) 1f else 0f) }
+    val pMidAnim = remember { Animatable(if (menuExpanded == true) 1f else 0f) }
+    val pTopAnim = remember { Animatable(if (menuExpanded == true) 1f else 0f) }
 
     LaunchedEffect(Unit) {
-        delay(180L)
-        isMenuExpanded = true
+        if (menuExpanded == null) {
+            delay(180L)
+            internalMenuExpanded = true
+        }
     }
 
     LaunchedEffect(isMenuExpanded) {
@@ -1421,7 +1431,7 @@ fun ActiveNavigationSideControls(
 
                     val minSx2 = (fabBoxPx / pill2WidthPx.coerceAtLeast(fabBoxPx)).coerceIn(0.28f, 1f)
                     ExpressiveTonalPillButton(
-                        icon = if (isVoiceMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.Default.Check,
+                        icon = if (isVoiceMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                         label = if (isVoiceMuted) {
                             if (isGreek) "Σίγαση" else "Muted"
                         } else {
@@ -1459,7 +1469,7 @@ fun ActiveNavigationSideControls(
             // Morphing Material 3 Expressive Liquid Glass FAB Trigger: 58dp Squircle <-> 52dp Circle X
             ExpressiveFabMenuTrigger(
                 expanded = isMenuExpanded,
-                onClick = { isMenuExpanded = !isMenuExpanded },
+                onClick = { setMenuExpanded(!isMenuExpanded) },
                 collapsedContainerColor = palette.tonalGlassContainer,
                 expandedContainerColor = palette.tonalGlassDeepContainer,
                 collapsedContentColor = palette.tonalGlassContent,

@@ -122,7 +122,8 @@ half4 main(float2 fragCoord) {
     float2 n = (gradLen > 0.0001) ? (grad / gradLen) : float2(0.0, -1.0);
 
     // Uniform convex squircle bezel width
-    float refR = clamp(max(max(uRadii.x, uRadii.y), max(uRadii.z, uRadii.w)), 4.0 * dens, minHalf);
+    float minRef = min(4.0 * dens, minHalf);
+    float refR = clamp(max(max(uRadii.x, uRadii.y), max(uRadii.z, uRadii.w)), minRef, minHalf);
     float bevelW = clamp(refR * 0.46, 6.0 * dens, 19.0 * dens);
     float x = clamp(distFromEdge / max(bevelW, 1.0), 0.0, 1.0);
     float u = 1.0 - x;
@@ -215,9 +216,8 @@ half4 main(float2 fragCoord) {
 """
 
 /**
- * Per-control cache that creates a fresh, immutable RuntimeShader + RenderEffect snapshot only when
- * quantized dimensions, corner radii, density, or tints change — never mutating a live shader's
- * uniforms while HWUI RenderThread may still be reading the previous frame's RenderEffect.
+ * Per-control cache that reuses one compiled RuntimeShader per control and snapshots an immutable
+ * RenderEffect only when quantized dimensions, corner radii, density, or tints change.
  */
 internal class LiquidGlassEffectCache {
     private var lastW: Int = -1
@@ -233,8 +233,17 @@ internal class LiquidGlassEffectCache {
     private var lastHighlightHash: Int = 0
     private var lastGlassTintHash: Int = 0
     private var lastGlassTintAlphaKey: Int = -1
+    private var compiledShader: RuntimeShader? = null
     private var cachedEffect: ComposeRenderEffect? = null
     private var failedPermanently: Boolean = false
+
+    val isFailed: Boolean get() = failedPermanently
+    var hasActiveEffect: Boolean = false
+        private set
+
+    fun clearActive() {
+        hasActiveEffect = false
+    }
 
     fun getOrCreate(
         widthPx: Float,
@@ -251,8 +260,14 @@ internal class LiquidGlassEffectCache {
         glassTint: Color = Color.Transparent,
         glassTintAlpha: Float = 0f
     ): ComposeRenderEffect? {
-        if (failedPermanently || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx < 12f || heightPx < 12f) return null
+        if (failedPermanently || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            hasActiveEffect = false
+            return null
+        }
+        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx < 12f || heightPx < 12f) {
+            hasActiveEffect = false
+            return null
+        }
         val wInt = widthPx.roundToInt().coerceIn(12, 4096)
         val hInt = heightPx.roundToInt().coerceIn(12, 4096)
         val maxR = min(wInt, hInt) * 0.5f
@@ -283,11 +298,14 @@ internal class LiquidGlassEffectCache {
             glassTintHash == lastGlassTintHash &&
             glassTintAlphaKey == lastGlassTintAlphaKey
         ) {
+            hasActiveEffect = cachedEffect != null
             return cachedEffect
         }
 
         val created = try {
-            val shader = RuntimeShader(SNELL_LIQUID_GLASS_AGSL_SHADER).apply {
+            val shader = (compiledShader ?: RuntimeShader(SNELL_LIQUID_GLASS_AGSL_SHADER).also {
+                compiledShader = it
+            }).apply {
                 setFloatUniform("uSize", wInt.toFloat(), hInt.toFloat())
                 setFloatUniform(
                     "uRadii",
@@ -322,6 +340,7 @@ internal class LiquidGlassEffectCache {
             AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         } catch (_: Throwable) {
             failedPermanently = true
+            compiledShader = null
             null
         }
         lastW = wInt
@@ -338,6 +357,7 @@ internal class LiquidGlassEffectCache {
         lastGlassTintHash = glassTintHash
         lastGlassTintAlphaKey = glassTintAlphaKey
         cachedEffect = created
+        hasActiveEffect = created != null
         return created
     }
 }
@@ -354,7 +374,8 @@ internal data class ExpressiveLiquidGlassHost(
     val isDark: Boolean,
     val isOled: Boolean,
     val accentTint: Color,
-    val highlightTint: Color
+    val highlightTint: Color,
+    val mapCenterYState: FloatState? = null
 )
 
 internal val LocalExpressiveLiquidGlassHost = compositionLocalOf<ExpressiveLiquidGlassHost?> { null }
@@ -379,23 +400,32 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
     if (layerAlpha <= 0.005f) return
     val density = LocalDensity.current
     val screenDensity = density.density
-    val topStartPx = with(density) { topStart.toPx() }
-    val topEndPx = with(density) { topEnd.toPx() }
-    val bottomEndPx = with(density) { bottomEnd.toPx() }
-    val bottomStartPx = with(density) { bottomStart.toPx() }
+    val safeTopStart = topStart.coerceAtLeast(0.dp)
+    val safeTopEnd = topEnd.coerceAtLeast(0.dp)
+    val safeBottomEnd = bottomEnd.coerceAtLeast(0.dp)
+    val safeBottomStart = bottomStart.coerceAtLeast(0.dp)
+    val topStartPx = with(density) { safeTopStart.toPx() }
+    val topEndPx = with(density) { safeTopEnd.toPx() }
+    val bottomEndPx = with(density) { safeBottomEnd.toPx() }
+    val bottomStartPx = with(density) { safeBottomStart.toPx() }
     val btnRootPosState = remember { mutableStateOf(Offset.Zero) }
     val hasPositionedState = remember { mutableStateOf(false) }
     val effectCache = remember { LiquidGlassEffectCache() }
-    val layer = glassHost?.mapGraphicsLayer
-    val useLive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    val fallbackPath = remember { Path() }
+    val liveLayer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         glassHost != null &&
         glassHost.isEnabled &&
-        layer != null
+        !effectCache.isFailed
+    ) {
+        glassHost.mapGraphicsLayer
+    } else {
+        null
+    }
     val shape = RoundedCornerShape(
-        topStart = topStart,
-        topEnd = topEnd,
-        bottomEnd = bottomEnd,
-        bottomStart = bottomStart
+        topStart = safeTopStart,
+        topEnd = safeTopEnd,
+        bottomEnd = safeBottomEnd,
+        bottomStart = safeBottomStart
     )
 
     Canvas(
@@ -416,7 +446,7 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
                 this.shape = shape
                 val bw = size.width
                 val bh = size.height
-                renderEffect = if (useLive && bw >= 12f && bh >= 12f && bw.isFinite() && bh.isFinite()) {
+                renderEffect = if (liveLayer != null && glassHost != null && bw >= 12f && bh >= 12f && bw.isFinite() && bh.isFinite()) {
                     effectCache.getOrCreate(
                         widthPx = bw,
                         heightPx = bh,
@@ -433,6 +463,7 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
                         glassTintAlpha = liveTintAlpha
                     )
                 } else {
+                    effectCache.clearActive()
                     null
                 }
             }
@@ -441,18 +472,19 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
         val h = size.height
         if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@Canvas
 
-        if (useLive && layer != null) {
+        if (liveLayer != null && glassHost != null && effectCache.hasActiveEffect) {
             val drawLat = glassHost.centerLatState.doubleValue
             val drawLng = glassHost.centerLngState.doubleValue
             val drawZoom = glassHost.zoomState.floatValue
             val drawGen = glassHost.tileLoadGenerationState.intValue
+            val drawCenterY = glassHost.mapCenterYState?.floatValue ?: 0f
             val positioned = hasPositionedState.value
             val btnPos = btnRootPosState.value
             if (positioned &&
-                !layer.isReleased &&
-                layer.size.width > 0 &&
-                layer.size.height > 0 &&
-                drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawGen >= 0
+                !liveLayer.isReleased &&
+                liveLayer.size.width > 0 &&
+                liveLayer.size.height > 0 &&
+                drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawCenterY.isFinite() && drawGen >= 0
             ) {
                 val dx = glassHost.mapCanvasRootOffset.x - btnPos.x
                 val dy = glassHost.mapCanvasRootOffset.y - btnPos.y
@@ -462,7 +494,7 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
                         clipRect(left = 0f, top = 0f, right = w, bottom = h) {
                             drawRect(color = if (glassHost.isDark) Color(0xFF0A0D12) else Color(0xFFF2F5F9))
                             translate(left = dx, top = dy) {
-                                drawLayer(layer)
+                                drawLayer(liveLayer)
                             }
                         }
                         drewLive = true
@@ -474,22 +506,21 @@ internal fun BoxScope.ExpressiveLiquidGlassBackdrop(
             }
         }
 
-        val path = Path().apply {
-            addRoundRect(
-                RoundRect(
-                    left = 0f,
-                    top = 0f,
-                    right = w,
-                    bottom = h,
-                    topLeftCornerRadius = CornerRadius(topStartPx, topStartPx),
-                    topRightCornerRadius = CornerRadius(topEndPx, topEndPx),
-                    bottomRightCornerRadius = CornerRadius(bottomEndPx, bottomEndPx),
-                    bottomLeftCornerRadius = CornerRadius(bottomStartPx, bottomStartPx)
-                )
+        fallbackPath.reset()
+        fallbackPath.addRoundRect(
+            RoundRect(
+                left = 0f,
+                top = 0f,
+                right = w,
+                bottom = h,
+                topLeftCornerRadius = CornerRadius(topStartPx, topStartPx),
+                topRightCornerRadius = CornerRadius(topEndPx, topEndPx),
+                bottomRightCornerRadius = CornerRadius(bottomEndPx, bottomEndPx),
+                bottomLeftCornerRadius = CornerRadius(bottomStartPx, bottomStartPx)
             )
-        }
-        drawPath(path = path, color = fallbackColor, style = Fill)
-        drawPath(path = path, brush = borderBrush, style = Stroke(width = 1.15.dp.toPx()))
+        )
+        drawPath(path = fallbackPath, color = fallbackColor, style = Fill)
+        drawPath(path = fallbackPath, brush = borderBrush, style = Stroke(width = 1.15.dp.toPx()))
     }
 }
 
@@ -666,8 +697,16 @@ internal class MetaballLiquidGlassEffectCache {
     private var lastKey: Long = Long.MIN_VALUE
     private var lastW: Int = -1
     private var lastH: Int = -1
+    private var compiledShader: RuntimeShader? = null
     private var cachedEffect: ComposeRenderEffect? = null
     private var failedPermanently: Boolean = false
+
+    val isFailed: Boolean get() = failedPermanently
+    var hasActiveEffect: Boolean = false
+        private set
+
+    private fun safeQuantize(v: Float, fallback: Float = 0f): Float =
+        if (v.isFinite()) v.roundToInt().toFloat() else fallback
 
     fun getOrCreate(
         widthPx: Float,
@@ -683,32 +722,44 @@ internal class MetaballLiquidGlassEffectCache {
         c3x: Float = 0f, c3y: Float = 0f, hw3: Float = 0f, hh3: Float = 0f, r3: Float = 0f,
         smoothK: Float
     ): ComposeRenderEffect? {
-        if (failedPermanently || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx < 12f || heightPx < 12f) return null
+        if (failedPermanently || Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) {
+            hasActiveEffect = false
+            return null
+        }
+        if (!widthPx.isFinite() || !heightPx.isFinite() || widthPx < 12f || heightPx < 12f ||
+            !c0x.isFinite() || !c0y.isFinite() || !hw0.isFinite() || !hh0.isFinite()
+        ) {
+            hasActiveEffect = false
+            return null
+        }
         val wInt = widthPx.roundToInt().coerceIn(12, 4096)
         val hInt = heightPx.roundToInt().coerceIn(12, 4096)
         val safeDens = if (density.isFinite()) density.coerceIn(1f, 6f) else 3f
-        val q0x = c0x.roundToInt().toFloat()
-        val q0y = c0y.roundToInt().toFloat()
-        val qhw0 = hw0.roundToInt().toFloat()
-        val qhh0 = hh0.roundToInt().toFloat()
-        val qr0 = r0.roundToInt().toFloat()
-        val q1x = c1x.roundToInt().toFloat()
-        val q1y = c1y.roundToInt().toFloat()
-        val qhw1 = hw1.roundToInt().toFloat()
-        val qhh1 = hh1.roundToInt().toFloat()
-        val qr1 = r1.roundToInt().toFloat()
-        val q2x = c2x.roundToInt().toFloat()
-        val q2y = c2y.roundToInt().toFloat()
-        val qhw2 = hw2.roundToInt().toFloat()
-        val qhh2 = hh2.roundToInt().toFloat()
-        val qr2 = r2.roundToInt().toFloat()
-        val q3x = c3x.roundToInt().toFloat()
-        val q3y = c3y.roundToInt().toFloat()
-        val qhw3 = hw3.roundToInt().toFloat()
-        val qhh3 = hh3.roundToInt().toFloat()
-        val qr3 = r3.roundToInt().toFloat()
-        val qK = smoothK.roundToInt().toFloat()
+        val safeDensKey = (safeDens * 100f).roundToInt()
+        val safeTintAlpha = if (glassTintAlpha.isFinite()) glassTintAlpha.coerceIn(0f, 0.85f) else 0f
+        val safeTintAlphaKey = (safeTintAlpha * 100f).roundToInt()
+
+        val q0x = safeQuantize(c0x)
+        val q0y = safeQuantize(c0y)
+        val qhw0 = safeQuantize(hw0).coerceAtLeast(1f)
+        val qhh0 = safeQuantize(hh0).coerceAtLeast(1f)
+        val qr0 = safeQuantize(r0, 1f).coerceAtLeast(1f)
+        val q1x = safeQuantize(c1x)
+        val q1y = safeQuantize(c1y)
+        val qhw1 = safeQuantize(hw1).coerceAtLeast(0f)
+        val qhh1 = safeQuantize(hh1).coerceAtLeast(0f)
+        val qr1 = safeQuantize(r1, 1f).coerceAtLeast(1f)
+        val q2x = safeQuantize(c2x)
+        val q2y = safeQuantize(c2y)
+        val qhw2 = safeQuantize(hw2).coerceAtLeast(0f)
+        val qhh2 = safeQuantize(hh2).coerceAtLeast(0f)
+        val qr2 = safeQuantize(r2, 1f).coerceAtLeast(1f)
+        val q3x = safeQuantize(c3x)
+        val q3y = safeQuantize(c3y)
+        val qhw3 = safeQuantize(hw3).coerceAtLeast(0f)
+        val qhh3 = safeQuantize(hh3).coerceAtLeast(0f)
+        val qr3 = safeQuantize(r3, 1f).coerceAtLeast(1f)
+        val qK = safeQuantize(smoothK).coerceAtLeast(0f)
 
         var h = 17L
         h = h * 31L + q0x.toBits()
@@ -720,35 +771,43 @@ internal class MetaballLiquidGlassEffectCache {
         h = h * 31L + q1y.toBits()
         h = h * 31L + qhw1.toBits()
         h = h * 31L + qhh1.toBits()
+        h = h * 31L + qr1.toBits()
         h = h * 31L + q2x.toBits()
         h = h * 31L + q2y.toBits()
         h = h * 31L + qhw2.toBits()
         h = h * 31L + qhh2.toBits()
+        h = h * 31L + qr2.toBits()
         h = h * 31L + q3x.toBits()
         h = h * 31L + q3y.toBits()
         h = h * 31L + qhw3.toBits()
         h = h * 31L + qhh3.toBits()
+        h = h * 31L + qr3.toBits()
         h = h * 31L + qK.toBits()
+        h = h * 31L + safeDensKey
         h = h * 31L + (if (isDark) 1L else 0L)
+        h = h * 31L + highlightTint.hashCode()
         h = h * 31L + glassTint.hashCode()
-        h = h * 31L + ((glassTintAlpha.coerceIn(0f, 0.85f) * 100f).roundToInt())
+        h = h * 31L + safeTintAlphaKey
 
         if (wInt == lastW && hInt == lastH && h == lastKey) {
+            hasActiveEffect = cachedEffect != null
             return cachedEffect
         }
 
         val created = try {
-            val shader = RuntimeShader(METABALL_LIQUID_GLASS_AGSL_SHADER).apply {
+            val shader = (compiledShader ?: RuntimeShader(METABALL_LIQUID_GLASS_AGSL_SHADER).also {
+                compiledShader = it
+            }).apply {
                 setFloatUniform("uSize", wInt.toFloat(), hInt.toFloat())
-                setFloatUniform("uRect0", q0x, q0y, qhw0.coerceAtLeast(1f), qhh0.coerceAtLeast(1f))
-                setFloatUniform("uRad0", qr0.coerceAtLeast(1f))
-                setFloatUniform("uRect1", q1x, q1y, qhw1.coerceAtLeast(0f), qhh1.coerceAtLeast(0f))
-                setFloatUniform("uRad1", qr1.coerceAtLeast(1f))
-                setFloatUniform("uRect2", q2x, q2y, qhw2.coerceAtLeast(0f), qhh2.coerceAtLeast(0f))
-                setFloatUniform("uRad2", qr2.coerceAtLeast(1f))
-                setFloatUniform("uRect3", q3x, q3y, qhw3.coerceAtLeast(0f), qhh3.coerceAtLeast(0f))
-                setFloatUniform("uRad3", qr3.coerceAtLeast(1f))
-                setFloatUniform("uSmoothK", qK.coerceAtLeast(0f))
+                setFloatUniform("uRect0", q0x, q0y, qhw0, qhh0)
+                setFloatUniform("uRad0", qr0)
+                setFloatUniform("uRect1", q1x, q1y, qhw1, qhh1)
+                setFloatUniform("uRad1", qr1)
+                setFloatUniform("uRect2", q2x, q2y, qhw2, qhh2)
+                setFloatUniform("uRad2", qr2)
+                setFloatUniform("uRect3", q3x, q3y, qhw3, qhh3)
+                setFloatUniform("uRad3", qr3)
+                setFloatUniform("uSmoothK", qK)
                 setFloatUniform("uDensity", safeDens)
                 setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
                 setFloatUniform(
@@ -763,17 +822,19 @@ internal class MetaballLiquidGlassEffectCache {
                     glassTint.green.coerceIn(0f, 1f),
                     glassTint.blue.coerceIn(0f, 1f)
                 )
-                setFloatUniform("uGlassTintAlpha", glassTintAlpha.coerceIn(0f, 0.85f))
+                setFloatUniform("uGlassTintAlpha", safeTintAlpha)
             }
             AndroidRenderEffect.createRuntimeShaderEffect(shader, "content").asComposeRenderEffect()
         } catch (_: Throwable) {
             failedPermanently = true
+            compiledShader = null
             null
         }
         lastW = wInt
         lastH = hInt
         lastKey = h
         cachedEffect = created
+        hasActiveEffect = created != null
         return created
     }
 }
@@ -799,12 +860,16 @@ internal fun BoxScope.ExpressiveMetaballLiquidGlass(
     val rootPosState = remember { mutableStateOf(Offset.Zero) }
     val hasPosState = remember { mutableStateOf(false) }
     val metaballCache = remember { MetaballLiquidGlassEffectCache() }
-    val layer = glassHost?.mapGraphicsLayer
-    val useLive = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+    val liveLayer = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
         glassHost != null &&
         glassHost.isEnabled &&
-        layer != null
-    if (!useLive || layer == null) return
+        !metaballCache.isFailed
+    ) {
+        glassHost.mapGraphicsLayer
+    } else {
+        null
+    }
+    if (liveLayer == null || glassHost == null) return
 
     Canvas(
         modifier = Modifier
@@ -840,18 +905,19 @@ internal fun BoxScope.ExpressiveMetaballLiquidGlass(
     ) {
         val w = size.width
         val h = size.height
-        if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@Canvas
+        if (!metaballCache.hasActiveEffect || !w.isFinite() || !h.isFinite() || w < 12f || h < 12f) return@Canvas
         val drawLat = glassHost.centerLatState.doubleValue
         val drawLng = glassHost.centerLngState.doubleValue
         val drawZoom = glassHost.zoomState.floatValue
         val drawGen = glassHost.tileLoadGenerationState.intValue
+        val drawCenterY = glassHost.mapCenterYState?.floatValue ?: 0f
         val positioned = hasPosState.value
         val myPos = rootPosState.value
         if (positioned &&
-            !layer.isReleased &&
-            layer.size.width > 0 &&
-            layer.size.height > 0 &&
-            drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawGen >= 0
+            !liveLayer.isReleased &&
+            liveLayer.size.width > 0 &&
+            liveLayer.size.height > 0 &&
+            drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawCenterY.isFinite() && drawGen >= 0
         ) {
             val dx = glassHost.mapCanvasRootOffset.x - myPos.x
             val dy = glassHost.mapCanvasRootOffset.y - myPos.y
@@ -860,7 +926,7 @@ internal fun BoxScope.ExpressiveMetaballLiquidGlass(
                     clipRect(left = 0f, top = 0f, right = w, bottom = h) {
                         drawRect(color = if (glassHost.isDark) Color(0xFF0A0D12) else Color(0xFFF2F5F9))
                         translate(left = dx, top = dy) {
-                            drawLayer(layer)
+                            drawLayer(liveLayer)
                         }
                     }
                 } catch (_: Throwable) {
@@ -886,16 +952,21 @@ internal fun DrawScope.drawHorizontalLiquidSplitBridge(
     topEdgePath: Path,
     botEdgePath: Path
 ) {
-    if (strength <= 0.02f) return
+    if (!strength.isFinite() || strength <= 0.02f ||
+        !leftCenter.x.isFinite() || !leftCenter.y.isFinite() ||
+        !rightCenter.x.isFinite() || !rightCenter.y.isFinite() ||
+        !leftRadius.isFinite() || !rightRadius.isFinite() ||
+        leftRadius <= 0f || rightRadius <= 0f
+    ) return
     val dx = rightCenter.x - leftCenter.x
     val dy = rightCenter.y - leftCenter.y
     val dist = kotlin.math.hypot(dx.toDouble(), dy.toDouble()).toFloat()
     val minReach = abs(leftRadius - rightRadius) + 2f
     val maxReach = (leftRadius + rightRadius) * 1.56f
-    if (dist <= minReach || dist >= maxReach) return
+    if (!dist.isFinite() || dist <= minReach || dist >= maxReach) return
 
     val sep = ((dist - minReach) / (maxReach - minReach)).coerceIn(0f, 1f)
-    val bridgeStrength = (1f - sep).toDouble().pow(1.28).toFloat() * strength
+    val bridgeStrength = ((1f - sep).toDouble().pow(1.28).toFloat() * strength.coerceIn(0f, 1f)).coerceIn(0f, 1f)
     if (bridgeStrength <= 0.02f) return
 
     val ux = dx / dist
@@ -932,7 +1003,7 @@ internal fun DrawScope.drawHorizontalLiquidSplitBridge(
 
     drawPath(
         path = outPath,
-        color = tintColor.copy(alpha = (if (isDark) 0.42f else 0.56f) * bridgeStrength),
+        color = tintColor.copy(alpha = ((if (isDark) 0.42f else 0.56f) * bridgeStrength).coerceIn(0f, 1f)),
         style = Fill
     )
 
@@ -944,7 +1015,7 @@ internal fun DrawScope.drawHorizontalLiquidSplitBridge(
     botEdgePath.moveTo(p1BotX, p1BotY)
     botEdgePath.quadraticTo(ctrlBotX, ctrlBotY, p2BotX, p2BotY)
 
-    val rimColor = Color.White.copy(alpha = (if (isDark) 0.58f else 0.85f) * bridgeStrength)
+    val rimColor = Color.White.copy(alpha = ((if (isDark) 0.58f else 0.85f) * bridgeStrength).coerceIn(0f, 1f))
     val rimStroke = Stroke(width = 1.35.dp.toPx(), cap = StrokeCap.Round)
     drawPath(path = topEdgePath, color = rimColor, style = rimStroke)
     drawPath(path = botEdgePath, color = rimColor, style = rimStroke)

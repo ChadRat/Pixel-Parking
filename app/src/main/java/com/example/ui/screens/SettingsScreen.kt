@@ -171,8 +171,6 @@ fun SettingsScreen(
     val distanceUnit by viewModel.distanceUnit.collectAsState()
     val isParkingTimerEnabled by viewModel.isParkingTimerFeatureEnabled.collectAsState()
     val timerReminders by viewModel.timerRemindersMinutes.collectAsState()
-    val activeSpot by viewModel.activeSpot.collectAsState()
-    val telemetry by viewModel.navigationTelemetry.collectAsState()
     val isCrownOnRight by viewModel.wearCrownOnRight.collectAsState()
     val isGeofenceAutoPark by viewModel.isGeofenceAutoParkEnabled.collectAsState()
     val isImageCompressionEnabled by viewModel.isImageCompressionEnabled.collectAsState()
@@ -1504,7 +1502,9 @@ fun SettingsScreen(
                                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                 putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                             }
-                            ringtonePickerLauncher.launch(intent)
+                            try {
+                                ringtonePickerLauncher.launch(intent)
+                            } catch (_: Throwable) {}
                         },
                     shape = RoundedCornerShape(24.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer)
@@ -1561,7 +1561,9 @@ fun SettingsScreen(
                                     putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)
                                     putExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, false)
                                 }
-                                ringtonePickerLauncher.launch(intent)
+                                try {
+                                    ringtonePickerLauncher.launch(intent)
+                                } catch (_: Throwable) {}
                             },
                             modifier = Modifier
                                 .size(44.dp)

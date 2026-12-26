@@ -61,7 +61,7 @@ object LocationHelper {
         // ~25m grid resolution (0.00025 deg ≈ 27m) so nearby stationary lookups reuse cached street names with 0 network wakeups
         val latBucket = kotlin.math.round(lat * 4000.0).toLong()
         val lngBucket = kotlin.math.round(lng * 4000.0).toLong()
-        return "$latBucket,$lngBucket"
+        return "${Locale.getDefault().language}:$latBucket,$lngBucket"
     }
 
     fun warmUpLocation(context: Context) {
@@ -294,19 +294,27 @@ object LocationHelper {
         if (currentAccuracy in 0.001f..8f) return@withContext
         var bestAcc = if (currentAccuracy > 0f) currentAccuracy else 100f
         val doneSignal = CompletableDeferred<Unit>()
+        val closed = java.util.concurrent.atomic.AtomicBoolean(false)
+        val betterFixChannel = kotlinx.coroutines.channels.Channel<Location>(kotlinx.coroutines.channels.Channel.CONFLATED)
+        val consumerJob = launch {
+            for (betterLoc in betterFixChannel) {
+                try {
+                    onBetterFix(betterLoc)
+                } catch (_: Throwable) {}
+            }
+        }
         try {
             val fusedClient = try { LocationServices.getFusedLocationProviderClient(context) } catch (_: Throwable) { null }
             val lm = try { context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager } catch (_: Throwable) { null }
 
             val fusedCallback = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
+                    if (closed.get()) return
                     for (loc in result.locations) {
                         if ((loc.latitude != 0.0 || loc.longitude != 0.0) && loc.accuracy > 0f && loc.accuracy < (bestAcc - 1.5f)) {
                             bestAcc = loc.accuracy
                             persistLocation(context, loc)
-                            CoroutineScope(Dispatchers.IO).launch {
-                                onBetterFix(loc)
-                            }
+                            betterFixChannel.trySend(loc)
                             if (bestAcc <= 8f) {
                                 doneSignal.complete(Unit)
                             }
@@ -317,12 +325,11 @@ object LocationHelper {
 
             val sysListener = object : android.location.LocationListener {
                 override fun onLocationChanged(loc: Location) {
+                    if (closed.get()) return
                     if ((loc.latitude != 0.0 || loc.longitude != 0.0) && loc.accuracy > 0f && loc.accuracy < (bestAcc - 1.5f)) {
                         bestAcc = loc.accuracy
                         persistLocation(context, loc)
-                        CoroutineScope(Dispatchers.IO).launch {
-                            onBetterFix(loc)
-                        }
+                        betterFixChannel.trySend(loc)
                         if (bestAcc <= 8f) {
                             doneSignal.complete(Unit)
                         }
@@ -335,9 +342,13 @@ object LocationHelper {
             }
 
             fun startSystemGpsFallback() {
+                if (closed.get()) return
                 try {
                     if (lm != null && lm.isProviderEnabled(LocationManager.GPS_PROVIDER)) {
                         lm.requestLocationUpdates(LocationManager.GPS_PROVIDER, 500L, 0f, sysListener, Looper.getMainLooper())
+                        if (closed.get()) {
+                            runCatching { lm.removeUpdates(sysListener) }
+                        }
                     }
                 } catch (_: Throwable) {}
             }
@@ -363,12 +374,18 @@ object LocationHelper {
                     doneSignal.await()
                 }
             } finally {
+                closed.set(true)
                 try {
                     fusedClient?.removeLocationUpdates(fusedCallback)
                     lm?.removeUpdates(sysListener)
                 } catch (_: Throwable) {}
             }
-        } catch (_: Throwable) {}
+        } catch (_: Throwable) {
+            closed.set(true)
+        } finally {
+            betterFixChannel.close()
+            consumerJob.join()
+        }
     }
 
     @SuppressLint("MissingPermission")
@@ -400,6 +417,7 @@ object LocationHelper {
         }
 
         fun onNewFix(fix: Location?) {
+            if (hasCompleted.get()) return
             if (fix == null || (fix.latitude == 0.0 && fix.longitude == 0.0)) return
             if (fix.accuracy <= 0f) return
 
@@ -458,6 +476,7 @@ object LocationHelper {
 
         val sysFallbackStarted = java.util.concurrent.atomic.AtomicBoolean(false)
         fun startSystemLocationFallback() {
+            if (hasCompleted.get()) return
             if (!sysFallbackStarted.compareAndSet(false, true)) return
             try {
                 if (locationManager != null) {
@@ -478,6 +497,9 @@ object LocationHelper {
                             sysListener,
                             Looper.getMainLooper()
                         )
+                    }
+                    if (hasCompleted.get()) {
+                        runCatching { locationManager.removeUpdates(sysListener) }
                     }
                 }
             } catch (_: Throwable) {}
@@ -510,7 +532,7 @@ object LocationHelper {
         // At 800ms: If pinpoint/high accuracy fix (<= 16m) is present, finish immediately.
         // At 1.6s: If good fix (<= 24m) is present, finish immediately.
         // At maxWaitMs (2.4s total): Finish with the best candidate among all received.
-        val supervisorJob = CoroutineScope(Dispatchers.Main).launch {
+        val supervisorJob = launch {
             delay(800L)
             if (!hasCompleted.get()) {
                 val highAcc = synchronized(candidates) {
@@ -548,8 +570,10 @@ object LocationHelper {
         try {
             deferred.await()
         } finally {
+            hasCompleted.set(true)
             supervisorJob.cancel()
             try {
+                cts.cancel()
                 fusedClient?.removeLocationUpdates(fusedCallback)
                 locationManager?.removeUpdates(sysListener)
             } catch (_: Throwable) {}
@@ -839,6 +863,7 @@ object LocationHelper {
         lat: Double,
         lng: Double
     ): String = withContext(Dispatchers.IO) {
+        if (!lat.isFinite() || !lng.isFinite()) return@withContext formatCoordinates(0.0, 0.0)
         if (lat == 0.0 && lng == 0.0) return@withContext formatCoordinates(lat, lng)
 
         // 0. Check in-memory reverse-geocoding cache to avoid redundant network/radio wakeups
@@ -861,14 +886,17 @@ object LocationHelper {
                         suspendCancellableCoroutine<String?> { cont ->
                             geocoder.getFromLocation(lat, lng, 1, object : Geocoder.GeocodeListener {
                                 override fun onGeocode(addresses: MutableList<Address>) {
-                                    if (addresses.isNotEmpty()) {
-                                        cont.resume(extractStreetFromAddress(addresses[0]))
-                                    } else {
-                                        cont.resume(null)
-                                    }
+                                    if (!cont.isActive) return
+                                    try {
+                                        val resolved = if (addresses.isNotEmpty()) extractStreetFromAddress(addresses[0]) else null
+                                        cont.resume(resolved)
+                                    } catch (_: Throwable) {}
                                 }
                                 override fun onError(errorMessage: String?) {
-                                    cont.resume(null)
+                                    if (!cont.isActive) return
+                                    try {
+                                        cont.resume(null)
+                                    } catch (_: Throwable) {}
                                 }
                             })
                         }
@@ -892,9 +920,10 @@ object LocationHelper {
         }
 
         // 2. HTTP Reverse Geocode Fallback (OpenStreetMap Nominatim)
+        var conn: HttpURLConnection? = null
         try {
             val urlStr = "https://nominatim.openstreetmap.org/reverse?format=json&lat=$lat&lon=$lng&zoom=18&addressdetails=1"
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 2500
                 readTimeout = 2500
                 setRequestProperty("User-Agent", "PixelParkingApp/1.0 (Android AutoPark)")
@@ -934,6 +963,8 @@ object LocationHelper {
             }
         } catch (_: Throwable) {
             // Fallback to coordinates
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
 
         // 3. Fallback: remote location without street names -> coordinates
@@ -961,14 +992,19 @@ object LocationHelper {
                         suspendCancellableCoroutine<Pair<Double, Double>?> { cont ->
                             geocoder.getFromLocationName(query, 1, object : Geocoder.GeocodeListener {
                                 override fun onGeocode(addresses: MutableList<Address>) {
-                                    if (addresses.isNotEmpty()) {
-                                        cont.resume(Pair(addresses[0].latitude, addresses[0].longitude))
-                                    } else {
-                                        cont.resume(null)
-                                    }
+                                    if (!cont.isActive) return
+                                    try {
+                                        val pair = if (addresses.isNotEmpty()) {
+                                            Pair(addresses[0].latitude, addresses[0].longitude)
+                                        } else null
+                                        cont.resume(pair)
+                                    } catch (_: Throwable) {}
                                 }
                                 override fun onError(errorMessage: String?) {
-                                    cont.resume(null)
+                                    if (!cont.isActive) return
+                                    try {
+                                        cont.resume(null)
+                                    } catch (_: Throwable) {}
                                 }
                             })
                         }
@@ -987,10 +1023,11 @@ object LocationHelper {
         }
 
         // 2. HTTP Geocode Search Fallback (OpenStreetMap Nominatim)
+        var conn: HttpURLConnection? = null
         try {
             val encodedQuery = URLEncoder.encode(query, "UTF-8")
             val urlStr = "https://nominatim.openstreetmap.org/search?q=$encodedQuery&format=json&limit=1"
-            val conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
+            conn = (URL(urlStr).openConnection() as HttpURLConnection).apply {
                 connectTimeout = 3000
                 readTimeout = 3000
                 setRequestProperty("User-Agent", "PixelParkingApp/1.0 (Android AutoPark)")
@@ -1007,6 +1044,8 @@ object LocationHelper {
             }
         } catch (e: Exception) {
             // Failed
+        } finally {
+            try { conn?.disconnect() } catch (_: Throwable) {}
         }
 
         null

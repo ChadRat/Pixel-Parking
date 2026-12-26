@@ -120,7 +120,7 @@ fun CompassRadarScreen(
     var showEditNoteDialog by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var showNoSpotAlert by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
-    var showFarAwayMapPicker by remember { mutableStateOf(false) }
+    var showFarAwayMapPicker by androidx.compose.runtime.saveable.rememberSaveable { mutableStateOf(false) }
     var wasFarAwayMapPickerOpened by remember { mutableStateOf(false) }
     var currentNoteText by remember { mutableStateOf(activeSpot?.note ?: "") }
     var isInterferenceDismissed by remember { mutableStateOf(false) }
@@ -131,6 +131,14 @@ fun CompassRadarScreen(
             onMapOpenChanged(true)
         } else if (wasFarAwayMapPickerOpened) {
             onMapOpenChanged(false)
+        }
+    }
+
+    DisposableEffect(Unit) {
+        onDispose {
+            if (showFarAwayMapPicker || wasFarAwayMapPickerOpened) {
+                onMapOpenChanged(false)
+            }
         }
     }
 
@@ -860,6 +868,13 @@ fun CompassRadarScreen(
                 !showCalibrationDialog &&
                 !showTimerDialog &&
                 waypointHapticMode != com.example.sensor.WaypointHapticMode.OFF
+
+            DisposableEffect(isRadarHapticsEnabled) {
+                viewModel.setWaypointHapticsActive(isRadarHapticsEnabled)
+                onDispose {
+                    viewModel.setWaypointHapticsActive(false)
+                }
+            }
 
             // CENTER FIND MY DEVICE SCALLOPED PROXIMITY BADGE WITH FIXED DIRECTIONAL ARROW
             CompassRadarNeedle(

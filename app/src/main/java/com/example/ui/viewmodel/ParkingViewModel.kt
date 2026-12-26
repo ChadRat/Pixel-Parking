@@ -215,6 +215,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     private var locationCallback: LocationCallback? = null
     private var activeLocationTier: Int = LOCATION_TIER_OFF
     private var isAppInForeground: Boolean = false
+    private var keepNavAliveInBackground: Boolean = false
     private var isHistoryMapOpen: Boolean = false
     private var reverseGeocodeJob: kotlinx.coroutines.Job? = null
 
@@ -882,8 +883,8 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun resolveDesiredLocationTier(): Int {
+        if (!isAppInForeground && !keepNavAliveInBackground) return LOCATION_TIER_OFF
         if (_isInAppMapNavigationActive.value) return LOCATION_TIER_NAVIGATION
-        if (!isAppInForeground) return LOCATION_TIER_OFF
         if (_selectedTab.value == AppTab.COMPASS_RADAR) {
             val hasActiveNavigationTarget = (activeSpot.value ?: latestActiveSpot) != null || btProximityState.value.isSearching
             return if (hasActiveNavigationTarget) LOCATION_TIER_HIGH_ACCURACY else LOCATION_TIER_OFF
@@ -894,6 +895,7 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppForegrounded() {
         isAppInForeground = true
+        keepNavAliveInBackground = false
         syncTimerStateFromPrefs()
         if (_autoSunTheme.value) {
             updateDaytimeState()
@@ -906,7 +908,8 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
 
     fun onAppBackgrounded(keepNavigationAliveForLockscreen: Boolean = false) {
         isAppInForeground = false
-        if (!keepNavigationAliveForLockscreen) {
+        keepNavAliveInBackground = keepNavigationAliveForLockscreen && _isInAppMapNavigationActive.value
+        if (!keepNavAliveInBackground) {
             stopLocationTracking()
             stopCompass()
         }
@@ -915,9 +918,16 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
         bluetoothProximityManager.stopProximityFinder()
     }
 
+    fun setWaypointHapticsActive(active: Boolean) {
+        compassSensorManager.waypointHapticsActive = active
+    }
+
     fun setInAppMapNavigationActive(active: Boolean) {
         if (_isInAppMapNavigationActive.value != active) {
             _isInAppMapNavigationActive.value = active
+            if (!active) {
+                keepNavAliveInBackground = false
+            }
             syncForegroundLocationTier()
             if (active) {
                 startCompass()
@@ -1220,17 +1230,21 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun refreshCurrentLocation(forceFresh: Boolean = false, onComplete: ((Location?) -> Unit)? = null) {
         viewModelScope.launch {
             _isGpsRefreshing.value = true
-            val loc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = forceFresh)
-            if (loc != null) {
-                LocationHelper.persistLocation(getApplication(), loc)
-                _currentLocation.value = loc
-                compassSensorManager.updateLocation(loc)
-                recordReliableOutdoorFix(loc)
-                updateDaytimeState()
-                val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
-                _currentAddress.value = addr
+            var loc: Location? = null
+            try {
+                loc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = forceFresh)
+                if (loc != null) {
+                    LocationHelper.persistLocation(getApplication(), loc)
+                    _currentLocation.value = loc
+                    compassSensorManager.updateLocation(loc)
+                    recordReliableOutdoorFix(loc)
+                    updateDaytimeState()
+                    val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
+                    _currentAddress.value = addr
+                }
+            } finally {
+                _isGpsRefreshing.value = false
             }
-            _isGpsRefreshing.value = false
             onComplete?.invoke(loc ?: _currentLocation.value)
         }
     }
@@ -1247,149 +1261,153 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     ) {
         viewModelScope.launch {
             _isGpsRefreshing.value = true
-            val isCustomCoord = customLat != null && customLng != null
+            try {
+                val isCustomCoord = customLat != null && customLng != null
 
-            // Attempt 1: Acquire current location
-            var loc = if (isCustomCoord) {
-                _currentLocation.value
-            } else {
-                _currentLocation.value ?: LocationHelper.getCurrentLocation(getApplication())
-            }
-
-            // If Attempt 1 came from balanced power (> 20m accuracy) or is stale (> 20s),
-            // immediately fetch a fresh high-accuracy GPS fix so manual saves stay pinpoint accurate.
-            val nowMs = System.currentTimeMillis()
-            val locAgeMs = if (loc != null && loc.time > 0L) (nowMs - loc.time) else Long.MAX_VALUE
-            val attempt1NeedsPinpoint = !isCustomCoord && (
-                loc == null || (!forceSaveAnyway && (loc.accuracy > 20f || locAgeMs > 20_000L))
-            )
-            if (attempt1NeedsPinpoint) {
-                val retryLoc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = true)
-                if (retryLoc != null) {
-                    val bestLoc = if (loc == null || retryLoc.accuracy <= loc.accuracy || locAgeMs > 20_000L) retryLoc else loc
-                    loc = bestLoc
-                    LocationHelper.persistLocation(getApplication(), bestLoc)
-                    _currentLocation.value = bestLoc
-                    recordReliableOutdoorFix(bestLoc)
-                    updateDaytimeState()
-                }
-            }
-
-            val lat = customLat ?: loc?.latitude
-            val lng = customLng ?: loc?.longitude
-
-            // Second failure (still no signal after instant retry) -> check underground telemetry, else No Signal popup
-            if (lat == null || lng == null) {
-                val underground = if (!isCustomCoord) {
-                    detectUndergroundSignal(loc, floorLevel)
+                // Attempt 1: Acquire current location
+                var loc = if (isCustomCoord) {
+                    _currentLocation.value
                 } else {
-                    UndergroundDetectionResult(isUnderground = false)
+                    _currentLocation.value ?: LocationHelper.getCurrentLocation(getApplication())
                 }
-                _isGpsRefreshing.value = false
-                _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
-                    type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.NO_SIGNAL,
-                    accuracyMeters = 0f,
-                    spotName = spotName,
-                    floorLevel = floorLevel,
-                    note = note,
-                    customLat = customLat,
-                    customLng = customLng,
-                    customAddress = customAddress,
-                    photoUri = photoUri,
-                    entranceLat = underground.entranceLat,
-                    entranceLng = underground.entranceLng,
-                    entranceAccuracyMeters = underground.entranceAccuracyMeters
+
+                // If Attempt 1 came from balanced power (> 20m accuracy) or is stale (> 20s),
+                // immediately fetch a fresh high-accuracy GPS fix so manual saves stay pinpoint accurate.
+                val nowMs = System.currentTimeMillis()
+                val locAgeMs = if (loc != null && loc.time > 0L) (nowMs - loc.time) else Long.MAX_VALUE
+                val attempt1NeedsPinpoint = !isCustomCoord && (
+                    loc == null || (!forceSaveAnyway && (loc.accuracy > 20f || locAgeMs > 20_000L))
                 )
-                withContext(Dispatchers.Main) {
-                    com.example.notification.ParkingNotificationHelper.showSystemNotification(
-                        getApplication(),
-                        currentStrings.appName,
-                        currentStrings.notificationGpsAcquiring
+                if (attempt1NeedsPinpoint) {
+                    val retryLoc = LocationHelper.getCurrentLocation(getApplication(), forceFresh = true)
+                    if (retryLoc != null) {
+                        val bestLoc = if (loc == null || retryLoc.accuracy <= loc.accuracy || locAgeMs > 20_000L) retryLoc else loc
+                        loc = bestLoc
+                        LocationHelper.persistLocation(getApplication(), bestLoc)
+                        _currentLocation.value = bestLoc
+                        recordReliableOutdoorFix(bestLoc)
+                        updateDaytimeState()
+                    }
+                }
+
+                val lat = customLat ?: loc?.latitude
+                val lng = customLng ?: loc?.longitude
+
+                // Second failure (still no signal after instant retry) -> check underground telemetry, else No Signal popup
+                if (lat == null || lng == null) {
+                    val underground = if (!isCustomCoord) {
+                        detectUndergroundSignal(loc, floorLevel)
+                    } else {
+                        UndergroundDetectionResult(isUnderground = false)
+                    }
+                    _isGpsRefreshing.value = false
+                    _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
+                        type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.NO_SIGNAL,
+                        accuracyMeters = 0f,
+                        spotName = spotName,
+                        floorLevel = floorLevel,
+                        note = note,
+                        customLat = customLat,
+                        customLng = customLng,
+                        customAddress = customAddress,
+                        photoUri = photoUri,
+                        entranceLat = underground.entranceLat,
+                        entranceLng = underground.entranceLng,
+                        entranceAccuracyMeters = underground.entranceAccuracyMeters
                     )
+                    withContext(Dispatchers.Main) {
+                        com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                            getApplication(),
+                            currentStrings.appName,
+                            currentStrings.notificationGpsAcquiring
+                        )
+                    }
+                    return@launch
                 }
-                return@launch
-            }
 
-            val alt = loc?.altitude ?: 0.0
-            val accuracy = if (customLat != null && (loc == null || customLat != loc.latitude)) {
-                0f
-            } else {
-                loc?.accuracy ?: 0f
-            }
-
-            // Second failure (still weak accuracy > 65m after instant retry) -> check underground telemetry, else Weak Signal popup
-            if (!forceSaveAnyway && accuracy > 65f) {
-                val underground = if (!isCustomCoord) {
-                    detectUndergroundSignal(loc, floorLevel)
+                val alt = loc?.altitude ?: 0.0
+                val accuracy = if (customLat != null && (loc == null || customLat != loc.latitude)) {
+                    0f
                 } else {
-                    UndergroundDetectionResult(isUnderground = false)
+                    loc?.accuracy ?: 0f
                 }
-                _isGpsRefreshing.value = false
-                _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
-                    type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.WEAK_SIGNAL,
+
+                // Second failure (still weak accuracy > 65m after instant retry) -> check underground telemetry, else Weak Signal popup
+                if (!forceSaveAnyway && accuracy > 65f) {
+                    val underground = if (!isCustomCoord) {
+                        detectUndergroundSignal(loc, floorLevel)
+                    } else {
+                        UndergroundDetectionResult(isUnderground = false)
+                    }
+                    _isGpsRefreshing.value = false
+                    _gpsSignalErrorInfo.value = GpsSignalErrorInfo(
+                        type = if (underground.isUnderground) GpsSignalErrorType.UNDERGROUND else GpsSignalErrorType.WEAK_SIGNAL,
+                        accuracyMeters = accuracy,
+                        spotName = spotName,
+                        floorLevel = floorLevel,
+                        note = note,
+                        customLat = customLat,
+                        customLng = customLng,
+                        customAddress = customAddress,
+                        photoUri = photoUri,
+                        entranceLat = underground.entranceLat,
+                        entranceLng = underground.entranceLng,
+                        entranceAccuracyMeters = underground.entranceAccuracyMeters
+                    )
+                    return@launch
+                }
+
+                _gpsSignalErrorInfo.value = null
+
+                val address = if (!customAddress.isNullOrBlank()) {
+                    customAddress
+                } else {
+                    LocationHelper.getAddressFromCoordinates(getApplication(), lat, lng)
+                }
+
+                val spot = ParkingSpot(
+                    latitude = lat,
+                    longitude = lng,
+                    altitude = alt,
                     accuracyMeters = accuracy,
-                    spotName = spotName,
-                    floorLevel = floorLevel,
+                    address = address,
+                    spotName = spotName.ifBlank { currentStrings.myParkedCar },
+                    floorLevel = floorLevel.trim(),
                     note = note,
-                    customLat = customLat,
-                    customLng = customLng,
-                    customAddress = customAddress,
-                    photoUri = photoUri,
-                    entranceLat = underground.entranceLat,
-                    entranceLng = underground.entranceLng,
-                    entranceAccuracyMeters = underground.entranceAccuracyMeters
+                    photoUri = photoUri?.takeIf { it.isNotBlank() },
+                    timestamp = System.currentTimeMillis(),
+                    isAutoSaved = false,
+                    bluetoothDeviceName = if (customLat != null) "Custom Location" else "Manual GPS Entry",
+                    isActive = true
                 )
-                return@launch
-            }
 
-            _gpsSignalErrorInfo.value = null
+                val id = repository.saveNewParkingSpot(spot)
+                val saved = spot.copy(id = id)
 
-            val address = if (!customAddress.isNullOrBlank()) {
-                customAddress
-            } else {
-                LocationHelper.getAddressFromCoordinates(getApplication(), lat, lng)
-            }
+                UndergroundEntranceTracker.clearPendingEntrance(getApplication())
 
-            val spot = ParkingSpot(
-                latitude = lat,
-                longitude = lng,
-                altitude = alt,
-                accuracyMeters = accuracy,
-                address = address,
-                spotName = spotName.ifBlank { currentStrings.myParkedCar },
-                floorLevel = floorLevel.trim(),
-                note = note,
-                photoUri = photoUri?.takeIf { it.isNotBlank() },
-                timestamp = System.currentTimeMillis(),
-                isAutoSaved = false,
-                bluetoothDeviceName = if (customLat != null) "Custom Location" else "Manual GPS Entry",
-                isActive = true
-            )
-
-            val id = repository.saveNewParkingSpot(spot)
-            val saved = spot.copy(id = id)
-
-            UndergroundEntranceTracker.clearPendingEntrance(getApplication())
-
-            if (!isCustomCoord) {
-                _currentAddress.value = address
-            }
-            if (loc != null) {
-                _currentLocation.value = loc
-                recordReliableOutdoorFix(loc)
-            }
-
-            ParkingNotificationHelper.showCarParkedNotification(getApplication(), saved)
-            _isGpsRefreshing.value = false
-
-            if (!saved.isUndergroundFallback) {
-                withContext(Dispatchers.Main) {
-                    com.example.notification.ParkingNotificationHelper.showSystemNotification(
-                        getApplication(),
-                        currentStrings.notificationParkingLocationSaved,
-                        address
-                    )
+                if (!isCustomCoord) {
+                    _currentAddress.value = address
                 }
+                if (loc != null) {
+                    _currentLocation.value = loc
+                    recordReliableOutdoorFix(loc)
+                }
+
+                ParkingNotificationHelper.showCarParkedNotification(getApplication(), saved)
+                _isGpsRefreshing.value = false
+
+                if (!saved.isUndergroundFallback) {
+                    withContext(Dispatchers.Main) {
+                        com.example.notification.ParkingNotificationHelper.showSystemNotification(
+                            getApplication(),
+                            currentStrings.notificationParkingLocationSaved,
+                            address
+                        )
+                    }
+                }
+            } finally {
+                _isGpsRefreshing.value = false
             }
         }
     }
@@ -2512,14 +2530,18 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
                                     currentStrings.notificationTimerAlertTitle,
                                     String.format(currentStrings.notificationTimerAlertBody, alertMin)
                                 )
-                                HapticHelper.getVibrator(getApplication())?.let { v ->
-                                    if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
-                                        v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 300, 200, 300), -1))
-                                    } else {
-                                        @Suppress("DEPRECATION")
-                                        v.vibrate(longArrayOf(0, 300, 200, 300), -1)
+                                try {
+                                    HapticHelper.getVibrator(getApplication())?.let { v ->
+                                        if (v.hasVibrator()) {
+                                            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+                                                v.vibrate(android.os.VibrationEffect.createWaveform(longArrayOf(0, 300, 200, 300), -1))
+                                            } else {
+                                                @Suppress("DEPRECATION")
+                                                v.vibrate(longArrayOf(0, 300, 200, 300), -1)
+                                            }
+                                        }
                                     }
-                                }
+                                } catch (_: Throwable) {}
                             }
                         }
                     }

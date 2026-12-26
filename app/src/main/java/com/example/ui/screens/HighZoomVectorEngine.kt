@@ -2304,11 +2304,12 @@ internal object HighZoomVectorEngine {
     private val isMapOpen = AtomicBoolean(false)
     private val cleanedLegacyCache = AtomicBoolean(false)
     val cellCache = ConcurrentHashMap<String, VectorMapCell>(16)
-    private val inFlightOrQueued = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(16))
+    private val queuedKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(16))
+    private val activeInFlightKeys = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(8))
     private val diskCheckedMissing = Collections.newSetFromMap(ConcurrentHashMap<String, Boolean>(64))
     private val requestQueue = ConcurrentLinkedDeque<VectorCellRequest>()
     private val workerRunning = AtomicBoolean(false)
-    private var debounceJob: Job? = null
+    private val debounceJob = java.util.concurrent.atomic.AtomicReference<Job?>(null)
     @Volatile
     private var lastCenterLatIdx: Int = 0
     @Volatile
@@ -2420,10 +2421,9 @@ internal object HighZoomVectorEngine {
 
     fun onMapClosed() {
         isMapOpen.set(false)
-        debounceJob?.cancel()
-        debounceJob = null
+        debounceJob.getAndSet(null)?.cancel()
         requestQueue.clear()
-        inFlightOrQueued.clear()
+        queuedKeys.clear()
         diskCheckedMissing.clear()
         cellCache.clear()
         reusableMainPath.reset()
@@ -2431,15 +2431,23 @@ internal object HighZoomVectorEngine {
         reusableTeardropPath.reset()
         reusableBinPath.reset()
         reusableConiferPath.reset()
+        reusableExprShadowPath.reset()
+        reusableExprWallEastPath.reset()
+        reusableExprWallSouthPath.reset()
+        for (i in reusableExprRoofPaths.indices) reusableExprRoofPaths[i].reset()
+        reusableExprLandmarkRoofPath.reset()
+        reusableExprRoofOutlinePath.reset()
+        reusableExprCourtyardFillPath.reset()
+        reusableExprCourtyardStrokePath.reset()
     }
 
     fun trimMemory(keepAll: Boolean = false) {
         if (!keepAll) {
             onMapClosed()
         } else {
-            debounceJob?.cancel()
+            debounceJob.getAndSet(null)?.cancel()
             requestQueue.clear()
-            inFlightOrQueued.clear()
+            queuedKeys.clear()
             evictFarthestCellsIfNeeded(maxAllowed = 4)
         }
     }
@@ -2505,7 +2513,7 @@ internal object HighZoomVectorEngine {
         zoom: Float,
         onCellLoaded: () -> Unit
     ) {
-        if (!isMapOpen.get() || zoom < 14.8f) return
+        if (!isMapOpen.get() || !centerLat.isFinite() || !centerLng.isFinite() || !zoom.isFinite() || zoom < 14.8f) return
         val cLatIdx = cellIndex(centerLat)
         val cLngIdx = cellIndex(centerLng)
         lastCenterLatIdx = cLatIdx
@@ -2515,8 +2523,7 @@ internal object HighZoomVectorEngine {
         enqueueCell(cacheDir, cLatIdx, cLngIdx, urgent = true, diskOnly = false, onCellLoaded = onCellLoaded)
 
         // Debounce neighboring cell prefetch by 180ms so rapid panning/zooming never floods Overpass
-        debounceJob?.cancel()
-        debounceJob = scope.launch {
+        val newJob = scope.launch {
             delay(180)
             if (!isMapOpen.get()) return@launch
             val fracLat = (centerLat / CELL_STEP_DEG) - cLatIdx
@@ -2526,6 +2533,7 @@ internal object HighZoomVectorEngine {
             enqueueCell(cacheDir, neighborLat, cLngIdx, urgent = false, diskOnly = false, onCellLoaded = onCellLoaded)
             enqueueCell(cacheDir, cLatIdx, neighborLng, urgent = false, diskOnly = false, onCellLoaded = onCellLoaded)
         }
+        debounceJob.getAndSet(newJob)?.cancel()
     }
 
     private fun enqueueCell(
@@ -2538,11 +2546,11 @@ internal object HighZoomVectorEngine {
     ) {
         if (!isMapOpen.get()) return
         val key = cellKey(latIdx, lngIdx)
-        if (cellCache.containsKey(key) || !inFlightOrQueued.add(key)) return
+        if (cellCache.containsKey(key) || activeInFlightKeys.contains(key) || !queuedKeys.add(key)) return
 
         while (requestQueue.size > 8) {
             val dropped = requestQueue.pollLast() ?: break
-            inFlightOrQueued.remove(dropped.key)
+            queuedKeys.remove(dropped.key)
         }
 
         val req = VectorCellRequest(cacheDir, latIdx, lngIdx, key, diskOnly, onCellLoaded)
@@ -2557,7 +2565,7 @@ internal object HighZoomVectorEngine {
     private fun ensureWorker() {
         if (!isMapOpen.get()) {
             requestQueue.clear()
-            inFlightOrQueued.clear()
+            queuedKeys.clear()
             return
         }
         if (workerRunning.compareAndSet(false, true)) {
@@ -2565,11 +2573,13 @@ internal object HighZoomVectorEngine {
                 try {
                     while (isMapOpen.get()) {
                         val req = requestQueue.pollFirst() ?: break
+                        queuedKeys.remove(req.key)
+                        if (!activeInFlightKeys.add(req.key)) continue
                         try {
                             processCellRequest(req)
                         } catch (_: Throwable) {
                         } finally {
-                            inFlightOrQueued.remove(req.key)
+                            activeInFlightKeys.remove(req.key)
                         }
                     }
                 } finally {
@@ -2711,8 +2721,10 @@ internal object HighZoomVectorEngine {
         )
 
         for (endpoint in endpoints) {
+            if (!isMapOpen.get()) return null
             val parsed = httpPostAndStreamParseOverpass(endpoint, postBody, key, latIdx, lngIdx, timeoutMs = 6200)
             if (parsed != null) return parsed
+            if (!isMapOpen.get()) return null
             delay(60)
         }
         return null
@@ -2862,6 +2874,7 @@ internal object HighZoomVectorEngine {
                         var contactNameTag: String? = null
                         var houseNumTag: String? = null
                         var onewayTag = ""
+                        var areaTag = ""
                         var hasTags = false
 
                         reader.beginObject()
@@ -2986,6 +2999,7 @@ internal object HighZoomVectorEngine {
                                                 "contact:name" -> contactNameTag = tv
                                                 "addr:housenumber" -> houseNumTag = tv
                                                 "oneway" -> onewayTag = tv
+                                                "area" -> areaTag = tv
                                             }
                                         }
                                         reader.endObject()
@@ -3234,7 +3248,11 @@ internal object HighZoomVectorEngine {
                                         )
                                     )
                                 }
-                            } else if (highwayTag.isNotEmpty() && highwayTag != "bus_stop" && placeTag != "square") {
+                            } else if (highwayTag.isNotEmpty() &&
+                                highwayTag != "bus_stop" &&
+                                placeTag != "square" &&
+                                !(highwayTag == "pedestrian" && areaTag == "yes")
+                            ) {
                                 if (roads.size < MAX_ROADS_PER_CELL) {
                                     val roadClass = when (highwayTag) {
                                         "motorway", "motorway_link", "trunk", "trunk_link", "primary", "primary_link" ->
@@ -3253,25 +3271,28 @@ internal object HighZoomVectorEngine {
                                             VectorRoadClass.CYCLEWAY
                                         "steps" ->
                                             VectorRoadClass.STEPS
-                                        else ->
+                                        "footway", "path", "bridleway", "corridor" ->
                                             VectorRoadClass.FOOTPATH
+                                        else -> null
                                     }
-                                    val onewayDir = when (onewayTag) {
-                                        "yes", "1", "true" -> 1
-                                        "-1", "reverse" -> -1
-                                        else -> 0
-                                    }
-                                    roads.add(
-                                        VectorRoadWay(
-                                            lats = scratchLats.copyOf(geomCount),
-                                            lngs = scratchLngs.copyOf(geomCount),
-                                            roadClass = roadClass,
-                                            name = nameTag,
-                                            nameEl = nameElTag,
-                                            nameEn = nameEnTag,
-                                            onewayDir = onewayDir
+                                    if (roadClass != null) {
+                                        val onewayDir = when (onewayTag) {
+                                            "yes", "1", "true" -> 1
+                                            "-1", "reverse" -> -1
+                                            else -> 0
+                                        }
+                                        roads.add(
+                                            VectorRoadWay(
+                                                lats = scratchLats.copyOf(geomCount),
+                                                lngs = scratchLngs.copyOf(geomCount),
+                                                roadClass = roadClass,
+                                                name = nameTag,
+                                                nameEl = nameElTag,
+                                                nameEn = nameEnTag,
+                                                onewayDir = onewayDir
+                                            )
                                         )
-                                    )
+                                    }
                                 }
                             } else {
                                 val isForest = landuseTag == "forest" || naturalTag == "wood"
@@ -4013,68 +4034,106 @@ internal object HighZoomVectorEngine {
     }
 
     private fun writeCellBinary(cell: VectorMapCell, file: File) {
-        DataOutputStream(BufferedOutputStream(FileOutputStream(file), 8192)).use { out ->
-            out.writeInt(BIN_MAGIC)
-            out.writeDouble(cell.south)
-            out.writeDouble(cell.west)
-            out.writeDouble(cell.north)
-            out.writeDouble(cell.east)
+        val tmpFile = File(file.parentFile, "${file.name}.tmp")
+        try {
+            DataOutputStream(BufferedOutputStream(FileOutputStream(tmpFile), 8192)).use { out ->
+                out.writeInt(BIN_MAGIC)
+                out.writeDouble(cell.south)
+                out.writeDouble(cell.west)
+                out.writeDouble(cell.north)
+                out.writeDouble(cell.east)
 
-            out.writeInt(cell.areas.size)
-            for (a in cell.areas) {
-                out.writeInt(a.lats.size)
-                for (i in a.lats.indices) {
-                    out.writeFloat(a.lats[i].toFloat())
-                    out.writeFloat(a.lngs[i].toFloat())
+                out.writeInt(cell.areas.size)
+                for (a in cell.areas) {
+                    out.writeInt(a.lats.size)
+                    for (i in a.lats.indices) {
+                        out.writeFloat(a.lats[i].toFloat())
+                        out.writeFloat(a.lngs[i].toFloat())
+                    }
+                    out.writeDouble(a.centerLat)
+                    out.writeDouble(a.centerLng)
+                    out.writeBoolean(a.isForestOrWood)
+                    out.writeBoolean(a.isWaterOrPool)
+                    out.writeBoolean(a.isBeach)
+                    out.writeBoolean(a.isHistoricOrPlaza)
+                    out.writeNullableUTF(a.name)
+                    out.writeInt(a.poiCategory?.ordinal ?: -1)
                 }
-                out.writeDouble(a.centerLat)
-                out.writeDouble(a.centerLng)
-                out.writeBoolean(a.isForestOrWood)
-                out.writeBoolean(a.isWaterOrPool)
-                out.writeBoolean(a.isBeach)
-                out.writeBoolean(a.isHistoricOrPlaza)
-                out.writeNullableUTF(a.name)
-                out.writeInt(a.poiCategory?.ordinal ?: -1)
-            }
 
-            out.writeInt(cell.buildings.size)
-            for (b in cell.buildings) {
-                out.writeInt(b.lats.size)
-                for (i in b.lats.indices) {
-                    out.writeFloat(b.lats[i].toFloat())
-                    out.writeFloat(b.lngs[i].toFloat())
+                out.writeInt(cell.buildings.size)
+                for (b in cell.buildings) {
+                    out.writeInt(b.lats.size)
+                    for (i in b.lats.indices) {
+                        out.writeFloat(b.lats[i].toFloat())
+                        out.writeFloat(b.lngs[i].toFloat())
+                    }
+                    out.writeDouble(b.centerLat)
+                    out.writeDouble(b.centerLng)
+                    out.writeNullableUTF(b.houseNumber)
+                    out.writeNullableUTF(b.name)
+                    out.writeInt(b.poiCategory?.ordinal ?: -1)
                 }
-                out.writeDouble(b.centerLat)
-                out.writeDouble(b.centerLng)
-                out.writeNullableUTF(b.houseNumber)
-                out.writeNullableUTF(b.name)
-                out.writeInt(b.poiCategory?.ordinal ?: -1)
-            }
 
-            out.writeInt(cell.roads.size)
-            for (r in cell.roads) {
-                out.writeInt(r.lats.size)
-                for (i in r.lats.indices) {
-                    out.writeFloat(r.lats[i].toFloat())
-                    out.writeFloat(r.lngs[i].toFloat())
+                out.writeInt(cell.roads.size)
+                for (r in cell.roads) {
+                    out.writeInt(r.lats.size)
+                    for (i in r.lats.indices) {
+                        out.writeFloat(r.lats[i].toFloat())
+                        out.writeFloat(r.lngs[i].toFloat())
+                    }
+                    out.writeInt(r.roadClass.ordinal)
+                    out.writeNullableUTF(r.name)
+                    out.writeNullableUTF(r.nameEl)
+                    out.writeNullableUTF(r.nameEn)
+                    out.writeInt(r.onewayDir)
                 }
-                out.writeInt(r.roadClass.ordinal)
-                out.writeNullableUTF(r.name)
-                out.writeNullableUTF(r.nameEl)
-                out.writeNullableUTF(r.nameEn)
-                out.writeInt(r.onewayDir)
-            }
 
-            out.writeInt(cell.pois.size)
-            for (p in cell.pois) {
-                out.writeDouble(p.lat)
-                out.writeDouble(p.lng)
-                out.writeNullableUTF(p.name)
-                out.writeNullableUTF(p.houseNumber)
-                out.writeInt(p.category.ordinal)
-                out.writeNullableUTF(p.infoHint)
+                out.writeInt(cell.pois.size)
+                for (p in cell.pois) {
+                    out.writeDouble(p.lat)
+                    out.writeDouble(p.lng)
+                    out.writeNullableUTF(p.name)
+                    out.writeNullableUTF(p.houseNumber)
+                    out.writeInt(p.category.ordinal)
+                    out.writeNullableUTF(p.infoHint)
+                }
             }
+            if (!tmpFile.renameTo(file)) {
+                if (file.exists()) file.delete()
+                if (!tmpFile.renameTo(file)) {
+                    runCatching { tmpFile.delete() }
+                }
+            }
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
         }
+    }
+
+    internal fun roadRenderPriority(roadClass: VectorRoadClass): Int = when (roadClass) {
+        VectorRoadClass.FOOTPATH -> 0
+        VectorRoadClass.STEPS -> 1
+        VectorRoadClass.CYCLEWAY -> 2
+        VectorRoadClass.SERVICE -> 3
+        VectorRoadClass.PEDESTRIAN -> 4
+        VectorRoadClass.RESIDENTIAL -> 5
+        VectorRoadClass.TERTIARY -> 6
+        VectorRoadClass.SECONDARY -> 7
+        VectorRoadClass.MOTORWAY_PRIMARY -> 8
+    }
+
+    internal fun capAndOrderRoadsForRender(
+        roads: List<VectorRoadWay>,
+        maxCap: Int
+    ): List<VectorRoadWay> {
+        if (roads.isEmpty()) return emptyList()
+        if (maxCap <= 0) return emptyList()
+        val selected = if (roads.size > maxCap) {
+            roads.sortedByDescending { roadRenderPriority(it.roadClass) }.take(maxCap)
+        } else {
+            roads
+        }
+        return selected.sortedBy { roadRenderPriority(it.roadClass) }
     }
 
     private fun readCellBinary(key: String, file: File): VectorMapCell? {
@@ -4585,7 +4644,7 @@ internal object HighZoomVectorEngine {
                             val spanX = maxX - minX
                             val spanY = maxY - minY
                             val tR = (if (zoom >= 17.8f) 4.4.dp else 3.4.dp).toPx()
-                            val treeShadowColor = Color(0x304A3525)
+                            val treeShadowColor = Color(0xFF4A3525).copy(alpha = 0.19f * expressiveFade)
                             val treeDarkColor = Color(0xFF5B994D).copy(alpha = expressiveFade)
                             val treeLightColor = Color(0xFF86C46B).copy(alpha = expressiveFade)
                             val treeInkColor = Color(0xFF4A3525).copy(alpha = expressiveFade * 0.65f)
@@ -4650,11 +4709,13 @@ internal object HighZoomVectorEngine {
         val stepsDash = PathEffect.dashPathEffect(floatArrayOf(2.2.dp.toPx(), 2.2.dp.toPx()), 0f)
 
         val seenRoads = HashSet<Long>(160)
-        val visibleRoads = ArrayList<VectorRoadWay>(128)
+        val candidateRoads = ArrayList<VectorRoadWay>(256)
         val maxRoadsCap = if (isExpressiveMaps) 260 else Int.MAX_VALUE
-        outerRoads@ for (cell in visibleCells) {
-            for (road in cell.roads) {
-                if (visibleRoads.size >= maxRoadsCap) break@outerRoads
+        for (cell in visibleCells) {
+            // Iterate in reverse (MOTORWAY_PRIMARY -> FOOTPATH) so major arteries are always collected first
+            val cellRoads = cell.roads
+            for (rIdx in cellRoads.lastIndex downTo 0) {
+                val road = cellRoads[rIdx]
                 if (road.lats.size < 2) continue
                 val rHash = (road.lats[0] * 1000000).toLong() xor
                     ((road.lngs[0] * 1000000).toLong() shl 18) xor
@@ -4670,10 +4731,11 @@ internal object HighZoomVectorEngine {
                     }
                 }
                 if (anyInView) {
-                    visibleRoads.add(road)
+                    candidateRoads.add(road)
                 }
             }
         }
+        val visibleRoads = capAndOrderRoadsForRender(candidateRoads, maxRoadsCap)
 
         for (road in visibleRoads) {
             if (road.roadClass == VectorRoadClass.FOOTPATH ||
@@ -4833,7 +4895,7 @@ internal object HighZoomVectorEngine {
                         // Subtle dark stair rail casing underneath steps rungs
                         drawPath(
                             path = reusablePath,
-                            color = roadCasingColor.copy(alpha = overlayAlpha * 0.72f),
+                            color = roadCasingColor.copy(alpha = overlayAlpha * expressiveFade * 0.72f),
                             style = Stroke(width = strokeW + 1.6.dp.toPx(), cap = StrokeCap.Round, join = StrokeJoin.Round)
                         )
                     }
@@ -5062,7 +5124,8 @@ internal object HighZoomVectorEngine {
             var expressiveBuildingsDrawn = 0
             val maxExpressiveBuildings = 380
 
-            outerExpr@ for (cell in visibleCells) {
+            val exprCandidates = ArrayList<Triple<VectorBuildingPoly, Long, Offset>>(384)
+            for (cell in visibleCells) {
                 for (b in cell.buildings) {
                     val rawVCount = b.lats.size
                     if (rawVCount < 3) continue
@@ -5074,113 +5137,124 @@ internal object HighZoomVectorEngine {
                         cPt.x !in -cullMargin..(size.width + cullMargin) ||
                         cPt.y !in -cullMargin..(size.height + cullMargin)
                     ) continue
+                    exprCandidates.add(Triple(b, bHash, cPt))
+                }
+            }
+            if (exprCandidates.size > maxExpressiveBuildings) {
+                exprCandidates.sortBy { (_, _, pt) ->
+                    val dx = pt.x - viewportCenterX
+                    val dy = pt.y - viewportCenterY
+                    dx * dx + dy * dy
+                }
+            }
+            val exprLimit = min(exprCandidates.size, maxExpressiveBuildings)
+            for (cIdx in 0 until exprLimit) {
+                val (b, bHash, cPt) = exprCandidates[cIdx]
+                val rawVCount = b.lats.size
 
-                    if (expressiveBuildingsDrawn >= maxExpressiveBuildings) break@outerExpr
+                val positiveHash = bHash and 0x7FFFFFFFL
+                val heightVar = 0.78f + ((positiveHash % 5L).toFloat() * 0.12f)
+                val exX = extrudeShiftX * heightVar
+                val exY = extrudeShiftY * heightVar
 
-                    val positiveHash = bHash and 0x7FFFFFFFL
-                    val heightVar = 0.78f + ((positiveHash % 5L).toFloat() * 0.12f)
-                    val exX = extrudeShiftX * heightVar
-                    val exY = extrudeShiftY * heightVar
+                // Subsample ultra-complex polygons to <= 32 vertices so scratch arrays never overflow
+                val step = if (rawVCount <= 32) 1 else (rawVCount + 31) / 32
+                var vCount = 0
+                var minBX = Float.MAX_VALUE
+                var maxBX = -Float.MAX_VALUE
+                var minBY = Float.MAX_VALUE
+                var maxBY = -Float.MAX_VALUE
+                var idx = 0
+                while (idx < rawVCount && vCount < 32) {
+                    val pt = project(b.lats[idx], b.lngs[idx])
+                    val bx = pt.x
+                    val by = pt.y
+                    val rx = bx + exX
+                    val ry = by + exY
+                    exprBaseX[vCount] = bx
+                    exprBaseY[vCount] = by
+                    exprRoofX[vCount] = rx
+                    exprRoofY[vCount] = ry
+                    if (rx < minBX) minBX = rx
+                    if (rx > maxBX) maxBX = rx
+                    if (ry < minBY) minBY = ry
+                    if (ry > maxBY) maxBY = ry
+                    vCount++
+                    idx += step
+                }
+                if (vCount < 3) continue
+                val bw = maxBX - minBX
+                val bh = maxBY - minBY
+                if (bw < 2.5f || bh < 2.5f) continue
 
-                    // Subsample ultra-complex polygons to <= 32 vertices so scratch arrays never overflow
-                    val step = if (rawVCount <= 32) 1 else (rawVCount + 31) / 32
-                    var vCount = 0
-                    var minBX = Float.MAX_VALUE
-                    var maxBX = -Float.MAX_VALUE
-                    var minBY = Float.MAX_VALUE
-                    var maxBY = -Float.MAX_VALUE
-                    var idx = 0
-                    while (idx < rawVCount && vCount < 32) {
-                        val pt = project(b.lats[idx], b.lngs[idx])
-                        val bx = pt.x
-                        val by = pt.y
-                        val rx = bx + exX
-                        val ry = by + exY
-                        exprBaseX[vCount] = bx
-                        exprBaseY[vCount] = by
-                        exprRoofX[vCount] = rx
-                        exprRoofY[vCount] = ry
-                        if (rx < minBX) minBX = rx
-                        if (rx > maxBX) maxBX = rx
-                        if (ry < minBY) minBY = ry
-                        if (ry > maxBY) maxBY = ry
-                        vCount++
-                        idx += step
-                    }
-                    if (vCount < 3) continue
-                    val bw = maxBX - minBX
-                    val bh = maxBY - minBY
-                    if (bw < 2.5f || bh < 2.5f) continue
+                expressiveBuildingsDrawn++
+                val isLandmarkOrNamed = b.name != null || b.poiCategory != null
+                val targetRoofPath = if (isLandmarkOrNamed) {
+                    reusableExprLandmarkRoofPath
+                } else {
+                    reusableExprRoofPaths[(positiveHash % expressiveRoofPalette.size.toLong()).toInt()]
+                }
 
-                    expressiveBuildingsDrawn++
-                    val isLandmarkOrNamed = b.name != null || b.poiCategory != null
-                    val targetRoofPath = if (isLandmarkOrNamed) {
-                        reusableExprLandmarkRoofPath
+                // 1. Batched soft sunlit footprint shadow + elevated roof + roof ink outline
+                for (i in 0 until vCount) {
+                    val sx = exprBaseX[i] + shadowOffsetPx
+                    val sy = exprBaseY[i] + shadowOffsetPx
+                    val rx = exprRoofX[i]
+                    val ry = exprRoofY[i]
+                    if (i == 0) {
+                        reusableExprShadowPath.moveTo(sx, sy)
+                        targetRoofPath.moveTo(rx, ry)
+                        reusableExprRoofOutlinePath.moveTo(rx, ry)
                     } else {
-                        reusableExprRoofPaths[(positiveHash % expressiveRoofPalette.size.toLong()).toInt()]
+                        reusableExprShadowPath.lineTo(sx, sy)
+                        targetRoofPath.lineTo(rx, ry)
+                        reusableExprRoofOutlinePath.lineTo(rx, ry)
                     }
+                }
+                reusableExprShadowPath.close()
+                targetRoofPath.close()
+                reusableExprRoofOutlinePath.close()
 
-                    // 1. Batched soft sunlit footprint shadow + elevated roof + roof ink outline
+                // 2. Batched 2.5D extruded terracotta side walls (only on buildings large enough to show walls)
+                if (bw >= minWallPx && bh >= minWallPx && vCount <= 24) {
                     for (i in 0 until vCount) {
-                        val sx = exprBaseX[i] + shadowOffsetPx
-                        val sy = exprBaseY[i] + shadowOffsetPx
-                        val rx = exprRoofX[i]
-                        val ry = exprRoofY[i]
-                        if (i == 0) {
-                            reusableExprShadowPath.moveTo(sx, sy)
-                            targetRoofPath.moveTo(rx, ry)
-                            reusableExprRoofOutlinePath.moveTo(rx, ry)
+                        val next = if (i + 1 < vCount) i + 1 else 0
+                        val x0 = exprBaseX[i]
+                        val y0 = exprBaseY[i]
+                        val x1 = exprBaseX[next]
+                        val y1 = exprBaseY[next]
+                        val dx = x1 - x0
+                        val dy = y1 - y0
+                        val wallTarget = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+                            reusableExprWallSouthPath
                         } else {
-                            reusableExprShadowPath.lineTo(sx, sy)
-                            targetRoofPath.lineTo(rx, ry)
-                            reusableExprRoofOutlinePath.lineTo(rx, ry)
+                            reusableExprWallEastPath
                         }
+                        wallTarget.moveTo(x0, y0)
+                        wallTarget.lineTo(x1, y1)
+                        wallTarget.lineTo(exprRoofX[next], exprRoofY[next])
+                        wallTarget.lineTo(exprRoofX[i], exprRoofY[i])
+                        wallTarget.close()
                     }
-                    reusableExprShadowPath.close()
-                    targetRoofPath.close()
-                    reusableExprRoofOutlinePath.close()
+                }
 
-                    // 2. Batched 2.5D extruded terracotta side walls (only on buildings large enough to show walls)
-                    if (bw >= minWallPx && bh >= minWallPx && vCount <= 24) {
-                        for (i in 0 until vCount) {
-                            val next = if (i + 1 < vCount) i + 1 else 0
-                            val x0 = exprBaseX[i]
-                            val y0 = exprBaseY[i]
-                            val x1 = exprBaseX[next]
-                            val y1 = exprBaseY[next]
-                            val dx = x1 - x0
-                            val dy = y1 - y0
-                            val wallTarget = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
-                                reusableExprWallSouthPath
-                            } else {
-                                reusableExprWallEastPath
-                            }
-                            wallTarget.moveTo(x0, y0)
-                            wallTarget.lineTo(x1, y1)
-                            wallTarget.lineTo(exprRoofX[next], exprRoofY[next])
-                            wallTarget.lineTo(exprRoofX[i], exprRoofY[i])
-                            wallTarget.close()
+                // 3. Batched inner rooftop recessed courtyard (matches Image 1!)
+                if (bw >= minCourtyardPx && bh >= minCourtyardPx && vCount in 4..20) {
+                    val roofCx = cPt.x + exX
+                    val roofCy = cPt.y + exY
+                    for (i in 0 until vCount) {
+                        val ix = roofCx + (exprRoofX[i] - roofCx) * 0.64f
+                        val iy = roofCy + (exprRoofY[i] - roofCy) * 0.64f
+                        if (i == 0) {
+                            reusableExprCourtyardFillPath.moveTo(ix, iy)
+                            reusableExprCourtyardStrokePath.moveTo(ix, iy)
+                        } else {
+                            reusableExprCourtyardFillPath.lineTo(ix, iy)
+                            reusableExprCourtyardStrokePath.lineTo(ix, iy)
                         }
                     }
-
-                    // 3. Batched inner rooftop recessed courtyard (matches Image 1!)
-                    if (bw >= minCourtyardPx && bh >= minCourtyardPx && vCount in 4..20) {
-                        val roofCx = cPt.x + exX
-                        val roofCy = cPt.y + exY
-                        for (i in 0 until vCount) {
-                            val ix = roofCx + (exprRoofX[i] - roofCx) * 0.64f
-                            val iy = roofCy + (exprRoofY[i] - roofCy) * 0.64f
-                            if (i == 0) {
-                                reusableExprCourtyardFillPath.moveTo(ix, iy)
-                                reusableExprCourtyardStrokePath.moveTo(ix, iy)
-                            } else {
-                                reusableExprCourtyardFillPath.lineTo(ix, iy)
-                                reusableExprCourtyardStrokePath.lineTo(ix, iy)
-                            }
-                        }
-                        reusableExprCourtyardFillPath.close()
-                        reusableExprCourtyardStrokePath.close()
-                    }
+                    reusableExprCourtyardFillPath.close()
+                    reusableExprCourtyardStrokePath.close()
                 }
             }
 
@@ -5291,8 +5365,9 @@ internal object HighZoomVectorEngine {
         }
 
         // 4. Vector One-Way Street Arrows (capped at 20m-height size)
+        val effectiveDark = isDark && !isExpressiveMaps
         if (zoom >= 18.4f) {
-            val arrowFill = (if (!isDark) {
+            val arrowFill = (if (!effectiveDark) {
                 if (isM3ExpressiveStyle) blendColor(Color(0xFF364864), m3PrimaryColor, 0.28f) else Color(0xFF3E4E68)
             } else if (isM3ExpressiveStyle) {
                 blendColor(Color(0xFFD6E6FA), m3PrimaryColor, 0.35f)
@@ -5302,7 +5377,7 @@ internal object HighZoomVectorEngine {
                 Color(0xFFC4D4EA)
             }).copy(alpha = overlayAlpha)
             val arrowHalo = when {
-                !isDark -> Color(0xFFFFFFFF).copy(alpha = overlayAlpha)
+                !effectiveDark -> Color(0xFFFFFFFF).copy(alpha = overlayAlpha)
                 isOled -> Color(0xFF000000).copy(alpha = overlayAlpha)
                 else -> Color(0xFF151B26).copy(alpha = overlayAlpha)
             }
@@ -5423,12 +5498,13 @@ internal object HighZoomVectorEngine {
         } // end if (drawFullVectorGeometry)
 
         // 6. Flat Standalone POI Icons & Centered Multi-Line Labels + Concise Tourist Info Hints
+        val poiDark = isDark && !isExpressiveMaps
         val poiTextSize = 8.5.sp.toPx()
         val poiHaloPaint = sharedPoiHaloPaint.apply {
             textSize = poiTextSize
             strokeWidth = 2.2.dp.toPx()
             color = when {
-                !isDark -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 255, 255, 255)
+                !poiDark -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 255, 255, 255)
                 isOled -> android.graphics.Color.argb((overlayAlpha * 248).toInt(), 0, 0, 0)
                 else -> android.graphics.Color.argb((overlayAlpha * 240).toInt(), 16, 20, 28)
             }
@@ -5443,7 +5519,7 @@ internal object HighZoomVectorEngine {
             textSize = poiHintTextSize
             strokeWidth = 1.8.dp.toPx()
             color = when {
-                !isDark -> android.graphics.Color.argb((overlayAlpha * 244).toInt(), 255, 255, 255)
+                !poiDark -> android.graphics.Color.argb((overlayAlpha * 244).toInt(), 255, 255, 255)
                 isOled -> android.graphics.Color.argb((overlayAlpha * 244).toInt(), 0, 0, 0)
                 else -> android.graphics.Color.argb((overlayAlpha * 228).toInt(), 14, 18, 26)
             }
@@ -5451,7 +5527,7 @@ internal object HighZoomVectorEngine {
         val poiHintFillPaint = sharedPoiHintFillPaint.apply {
             textSize = poiHintTextSize
             color = when {
-                !isDark -> android.graphics.Color.argb((overlayAlpha * 228).toInt(), 64, 78, 98)
+                !poiDark -> android.graphics.Color.argb((overlayAlpha * 228).toInt(), 64, 78, 98)
                 else -> android.graphics.Color.argb((overlayAlpha * 215).toInt(), 176, 194, 214)
             }
         }
@@ -5594,7 +5670,7 @@ internal object HighZoomVectorEngine {
                 iconScale = fixedGlyphScale,
                 isModernStyle = isModernStyle,
                 isM3ExpressiveStyle = isM3ExpressiveStyle,
-                isDark = isDark,
+                isDark = poiDark,
                 isOled = isOled,
                 m3PrimaryColor = m3PrimaryColor,
                 m3SecondaryColor = m3SecondaryColor,
@@ -5602,7 +5678,7 @@ internal object HighZoomVectorEngine {
             )
             drawnPoisCount++
 
-            val baseLabelRgb = if (isDark) {
+            val baseLabelRgb = if (poiDark) {
                 when (poi.category) {
                     VectorPoiCategory.FOOD_CAFE -> if (isModernStyle) Triple(214, 188, 152) else Triple(188, 168, 142)
                     VectorPoiCategory.HOTEL_LODGING -> if (isModernStyle) Triple(212, 176, 192) else Triple(186, 160, 172)
@@ -5668,7 +5744,7 @@ internal object HighZoomVectorEngine {
                     VectorPoiCategory.DRINKING_WATER -> m3SecondaryColor
                     else -> m3PrimaryColor
                 }
-                blendColor(baseC, accentC, if (!isDark) 0.16f else 0.28f)
+                blendColor(baseC, accentC, if (!poiDark) 0.16f else 0.28f)
             } else {
                 Color(baseLabelRgb.first / 255f, baseLabelRgb.second / 255f, baseLabelRgb.third / 255f)
             }
