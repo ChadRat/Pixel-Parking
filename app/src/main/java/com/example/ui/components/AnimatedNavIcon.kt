@@ -292,6 +292,7 @@ private fun WaypointNavIcon(
         Canvas(modifier = Modifier.size(size)) {
             val w = this.size.width
             val h = this.size.height
+            if (w <= 1f || h <= 1f) return@Canvas
             val cx = w / 2f
             val cy = h / 2f
 
@@ -323,6 +324,7 @@ private fun WaypointNavIcon(
                 val vNext = next - curr
                 val lenPrev = kotlin.math.hypot(vPrev.x, vPrev.y)
                 val lenNext = kotlin.math.hypot(vNext.x, vNext.y)
+                if (lenPrev <= 1e-4f || lenNext <= 1e-4f) return@Canvas
 
                 // Apply larger radius to the 3 outer points (indices 0, 1, 3)
                 val targetRadius = if (i == 2) notchCornerRadiusPx else outerCornerRadiusPx
@@ -417,6 +419,7 @@ private fun HistoryClockNavIcon(
         ) {
             Canvas(modifier = Modifier.size(size)) {
                 val w = this.size.width
+                if (w <= 1f || this.size.height <= 1f) return@Canvas
                 val center = Offset(w / 2f, w / 2f)
                 val baseRadius = w * 0.38f
                 val strokeWidth = w * 0.082f
@@ -510,6 +513,7 @@ private fun HistoryClockNavIcon(
                     val vNext = next - curr
                     val lenPrev = kotlin.math.hypot(vPrev.x, vPrev.y)
                     val lenNext = kotlin.math.hypot(vNext.x, vNext.y)
+                    if (lenPrev <= 1e-4f || lenNext <= 1e-4f) return@Canvas
 
                     val r = tipCornerRadius.coerceAtMost((lenPrev * 0.35f).coerceAtMost(lenNext * 0.35f))
 
@@ -629,6 +633,7 @@ fun FullGearNavIcon(
         Canvas(modifier = Modifier.size(size)) {
             val w = this.size.width
             val h = this.size.height
+            if (w <= 1f || h <= 1f) return@Canvas
             val cx = w / 2f
             val cy = h / 2f
 
@@ -636,6 +641,7 @@ fun FullGearNavIcon(
             val numTeeth = 6
             val innerRadius = w * 0.355f  // Wider main body
             val outerRadius = w * 0.465f  // Outer tooth reach
+            if (outerRadius <= 1e-4f) return@Canvas
             // Extra rounded tooth corners: 2.4 dp corner radius at 24 dp size (scaled proportionally with size)
             val cornerRadiusDp = (size.value * 0.10f).dp // Exactly 2.4 dp at 24 dp size
             val toothCornerRadius = cornerRadiusDp.toPx()

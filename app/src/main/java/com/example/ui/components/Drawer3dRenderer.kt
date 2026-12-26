@@ -387,7 +387,11 @@ object Drawer3dEngine {
     }
 
     fun prewarm(palette: Drawer3dPalette) {
-        ensureStarted().requestPrewarm(palette)
+        try {
+            ensureStarted().requestPrewarm(palette)
+        } catch (_: Throwable) {
+            // EGL unavailable (e.g. headless unit test or unsupported GPU context)
+        }
     }
 
     fun attachSurface(

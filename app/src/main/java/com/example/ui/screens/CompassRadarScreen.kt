@@ -121,11 +121,17 @@ fun CompassRadarScreen(
     var showNoSpotAlert by remember { mutableStateOf(false) }
     var showCalibrationDialog by remember { mutableStateOf(false) }
     var showFarAwayMapPicker by remember { mutableStateOf(false) }
+    var wasFarAwayMapPickerOpened by remember { mutableStateOf(false) }
     var currentNoteText by remember { mutableStateOf(activeSpot?.note ?: "") }
     var isInterferenceDismissed by remember { mutableStateOf(false) }
 
     LaunchedEffect(showFarAwayMapPicker) {
-        onMapOpenChanged(showFarAwayMapPicker)
+        if (showFarAwayMapPicker) {
+            wasFarAwayMapPickerOpened = true
+            onMapOpenChanged(true)
+        } else if (wasFarAwayMapPickerOpened) {
+            onMapOpenChanged(false)
+        }
     }
 
     LaunchedEffect(compassState.hasMagneticInterference, compassState.needsCalibration) {
@@ -150,7 +156,9 @@ fun CompassRadarScreen(
             viewModel.startCompass()
         }
         onDispose {
-            viewModel.stopCompass()
+            if (isTabSelected && !viewModel.isInAppMapNavigationActive.value) {
+                viewModel.stopCompass()
+            }
         }
     }
 

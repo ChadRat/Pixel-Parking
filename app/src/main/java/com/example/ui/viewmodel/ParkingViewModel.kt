@@ -347,6 +347,12 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     val isDevMapButtonsEdgeScoopEnabled: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
     val isDevMapButtonsLiquidGlassEnabled: StateFlow<Boolean> = MutableStateFlow(true).asStateFlow()
 
+    // Developer Expressive Maps Option (Warm hand-illustrated Mediterranean cartography, 2.5D buildings & 3D landmarks)
+    private val _isDevExpressiveMapsEnabled = MutableStateFlow(
+        prefs.getBoolean("dev_expressive_maps_enabled", true)
+    )
+    val isDevExpressiveMapsEnabled: StateFlow<Boolean> = _isDevExpressiveMapsEnabled.asStateFlow()
+
     // Automatic Backup Schedule State (OFF, DAILY, WEEKLY, MONTHLY)
     private val _autoBackupFrequency = MutableStateFlow(
         com.example.util.BackupRestoreManager.getSavedAutoBackupFrequency(application)
@@ -934,85 +940,94 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun syncForegroundLocationTier() {
-        val desiredTier = resolveDesiredLocationTier()
-        if (desiredTier == activeLocationTier && (desiredTier == LOCATION_TIER_OFF || locationCallback != null)) {
-            return
-        }
-        stopLocationTracking()
-        if (desiredTier == LOCATION_TIER_OFF) return
-
-        val (intervalMs, priority, minDistMeters, maxDelayMs) = when (desiredTier) {
-            LOCATION_TIER_NAVIGATION -> Quad(
-                1_000L,
-                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
-                0f,
-                0L
-            )
-            LOCATION_TIER_HIGH_ACCURACY -> Quad(
-                2_500L,
-                com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
-                1.5f,
-                0L
-            )
-            else -> Quad(
-                15_000L,
-                com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
-                20f,
-                30_000L
-            )
-        }
-
-        val cb = LocationHelper.startContinuousLocationUpdates(
-            context = getApplication(),
-            intervalMs = intervalMs,
-            priority = priority,
-            minDistanceMeters = minDistMeters,
-            maxUpdateDelayMs = maxDelayMs
-        ) { loc ->
-            _currentLocation.value = loc
-            compassSensorManager.updateLocation(loc)
-            recordReliableOutdoorFix(loc)
-            if (_autoSunTheme.value) {
-                updateDaytimeState()
+        try {
+            val desiredTier = resolveDesiredLocationTier()
+            if (desiredTier == activeLocationTier && (desiredTier == LOCATION_TIER_OFF || locationCallback != null)) {
+                return
             }
-            if (_isGeofenceAutoParkEnabled.value) {
-                com.example.geofence.GeofenceManager.recordCarLocation(
-                    context = getApplication(),
-                    latitude = loc.latitude,
-                    longitude = loc.longitude,
-                    altitude = loc.altitude,
-                    accuracy = loc.accuracy,
-                    speedMps = if (loc.hasSpeed()) loc.speed else 0f,
-                    fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis(),
-                    feedUndergroundTracker = false
+            stopLocationTracking()
+            if (desiredTier == LOCATION_TIER_OFF) return
+
+            val (intervalMs, priority, minDistMeters, maxDelayMs) = when (desiredTier) {
+                LOCATION_TIER_NAVIGATION -> Quad(
+                    1_000L,
+                    com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                    0f,
+                    0L
+                )
+                LOCATION_TIER_HIGH_ACCURACY -> Quad(
+                    2_500L,
+                    com.google.android.gms.location.Priority.PRIORITY_HIGH_ACCURACY,
+                    1.5f,
+                    0L
+                )
+                else -> Quad(
+                    15_000L,
+                    com.google.android.gms.location.Priority.PRIORITY_BALANCED_POWER_ACCURACY,
+                    20f,
+                    30_000L
                 )
             }
-            // Skip background reverse-geocoding while actively driving/navigating on the map
-            if (!_isInAppMapNavigationActive.value) {
-                val nowMs = System.currentTimeMillis()
-                val movedEnough = lastGeocodedLat.isNaN() ||
-                    LocationHelper.calculateDistanceMeters(
-                        lastGeocodedLat,
-                        lastGeocodedLng,
-                        loc.latitude,
-                        loc.longitude
-                    ) >= 25f
-                val addressNeedsResolution = _currentAddress.value.isBlank() ||
-                    LocationHelper.isCoordinatesString(_currentAddress.value)
-                if (movedEnough || (addressNeedsResolution && (nowMs - lastGeocodedTimeMs) >= 60_000L)) {
-                    lastGeocodedLat = loc.latitude
-                    lastGeocodedLng = loc.longitude
-                    lastGeocodedTimeMs = nowMs
-                    reverseGeocodeJob?.cancel()
-                    reverseGeocodeJob = viewModelScope.launch(Dispatchers.IO) {
-                        val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
-                        _currentAddress.value = addr
+
+            val cb = LocationHelper.startContinuousLocationUpdates(
+                context = getApplication(),
+                intervalMs = intervalMs,
+                priority = priority,
+                minDistanceMeters = minDistMeters,
+                maxUpdateDelayMs = maxDelayMs
+            ) { loc ->
+                try {
+                    if (!loc.latitude.isFinite() || !loc.longitude.isFinite()) return@startContinuousLocationUpdates
+                    _currentLocation.value = loc
+                    compassSensorManager.updateLocation(loc)
+                    recordReliableOutdoorFix(loc)
+                    if (_autoSunTheme.value) {
+                        updateDaytimeState()
                     }
-                }
+                    if (_isGeofenceAutoParkEnabled.value) {
+                        com.example.geofence.GeofenceManager.recordCarLocation(
+                            context = getApplication(),
+                            latitude = loc.latitude,
+                            longitude = loc.longitude,
+                            altitude = loc.altitude,
+                            accuracy = loc.accuracy,
+                            speedMps = if (loc.hasSpeed()) loc.speed else 0f,
+                            fixTimestamp = if (loc.time > 0L) loc.time else System.currentTimeMillis(),
+                            feedUndergroundTracker = false
+                        )
+                    }
+                    // Skip background reverse-geocoding while actively driving/navigating on the map
+                    if (!_isInAppMapNavigationActive.value) {
+                        val nowMs = System.currentTimeMillis()
+                        val movedEnough = lastGeocodedLat.isNaN() ||
+                            LocationHelper.calculateDistanceMeters(
+                                lastGeocodedLat,
+                                lastGeocodedLng,
+                                loc.latitude,
+                                loc.longitude
+                            ) >= 25f
+                        val addressNeedsResolution = _currentAddress.value.isBlank() ||
+                            LocationHelper.isCoordinatesString(_currentAddress.value)
+                        if (movedEnough || (addressNeedsResolution && (nowMs - lastGeocodedTimeMs) >= 60_000L)) {
+                            lastGeocodedLat = loc.latitude
+                            lastGeocodedLng = loc.longitude
+                            lastGeocodedTimeMs = nowMs
+                            reverseGeocodeJob?.cancel()
+                            reverseGeocodeJob = viewModelScope.launch(Dispatchers.IO) {
+                                try {
+                                    val addr = LocationHelper.getAddressFromCoordinates(getApplication(), loc.latitude, loc.longitude)
+                                    _currentAddress.value = addr
+                                } catch (_: Throwable) {}
+                            }
+                        }
+                    }
+                } catch (_: Throwable) {}
             }
+            locationCallback = cb
+            activeLocationTier = if (cb != null) desiredTier else LOCATION_TIER_OFF
+        } catch (_: Throwable) {
+            activeLocationTier = LOCATION_TIER_OFF
         }
-        locationCallback = cb
-        activeLocationTier = if (cb != null) desiredTier else LOCATION_TIER_OFF
     }
 
     private data class Quad<A, B, C, D>(val first: A, val second: B, val third: C, val fourth: D)
@@ -2100,6 +2115,11 @@ class ParkingViewModel(application: Application) : AndroidViewModel(application)
     fun setDevSmoothThemeTransitionEnabled(enabled: Boolean) {
         _isDevSmoothThemeTransitionEnabled.value = enabled
         prefs.edit().putBoolean("dev_smooth_theme_transition", enabled).apply()
+    }
+
+    fun setDevExpressiveMapsEnabled(enabled: Boolean) {
+        _isDevExpressiveMapsEnabled.value = enabled
+        prefs.edit().putBoolean("dev_expressive_maps_enabled", enabled).apply()
     }
 
     fun setDevCustomFarAwayCoordsEnabled(enabled: Boolean) {

@@ -195,7 +195,7 @@ fun HistoryMapRouteCanvasOverlay(
     liveNavState: LiveNavigationState,
     pendingOrigin: NavLatLng?,
     pendingDestination: NavLatLng?,
-    liveSearchBuffer: LiveStreetSearchBuffer,
+    liveSearchBuffer: LiveStreetSearchBuffer?,
     liveSearchGenerationState: IntState,
     searchAnimProgressState: FloatState,
     pulseTimeSecState: FloatState,
@@ -205,6 +205,7 @@ fun HistoryMapRouteCanvasOverlay(
     viewportCenterX: Float,
     viewportCenterY: Float,
     isDark: Boolean,
+    isExpressiveMaps: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     if (phase == InAppNavigationPhase.IDLE) return
@@ -242,11 +243,12 @@ fun HistoryMapRouteCanvasOverlay(
         // LIVE REAL-TIME MULTI-HUB DIRECTIONAL STREET EXPLORATION (while Bidirectional A* is running!)
         if (phase == InAppNavigationPhase.SEARCHING_ROUTE && route == null) {
             if (liveGen >= 0) {
-                val segCount = liveSearchBuffer.size()
-                val hubs = liveSearchBuffer.relayHubs
-                if (segCount > 0) {
+                val buf = liveSearchBuffer
+                val segCount = buf?.size() ?: 0
+                val hubs = buf?.relayHubs ?: emptyList()
+                if (buf != null && segCount > 0) {
                     drawBatchedStreetWeb(
-                        buffer = liveSearchBuffer,
+                        buffer = buf,
                         segCount = segCount,
                         cache = webRenderCache,
                         globalFade = 1f,
@@ -271,13 +273,13 @@ fun HistoryMapRouteCanvasOverlay(
                         drawInitialStreetScanRings(project(hub.lat, hub.lng), pulseSec + 0.18f * (idx + 1), isDark)
                     }
                 }
-                val meets = liveSearchBuffer.meetingPoints
+                val meets = buf?.meetingPoints ?: emptyList()
                 if (meets.isNotEmpty()) {
                     for (meet in meets) {
                         drawMeetingFlash(project(meet.lat, meet.lng), alpha = 0.92f, pulseSec = pulseSec)
                     }
                 } else {
-                    liveSearchBuffer.meetingPoint?.let { meet ->
+                    buf?.meetingPoint?.let { meet ->
                         drawMeetingFlash(project(meet.lat, meet.lng), alpha = 0.92f, pulseSec = pulseSec)
                     }
                 }
@@ -312,10 +314,11 @@ fun HistoryMapRouteCanvasOverlay(
                     else -> (1f - ((searchProgress - 0.45f) / 0.55f)).coerceIn(0f, 1f)
                 }
 
-                val segCount = liveSearchBuffer.size()
-                if (blueGlobalFade > 0.01f && segCount > 0) {
+                val buf = liveSearchBuffer
+                val segCount = buf?.size() ?: 0
+                if (buf != null && blueGlobalFade > 0.01f && segCount > 0) {
                     drawBatchedStreetWeb(
-                        buffer = liveSearchBuffer,
+                        buffer = buf,
                         segCount = segCount,
                         cache = webRenderCache,
                         globalFade = blueGlobalFade,
@@ -330,8 +333,8 @@ fun HistoryMapRouteCanvasOverlay(
                 }
 
                 // Fade intermediate relay hub beacons smoothly alongside the blue street web
-                if (blueGlobalFade > 0.02f) {
-                    liveSearchBuffer.relayHubs.forEachIndexed { idx, hub ->
+                if (buf != null && blueGlobalFade > 0.02f) {
+                    buf.relayHubs.forEachIndexed { idx, hub ->
                         drawRelayHubBeacon(
                             center = project(hub.lat, hub.lng),
                             pulseSec = pulseSec + idx * 0.27f,
@@ -343,7 +346,7 @@ fun HistoryMapRouteCanvasOverlay(
                 // Meeting collision flashes wherever adjacent road fronts joined
                 val flashAlpha = (1f - (searchProgress / 0.52f)).coerceIn(0f, 1f)
                 if (flashAlpha > 0.02f) {
-                    val meets = liveSearchBuffer.meetingPoints
+                    val meets = buf?.meetingPoints ?: emptyList()
                     if (meets.isNotEmpty()) {
                         for (meet in meets) {
                             drawMeetingFlash(project(meet.lat, meet.lng), alpha = flashAlpha, pulseSec = pulseSec)
@@ -450,10 +453,10 @@ fun HistoryMapRouteCanvasOverlay(
                         revealFraction = 1f,
                         project = ::project,
                         pathBuffer = routePath,
-                        isDark = isDark,
-                        primaryGlowColor = Color(0xFF1A73E8),
-                        coreColor = Color(0xFF4BA3FF),
-                        outlineColor = Color(0xFF0D47A1),
+                        isDark = if (isExpressiveMaps) false else isDark,
+                        primaryGlowColor = if (isExpressiveMaps) Color(0xFF1E78FF) else Color(0xFF1A73E8),
+                        coreColor = if (isExpressiveMaps) Color(0xFF2D84FF) else Color(0xFF4BA3FF),
+                        outlineColor = if (isExpressiveMaps) Color(0xFF0E4EC2) else Color(0xFF0D47A1),
                         isDashed = resolvedRoute.isOfflineFallback
                     )
                     if (!resolvedRoute.isOfflineFallback) {
@@ -461,22 +464,23 @@ fun HistoryMapRouteCanvasOverlay(
                             points = remainingPointsBuffer,
                             startIdx = 0,
                             project = ::project,
-                            chevronColor = Color.White.copy(alpha = 0.92f)
+                            chevronColor = Color.White.copy(alpha = if (isExpressiveMaps) 0.96f else 0.92f)
                         )
                     }
                 }
 
                 // 3. Destination pin
-                drawDestinationBeacon(destPt, pulseSec)
+                drawDestinationBeacon(destPt, pulseSec, isExpressiveMaps = isExpressiveMaps)
 
-                // 4. Google Maps-style live directional navigation arrow puck
+                // 4. Google Maps / Expressive Maps live directional navigation arrow puck
                 val navUserLoc = liveNavState.userSnappedPoint ?: resolvedRoute.origin
                 val puckPt = project(navUserLoc.lat, navUserLoc.lng)
                 drawNavigationChevronPuck(
                     center = puckPt,
                     headingDegrees = liveNavState.headingDegrees,
                     pulseSec = pulseSec,
-                    arrowPath = arrowPath
+                    arrowPath = arrowPath,
+                    isExpressiveMaps = isExpressiveMaps
                 )
             }
 
@@ -842,8 +846,31 @@ private fun DrawScope.drawOriginBeacon(center: Offset, pulseSec: Float) {
     )
 }
 
-private fun DrawScope.drawDestinationBeacon(center: Offset, pulseSec: Float) {
+private fun DrawScope.drawDestinationBeacon(
+    center: Offset,
+    pulseSec: Float,
+    isExpressiveMaps: Boolean = false
+) {
     if (!center.x.isFinite() || !center.y.isFinite()) return
+    if (isExpressiveMaps) {
+        // Exact coral-red ring with crisp white core seen in all 3 Expressive Maps screenshots
+        drawCircle(
+            color = Color(0x38231B14),
+            radius = 11.5.dp.toPx(),
+            center = Offset(center.x, center.y + 1.8.dp.toPx())
+        )
+        drawCircle(
+            color = Color(0xFFEA4335),
+            radius = 10.5.dp.toPx(),
+            center = center
+        )
+        drawCircle(
+            color = Color.White,
+            radius = 5.4.dp.toPx(),
+            center = center
+        )
+        return
+    }
     val pulse = ((pulseSec * 0.85f + 0.4f) % 1f)
     val haloRadius = (12.dp.toPx() + 14.dp.toPx() * pulse)
     val haloAlpha = (1f - pulse) * 0.40f
@@ -873,10 +900,40 @@ private fun DrawScope.drawNavigationChevronPuck(
     center: Offset,
     headingDegrees: Float,
     pulseSec: Float,
-    arrowPath: Path
+    arrowPath: Path,
+    isExpressiveMaps: Boolean = false
 ) {
     if (!center.x.isFinite() || !center.y.isFinite()) return
     val safeHeading = if (headingDegrees.isFinite()) headingDegrees else 0f
+    if (isExpressiveMaps) {
+        // Crisp cobalt-blue 3D directional navigation arrow with white rim (matches Image 1)
+        val r = 13.5.dp.toPx()
+        rotate(degrees = safeHeading, pivot = center) {
+            arrowPath.reset()
+            arrowPath.moveTo(center.x, center.y - r)
+            arrowPath.lineTo(center.x + r * 0.82f, center.y + r * 0.78f)
+            arrowPath.lineTo(center.x, center.y + r * 0.34f)
+            arrowPath.lineTo(center.x - r * 0.82f, center.y + r * 0.78f)
+            arrowPath.close()
+
+            drawPath(
+                path = arrowPath,
+                color = Color(0x4012284C),
+                style = Stroke(width = 4.6.dp.toPx(), join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = arrowPath,
+                color = Color.White,
+                style = Stroke(width = 3.0.dp.toPx(), join = StrokeJoin.Round)
+            )
+            drawPath(
+                path = arrowPath,
+                color = Color(0xFF1E78FF),
+                style = Fill
+            )
+        }
+        return
+    }
     val pulse = 0.5f + 0.5f * sin(pulseSec * 3.2f)
     // Soft directional radar glow
     drawCircle(

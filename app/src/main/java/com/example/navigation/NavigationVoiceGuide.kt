@@ -30,8 +30,9 @@ class NavigationVoiceGuide(
     private var isReady: Boolean = false
     @Volatile
     private var isShutdown: Boolean = false
+    private var isInitializing: Boolean = false
 
-    private var _isMuted: Boolean = false
+    private var _isMuted: Boolean = true
     var isMuted: Boolean
         get() = synchronized(lock) { _isMuted }
         set(value) {
@@ -57,48 +58,62 @@ class NavigationVoiceGuide(
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
         .build()
 
-    init {
+    /**
+     * Lazily initializes Android TextToSpeech only when the first turn-by-turn cue is spoken.
+     * Avoids binding the TTS service synchronously when the user merely opens the History Map.
+     */
+    private fun ensureInitializedLocked() {
+        if (isShutdown || isReady || isInitializing || tts != null) return
+        isInitializing = true
         try {
             var createdEngine: TextToSpeech? = null
             createdEngine = TextToSpeech(appContext) { status ->
-                val toSpeakAfterInit: Pair<String, String>?
-                synchronized(lock) {
-                    val engine = tts ?: createdEngine
-                    if (isShutdown) {
-                        try {
-                            engine?.stop()
-                            engine?.shutdown()
-                        } catch (_: Throwable) {}
-                        tts = null
-                        isReady = false
-                        return@TextToSpeech
+                try {
+                    val toSpeakAfterInit: Pair<String, String>?
+                    synchronized(lock) {
+                        isInitializing = false
+                        val engine = tts ?: createdEngine
+                        if (isShutdown) {
+                            try {
+                                engine?.stop()
+                                engine?.shutdown()
+                            } catch (_: Throwable) {}
+                            tts = null
+                            isReady = false
+                            return@TextToSpeech
+                        }
+                        if (status == TextToSpeech.SUCCESS && engine != null) {
+                            tts = engine
+                            configureEngineLocked(engine)
+                            isReady = true
+                            toSpeakAfterInit = if (!_isMuted) pendingUtterance else null
+                            pendingUtterance = null
+                        } else {
+                            isReady = false
+                            toSpeakAfterInit = null
+                        }
                     }
-                    if (status == TextToSpeech.SUCCESS && engine != null) {
-                        tts = engine
-                        configureEngineLocked(engine)
-                        isReady = true
-                        toSpeakAfterInit = if (!_isMuted) pendingUtterance else null
-                        pendingUtterance = null
-                    } else {
-                        isReady = false
-                        toSpeakAfterInit = null
+                    if (toSpeakAfterInit != null) {
+                        speakNow(toSpeakAfterInit.first, toSpeakAfterInit.second, queueAdd = false)
                     }
-                }
-                if (toSpeakAfterInit != null) {
-                    speakNow(toSpeakAfterInit.first, toSpeakAfterInit.second, queueAdd = false)
+                } catch (_: Throwable) {
+                    synchronized(lock) {
+                        isInitializing = false
+                        isReady = false
+                    }
                 }
             }
-            synchronized(lock) {
-                if (isShutdown) {
-                    try {
-                        createdEngine.stop()
-                        createdEngine.shutdown()
-                    } catch (_: Throwable) {}
-                } else if (tts == null) {
-                    tts = createdEngine
-                }
+            if (isShutdown) {
+                isInitializing = false
+                try {
+                    createdEngine.stop()
+                    createdEngine.shutdown()
+                } catch (_: Throwable) {}
+            } else if (tts == null) {
+                tts = createdEngine
             }
         } catch (_: Throwable) {
+            isInitializing = false
             isReady = false
         }
     }
@@ -127,11 +142,13 @@ class NavigationVoiceGuide(
     }
 
     private fun applyLanguageLocked(engine: TextToSpeech, greek: Boolean) {
-        val targetLocale = if (greek) Locale("el", "GR") else Locale.US
-        val res = engine.setLanguage(targetLocale)
-        if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
-            engine.setLanguage(Locale.US)
-        }
+        try {
+            val targetLocale = if (greek) Locale("el", "GR") else Locale.US
+            val res = engine.setLanguage(targetLocale)
+            if (res == TextToSpeech.LANG_MISSING_DATA || res == TextToSpeech.LANG_NOT_SUPPORTED) {
+                engine.setLanguage(Locale.US)
+            }
+        } catch (_: Throwable) {}
     }
 
     fun setLanguage(greek: Boolean) {
@@ -216,6 +233,7 @@ class NavigationVoiceGuide(
             if (!spokenKeys.add(key)) return
             if (!isReady || tts == null) {
                 pendingUtterance = key to text
+                ensureInitializedLocked()
                 shouldSpeakNow = false
             } else {
                 shouldSpeakNow = true
@@ -289,6 +307,7 @@ class NavigationVoiceGuide(
         synchronized(lock) {
             isShutdown = true
             isReady = false
+            isInitializing = false
             pendingUtterance = null
             spokenKeys.clear()
             try {

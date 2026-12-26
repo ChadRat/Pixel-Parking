@@ -105,23 +105,17 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
         } catch (_: Exception) {}
     }
 
-    @Suppress("DEPRECATION")
     private fun getDisplayRotationOffsetDegrees(): Float {
         return try {
-            val display: Display? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                context.display
-                    ?: (context.getSystemService(Context.DISPLAY_SERVICE) as? android.hardware.display.DisplayManager)
-                        ?.getDisplay(Display.DEFAULT_DISPLAY)
-            } else {
-                (context.getSystemService(Context.WINDOW_SERVICE) as? WindowManager)?.defaultDisplay
-            }
-            when (display?.rotation) {
+            val dm = context.getSystemService(android.hardware.display.DisplayManager::class.java)
+            val rotation = dm?.getDisplay(Display.DEFAULT_DISPLAY)?.rotation ?: Surface.ROTATION_0
+            when (rotation) {
                 Surface.ROTATION_90 -> 90f
                 Surface.ROTATION_180 -> 180f
                 Surface.ROTATION_270 -> 270f
                 else -> 0f
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             0f
         }
     }
@@ -164,35 +158,41 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
     fun startListening() {
         if (isListening) return
         val mgr = sensorManager ?: return
-        val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-        val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
-        hasRotationVector = rotationVectorSensor != null
-        hasMagnetometer = magSensor != null
+        try {
+            val rotationVectorSensor = mgr.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            val magSensor = mgr.getDefaultSensor(Sensor.TYPE_MAGNETIC_FIELD)
+            hasRotationVector = rotationVectorSensor != null
+            hasMagnetometer = magSensor != null
 
-        if (rotationVectorSensor != null) {
-            mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
-        } else {
-            // Fallback to Accelerometer + Magnetic field sensors
-            val accelSensor = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
-            if (accelSensor != null) mgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
-        }
-
-        // Register magnetic field sensor: use low-power 500ms hardware FIFO batching when rotation vector is available
-        // since magnetometer is only needed to detect strong magnetic interference in that mode.
-        if (magSensor != null) {
-            if (hasRotationVector) {
-                mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_NORMAL, 500_000)
+            if (rotationVectorSensor != null) {
+                mgr.registerListener(this, rotationVectorSensor, SensorManager.SENSOR_DELAY_UI)
             } else {
-                mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+                // Fallback to Accelerometer + Magnetic field sensors
+                val accelSensor = mgr.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
+                if (accelSensor != null) mgr.registerListener(this, accelSensor, SensorManager.SENSOR_DELAY_UI)
             }
+
+            // Register magnetic field sensor: use low-power 500ms hardware FIFO batching when rotation vector is available
+            // since magnetometer is only needed to detect strong magnetic interference in that mode.
+            if (magSensor != null) {
+                if (hasRotationVector) {
+                    mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_NORMAL, 500_000)
+                } else {
+                    mgr.registerListener(this, magSensor, SensorManager.SENSOR_DELAY_UI)
+                }
+            }
+            isListening = true
+        } catch (_: Throwable) {
+            isListening = false
         }
-        isListening = true
     }
 
     fun stopListening() {
         cancelVibration()
         if (!isListening) return
-        sensorManager?.unregisterListener(this)
+        try {
+            sensorManager?.unregisterListener(this)
+        } catch (_: Throwable) {}
         isListening = false
         hasGravity = false
         hasGeomagnetic = false
@@ -200,38 +200,43 @@ class CompassSensorManager(private val context: Context) : SensorEventListener {
 
     override fun onSensorChanged(event: SensorEvent?) {
         if (event == null) return
+        val values = event.values ?: return
+        if (values.size < 3) return
 
-        if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
-            if (!hasMagnetometer) {
+        try {
+            if (event.sensor.type == Sensor.TYPE_ROTATION_VECTOR) {
+                if (!hasMagnetometer) {
+                    magAccuracy = event.accuracy
+                }
+                SensorManager.getRotationMatrixFromVector(rotationMatrix, values)
+                processRotationMatrix(magAccuracy)
+            } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
+                System.arraycopy(values, 0, gravityValues, 0, 3)
+                hasGravity = true
+                if (!hasRotationVector && hasGeomagnetic) {
+                    if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
+                        processRotationMatrix(magAccuracy)
+                    }
+                }
+            } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
+                System.arraycopy(values, 0, geomagneticValues, 0, 3)
+                hasGeomagnetic = true
                 magAccuracy = event.accuracy
-            }
-            SensorManager.getRotationMatrixFromVector(rotationMatrix, event.values)
-            processRotationMatrix(magAccuracy)
-        } else if (event.sensor.type == Sensor.TYPE_ACCELEROMETER) {
-            System.arraycopy(event.values, 0, gravityValues, 0, 3)
-            hasGravity = true
-            if (!hasRotationVector && hasGeomagnetic) {
-                if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
-                    processRotationMatrix(magAccuracy)
+
+                // Detect magnetic interference (Earth's magnetic field is ~25 to 65 microteslas)
+                val vx = values[0]
+                val vy = values[1]
+                val vz = values[2]
+                val magSq = vx * vx + vy * vy + vz * vz
+                currentMagInterference = magSq > 22500f || magSq < 25f
+
+                if (!hasRotationVector && hasGravity) {
+                    if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
+                        processRotationMatrix(magAccuracy)
+                    }
                 }
             }
-        } else if (event.sensor.type == Sensor.TYPE_MAGNETIC_FIELD) {
-            System.arraycopy(event.values, 0, geomagneticValues, 0, 3)
-            hasGeomagnetic = true
-            magAccuracy = event.accuracy
-
-            // Detect magnetic interference (Earth's magnetic field is ~25 to 65 microteslas)
-            val vx = event.values[0]
-            val vy = event.values[1]
-            val vz = event.values[2]
-            val magSq = vx * vx + vy * vy + vz * vz
-            currentMagInterference = magSq > 22500f || magSq < 25f
-
-            if (!hasRotationVector && hasGravity) {
-                if (SensorManager.getRotationMatrix(rotationMatrix, null, gravityValues, geomagneticValues)) {
-                    processRotationMatrix(magAccuracy)
-                }
-            }
+        } catch (_: Throwable) {
         }
     }
 

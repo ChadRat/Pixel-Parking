@@ -122,6 +122,7 @@ fun DeveloperOptionsScreen(
     val isDevFunWalkAwayIcon by viewModel.isDevFunWalkAwayIcon.collectAsStateWithLifecycle()
     val isDevFunSettingsIcons by viewModel.isDevFunSettingsIcons.collectAsStateWithLifecycle()
     val isSmoothThemeTransitionEnabled by viewModel.isDevSmoothThemeTransitionEnabled.collectAsStateWithLifecycle()
+    val isExpressiveMapsEnabled by viewModel.isDevExpressiveMapsEnabled.collectAsStateWithLifecycle()
     val currentThemeMode by viewModel.themeMode.collectAsStateWithLifecycle()
     val whatsNewMessage by viewModel.whatsNewMessage.collectAsStateWithLifecycle()
     val devSimulatedProgress by viewModel.devSimulatedProgress.collectAsStateWithLifecycle()
@@ -653,6 +654,17 @@ fun DeveloperOptionsScreen(
                     checked = isDevFunSettingsIcons,
                     onCheckedChange = { viewModel.setDevFunSettingsIcons(it) },
                     testTag = "toggle_dev_fun_settings_icons"
+                )
+            }
+
+            item {
+                DeveloperOptionSimpleRow(
+                    title = "Expressive maps",
+                    subtitle = "Warm hand-illustrated Mediterranean cartography with 2.5D terracotta buildings, turquoise ripple water & 3D landmarks",
+                    icon = Icons.Default.Map,
+                    checked = isExpressiveMapsEnabled,
+                    onCheckedChange = { viewModel.setDevExpressiveMapsEnabled(it) },
+                    testTag = "toggle_dev_expressive_maps"
                 )
             }
 

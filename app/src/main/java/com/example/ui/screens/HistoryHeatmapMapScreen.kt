@@ -2,8 +2,6 @@ package com.example.ui.screens
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
-import android.graphics.RenderEffect
-import android.graphics.RuntimeShader
 import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.AnimatedVisibility
@@ -33,8 +31,11 @@ import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.gestures.detectVerticalDragGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -83,8 +84,13 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.DoubleState
+import androidx.compose.runtime.FloatState
+import androidx.compose.runtime.IntState
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableDoubleStateOf
@@ -101,6 +107,7 @@ import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -110,12 +117,10 @@ import androidx.compose.ui.graphics.FilterQuality
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
-import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
-import androidx.compose.ui.graphics.asComposeRenderEffect
+import androidx.compose.ui.graphics.asAndroidBitmap
 import androidx.compose.ui.graphics.asImageBitmap
-import androidx.compose.ui.graphics.drawscope.CanvasDrawScope
 import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Fill
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -123,6 +128,7 @@ import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.graphics.drawscope.translate
 import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.layer.GraphicsLayer
 import androidx.compose.ui.graphics.layer.drawLayer
 import androidx.compose.ui.graphics.lerp
 import androidx.compose.ui.graphics.nativeCanvas
@@ -156,7 +162,11 @@ import com.example.data.entity.isGeofenceEntry
 import com.example.data.entity.isUndergroundFallback
 import com.example.data.entity.undergroundEntrySource
 import com.example.ui.components.CustomFarAwayIcon
+import com.example.ui.components.ExpressiveLiquidGlassHost
+import com.example.ui.components.ExpressiveMetaballLiquidGlass
 import com.example.ui.components.GeofenceIcon
+import com.example.ui.components.LiquidGlassEffectCache
+import com.example.ui.components.LocalExpressiveLiquidGlassHost
 import com.example.ui.components.UndergroundParkingIcon
 import com.example.ui.components.buildCyclingMorphingSettingsShapePath
 import com.example.ui.components.getSettingsIconContainerShapeForIndex
@@ -249,20 +259,23 @@ fun HistoryHeatmapMapScreen(
         val loc = currentLocation
             ?: com.example.sensor.LocationHelper.lastKnownLocation
             ?: com.example.sensor.LocationHelper.getPersistedLocation(context)
+        val validSpots = spots.filter { it.latitude.isFinite() && it.longitude.isFinite() }
         val initLat = loc?.latitude?.takeIf { it != 0.0 && it.isFinite() }
-            ?: spots.firstOrNull { it.isActive }?.latitude
-            ?: spots.maxByOrNull { it.timestamp }?.latitude
+            ?: validSpots.firstOrNull { it.isActive }?.latitude
+            ?: validSpots.maxByOrNull { it.timestamp }?.latitude
             ?: 39.6650
         val initLng = loc?.longitude?.takeIf { it != 0.0 && it.isFinite() }
-            ?: spots.firstOrNull { it.isActive }?.longitude
-            ?: spots.maxByOrNull { it.timestamp }?.longitude
+            ?: validSpots.firstOrNull { it.isActive }?.longitude
+            ?: validSpots.maxByOrNull { it.timestamp }?.longitude
             ?: 20.8537
-        val targetMetersPerPixel10km = 13000.0 / maxBarPxForInit
+        val targetMetersPerPixel10km = (13000.0 / maxBarPxForInit.coerceAtLeast(1f)).coerceAtLeast(1.0)
         val cosLat = cos(Math.toRadians(initLat.coerceIn(-80.0, 80.0))).coerceAtLeast(0.1)
         val zoom10km = (ln(156543.03392 * cosLat / targetMetersPerPixel10km) / ln(2.0))
             .toFloat()
-            .coerceIn(9.5f, 13.5f)
-        Triple(initLat, initLng, zoom10km)
+            .takeIf { it.isFinite() }
+            ?.coerceIn(9.5f, 13.5f)
+            ?: 12.0f
+        Triple(initLat.coerceIn(-80.0, 80.0), normalizeLng(initLng), zoom10km)
     }
 
     var hasUserInteractedWithMap by remember { mutableStateOf(false) }
@@ -305,6 +318,7 @@ fun HistoryHeatmapMapScreen(
 
     val isModernMapStyle by viewModel.isDevModernMapStyleEnabled.collectAsState()
     val isM3ExpressiveMap by viewModel.isDevMaterial3ExpressiveMapEnabled.collectAsState()
+    val isExpressiveMaps by viewModel.isDevExpressiveMapsEnabled.collectAsState()
     val isMapButtons3dHue by viewModel.isDevMapButtons3dHueEnabled.collectAsState()
     val isMapButtonsLensWarp by viewModel.isDevMapButtonsLensWarpEnabled.collectAsState()
     val isMapButtonsEdgeScoop by viewModel.isDevMapButtonsEdgeScoopEnabled.collectAsState()
@@ -320,14 +334,6 @@ fun HistoryHeatmapMapScreen(
     var mapCanvasSizePx by remember { mutableStateOf(Size(1080f, 1920f)) }
     val visibleMapHeightPxState = remember { mutableFloatStateOf(1600f) }
     val mapCenterYState = remember { mutableFloatStateOf(800f) }
-    val mapGraphicsLayer = rememberGraphicsLayer()
-    val useHardwareLensShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU
-    val backBtnLensBuffer = remember { MapLensButtonBuffer() }
-    val pickerPillLensBuffer = remember { MapLensButtonBuffer() }
-    val moreBtnLensBuffer = remember { MapLensButtonBuffer() }
-    val myLocBtnLensBuffer = remember { MapLensButtonBuffer() }
-    val scaleBarLensBuffer = remember { MapLensButtonBuffer() }
-    val moreMenuLensBuffer = remember { MapLensButtonBuffer() }
 
     var longPressedLatLng by remember { mutableStateOf<Pair<Double, Double>?>(null) }
     var longPressedAddress by remember { mutableStateOf<String?>(null) }
@@ -367,11 +373,11 @@ fun HistoryHeatmapMapScreen(
     var lastRerouteMs by remember { mutableLongStateOf(0L) }
     var isNavFollowingUser by remember { mutableStateOf(true) }
     var isNavOverviewMode by remember { mutableStateOf(false) }
-    var isNavVoiceMuted by remember { mutableStateOf(false) }
+    var isNavVoiceMuted by remember { mutableStateOf(true) }
     var showNavStepsSheet by remember { mutableStateOf(false) }
     var isManualOledMode by remember { mutableStateOf(false) }
     var showBetaNavDisclaimer by remember { mutableStateOf(false) }
-    var navLiveSearchBuffer by remember { mutableStateOf(com.example.navigation.LiveStreetSearchBuffer()) }
+    var navLiveSearchBuffer by remember { mutableStateOf<com.example.navigation.LiveStreetSearchBuffer?>(null) }
     val navLiveSearchGenState = remember { mutableIntStateOf(0) }
     val navMainHandler = remember { android.os.Handler(android.os.Looper.getMainLooper()) }
     val navSearchProgressState = remember { mutableFloatStateOf(0f) }
@@ -448,7 +454,7 @@ fun HistoryHeatmapMapScreen(
         showNavStepsSheet = false
         isManualOledMode = false
         showBetaNavDisclaimer = false
-        navLiveSearchBuffer = com.example.navigation.LiveStreetSearchBuffer()
+        navLiveSearchBuffer = null
         navLiveSearchGenState.intValue++
         navSearchProgressState.floatValue = 0f
         viewModel.setInAppMapNavigationActive(false)
@@ -536,14 +542,14 @@ fun HistoryHeatmapMapScreen(
         else -> Color(0xFF5A7694)
     }
 
-    val waterColor = if (isM3ExpressiveMap && !isOled) blendMapColor(baseWaterColor, m3Primary, 0.14f) else baseWaterColor
-    val landColor = if (isOled) Color(0xFF000000) else if (isM3ExpressiveMap) blendMapColor(baseLandColor, m3SurfaceContainer, if (!isDark) 0.28f else 0.36f) else baseLandColor
-    val borderColor = if (isM3ExpressiveMap) blendMapColor(baseBorderColor, m3Secondary, 0.28f) else baseBorderColor
-    val roadMinorColor = if (isM3ExpressiveMap) blendMapColor(baseRoadMinorColor, m3Primary, 0.25f) else baseRoadMinorColor
-    val roadMajorColor = if (isM3ExpressiveMap) blendMapColor(baseRoadMajorColor, m3Tertiary, 0.30f) else baseRoadMajorColor
-    val labelCityColor = if (isM3ExpressiveMap) blendMapColor(baseLabelCityColor, m3Tertiary, if (!isDark) 0.20f else 0.32f) else baseLabelCityColor
-    val labelCountryColor = if (isM3ExpressiveMap) blendMapColor(baseLabelCountryColor, m3Secondary, if (!isDark) 0.18f else 0.26f) else baseLabelCountryColor
-    val labelWaterColor = if (isM3ExpressiveMap) blendMapColor(baseLabelWaterColor, m3Primary, 0.32f) else baseLabelWaterColor
+    val waterColor = if (isExpressiveMaps) Color(0xFF6CC7DE) else if (isM3ExpressiveMap && !isOled) blendMapColor(baseWaterColor, m3Primary, 0.14f) else baseWaterColor
+    val landColor = if (isExpressiveMaps) Color(0xFFFBF4E7) else if (isOled) Color(0xFF000000) else if (isM3ExpressiveMap) blendMapColor(baseLandColor, m3SurfaceContainer, if (!isDark) 0.28f else 0.36f) else baseLandColor
+    val borderColor = if (isExpressiveMaps) Color(0xFFD6B898) else if (isM3ExpressiveMap) blendMapColor(baseBorderColor, m3Secondary, 0.28f) else baseBorderColor
+    val roadMinorColor = if (isExpressiveMaps) Color(0xFFFFFFFF) else if (isM3ExpressiveMap) blendMapColor(baseRoadMinorColor, m3Primary, 0.25f) else baseRoadMinorColor
+    val roadMajorColor = if (isExpressiveMaps) Color(0xFFF2B474) else if (isM3ExpressiveMap) blendMapColor(baseRoadMajorColor, m3Tertiary, 0.30f) else baseRoadMajorColor
+    val labelCityColor = if (isExpressiveMaps) Color(0xFF231B14) else if (isM3ExpressiveMap) blendMapColor(baseLabelCityColor, m3Tertiary, if (!isDark) 0.20f else 0.32f) else baseLabelCityColor
+    val labelCountryColor = if (isExpressiveMaps) Color(0xFF6D5540) else if (isM3ExpressiveMap) blendMapColor(baseLabelCountryColor, m3Secondary, if (!isDark) 0.18f else 0.26f) else baseLabelCountryColor
+    val labelWaterColor = if (isExpressiveMaps) Color(0xFF1E5C70) else if (isM3ExpressiveMap) blendMapColor(baseLabelWaterColor, m3Primary, 0.32f) else baseLabelWaterColor
 
     // UI chrome colors follow Light / Dark / AMOLED mode (unaffected by developer map style options)
     val controlBgColor = when {
@@ -622,262 +628,11 @@ fun HistoryHeatmapMapScreen(
     val activePickerPillBgColor = if (isMapButtons3dHue) Color.Transparent else controlBgColor.copy(alpha = 0.94f)
     val activePickerIconColor = if (isMapButtons3dHue) btn3dContentColor else accentAmberColor
 
-    fun DrawScope.drawMapButton3dHueOverlay(
-        isCapsule: Boolean = false,
-        useLensWarp: Boolean = false,
-        showOutline: Boolean = true
-    ) {
-        if (!isMapButtons3dHue) return
-        val w = size.width
-        val h = size.height
-        if (w <= 1f || h <= 1f) return
-
-        if (useLensWarp) {
-            if (showOutline && (isCapsule || !useHardwareLensShader)) {
-                // Neutral curved glass bevel inner rim highlight (thin sleek edge)
-                drawRoundRect(
-                    brush = Brush.linearGradient(
-                        0.0f to Color.White.copy(alpha = if (!isDark) 0.56f else 0.34f),
-                        0.38f to Color.Transparent,
-                        0.78f to Color.Transparent,
-                        1.0f to Color.White.copy(alpha = if (!isDark) 0.28f else 0.18f),
-                        start = Offset(0f, 0f),
-                        end = Offset(w, h)
-                    ),
-                    cornerRadius = CornerRadius(h / 2f, h / 2f),
-                    style = Stroke(width = 1.0.dp.toPx())
-                )
-            }
-            return
-        }
-
-        val coreColor = btn3dHighlightCore
-        val midColor = btn3dMidTone
-        val shadowColor = btn3dShadowCrescent
-        val rimColor = btn3dRimBounce
-
-        if (isCapsule && w > h * 1.15f) {
-            val scaleRatio = (w / h).coerceAtLeast(1f)
-            withTransform({
-                scale(scaleX = scaleRatio, scaleY = 1f, pivot = Offset(h * 0.35f, h * 0.33f))
-            }) {
-                val r = h * 0.78f
-                val focal = Offset(h * 0.35f, h * 0.33f)
-                drawRect(
-                    brush = Brush.radialGradient(
-                        0.00f to coreColor,
-                        0.48f to midColor,
-                        0.84f to shadowColor,
-                        1.00f to rimColor,
-                        center = focal,
-                        radius = r
-                    ),
-                    topLeft = Offset(-w, -h),
-                    size = Size(w * 3f, h * 3f)
-                )
-            }
-        } else {
-            val focal = Offset(w * 0.35f, h * 0.33f)
-            val r = max(w, h) * 0.78f
-            drawRect(
-                brush = Brush.radialGradient(
-                    0.00f to coreColor,
-                    0.48f to midColor,
-                    0.84f to shadowColor,
-                    1.00f to rimColor,
-                    center = focal,
-                    radius = r
-                )
-            )
-        }
-    }
-
-    fun DrawScope.drawMapButtonLegacyLensMesh(lensBuffer: MapLensButtonBuffer) {
-        val w = size.width
-        val h = size.height
-        if (w <= 1f || h <= 1f) return
-        val drawLat = centerLatState.doubleValue
-        val drawLng = centerLngState.doubleValue
-        val drawZoom = zoomState.floatValue
-        val gen = tileLoadGenerationState.intValue
-        val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
-        val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
-        val localVpCx = (mapCanvasSizePx.width * 0.5f) - localLeftPx
-        val localVpCy = mapCenterYState.floatValue - localTopPx
-
-        lensBuffer.drawWarpedMapBackground(
-            targetScope = this,
-            density = this,
-            layoutDirection = layoutDirection,
-            widthPx = w,
-            heightPx = h
-        ) {
-            if (gen >= 0) {
-                drawRect(color = waterColor)
-            }
-            val drewTiles = drawSlippyMapTiles(
-                tileCache = MapTileEngine.memoryCache,
-                centerLat = drawLat,
-                centerLng = drawLng,
-                zoom = drawZoom,
-                viewportCenterX = localVpCx,
-                viewportCenterY = localVpCy
-            )
-            if (!drewTiles) {
-                drawOfflineVectorBasemap(
-                    centerLat = drawLat,
-                    centerLng = drawLng,
-                    zoom = drawZoom,
-                    viewportCenterX = localVpCx,
-                    viewportCenterY = localVpCy,
-                    landColor = landColor,
-                    borderColor = borderColor,
-                    roadMinorColor = roadMinorColor,
-                    roadMajorColor = roadMajorColor,
-                    labelCityColor = labelCityColor,
-                    labelCountryColor = labelCountryColor,
-                    labelWaterColor = labelWaterColor,
-                    isGreek = isGreek,
-                    isModernStyle = isModernMapStyle,
-                    isM3ExpressiveStyle = isM3ExpressiveMap,
-                    isDark = isDark,
-                    isOled = isOled,
-                    m3PrimaryColor = m3Primary
-                )
-            }
-            if (showPinsOverlay && spots.isNotEmpty()) {
-                with(GooglePhotosHeatmapRenderer) {
-                    drawCachedHeatmapAtOffset(localLeftPx, localTopPx)
-                }
-            }
-        }
-    }
-
-    @Composable
-    fun androidx.compose.foundation.layout.BoxScope.MapButton3dHueAndLensBackdrop(
-        lensBuffer: MapLensButtonBuffer,
-        isCapsule: Boolean,
-        showOutline: Boolean = true,
-        blurRadiusDp: Float = 0f,
-        morphTick: Float = 0f
-    ) {
-        if (!isMapButtons3dHue) return
-        if (isMapButtonsLensWarp) {
-            if (useHardwareLensShader) {
-                Canvas(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .onGloballyPositioned { coords ->
-                            lensBuffer.buttonRootOffset = coords.positionInRoot()
-                        }
-                        .graphicsLayer {
-                            clip = true
-                            shape = RectangleShape
-                            if (size.width > 1f && size.height > 1f && morphTick.isFinite()) {
-                                val useLiquidGlass = isMapButtonsLiquidGlass
-                                val useEdgeScoop = isMapButtonsEdgeScoop && !useLiquidGlass
-                                val minHalf = min(size.width, size.height) * 0.5f
-                                val marginPx = if (useEdgeScoop) {
-                                    (minHalf * if (isCapsule) 1.22f else 1.12f).coerceAtLeast(2f)
-                                } else {
-                                    0f
-                                }
-                                val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
-                                val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
-                                val mapW = mapCanvasSizePx.width.coerceAtLeast(size.width)
-                                val mapH = mapCanvasSizePx.height.coerceAtLeast(size.height)
-                                val validMinX = (-localLeftPx + 1.5f).coerceAtMost(size.width * 0.5f)
-                                val validMinY = (-localTopPx + 1.5f).coerceAtMost(size.height * 0.5f)
-                                val validMaxX = (mapW - localLeftPx - 1.5f).coerceAtLeast(validMinX + 1f)
-                                val validMaxY = (mapH - localTopPx - 1.5f).coerceAtLeast(validMinY + 1f)
-                                // Crystal-clear unblurred interior by default; light glass blur where text readability helps
-                                val rawBlurPx = if (blurRadiusDp > 0f) {
-                                    blurRadiusDp.dp.toPx().coerceIn(2.5f, 8.5f)
-                                } else {
-                                    0f
-                                }
-                                val blurPx = when {
-                                    rawBlurPx <= 0f -> 0f
-                                    useLiquidGlass -> (rawBlurPx * 0.80f).coerceIn(2.0f, 6.5f)
-                                    useEdgeScoop -> (rawBlurPx * 0.78f).coerceIn(2.0f, 7.5f)
-                                    else -> rawBlurPx
-                                }
-                                renderEffect = lensBuffer.getOrCreateHardwareLensEffect(
-                                    widthPx = size.width,
-                                    heightPx = size.height,
-                                    blurRadiusPx = blurPx,
-                                    isDark = isDark,
-                                    edgeScoop = useEdgeScoop,
-                                    liquidGlass = useLiquidGlass,
-                                    isCapsule = isCapsule,
-                                    marginPx = marginPx,
-                                    validMinX = validMinX,
-                                    validMinY = validMinY,
-                                    validMaxX = validMaxX,
-                                    validMaxY = validMaxY
-                                )
-                            }
-                        }
-                ) {
-                    // Read map & morph snapshot states so this lens layer updates with camera/tile changes
-                    val drawLat = centerLatState.doubleValue
-                    val drawLng = centerLngState.doubleValue
-                    val drawZoom = zoomState.floatValue
-                    val gen = tileLoadGenerationState.intValue
-                    val drawMapCy = mapCenterYState.floatValue
-                    if (gen >= -1 && drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawMapCy.isFinite() && morphTick.isFinite()) {
-                        if (mapGraphicsLayer.size.width > 0 && mapGraphicsLayer.size.height > 0) {
-                            val localLeftPx = lensBuffer.buttonRootOffset.x - mapCanvasRootOffset.x
-                            val localTopPx = lensBuffer.buttonRootOffset.y - mapCanvasRootOffset.y
-                            val useEdgeScoop = isMapButtonsEdgeScoop && !isMapButtonsLiquidGlass
-                            val minHalf = min(size.width, size.height) * 0.5f
-                            val marginPx = if (useEdgeScoop) {
-                                (minHalf * if (isCapsule) 1.22f else 1.12f).coerceAtLeast(2f)
-                            } else {
-                                0f
-                            }
-                            clipRect(0f, 0f, size.width, size.height) {
-                                if (marginPx > 0.5f) {
-                                    drawRect(color = waterColor)
-                                    val sx = size.width / (size.width + 2f * marginPx)
-                                    val sy = size.height / (size.height + 2f * marginPx)
-                                    withTransform({
-                                        scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
-                                        translate(left = marginPx - localLeftPx, top = marginPx - localTopPx)
-                                    }) {
-                                        drawLayer(mapGraphicsLayer)
-                                    }
-                                } else {
-                                    translate(left = -localLeftPx, top = -localTopPx) {
-                                        drawLayer(mapGraphicsLayer)
-                                    }
-                                }
-                            }
-                        } else {
-                            drawRect(color = waterColor)
-                        }
-                    }
-                }
-            } else {
-                Canvas(
-                    modifier = Modifier
-                        .matchParentSize()
-                        .onGloballyPositioned { coords ->
-                            lensBuffer.buttonRootOffset = coords.positionInRoot()
-                        }
-                ) {
-                    drawMapButtonLegacyLensMesh(lensBuffer)
-                }
-            }
-        }
-        Canvas(modifier = Modifier.matchParentSize()) {
-            drawMapButton3dHueOverlay(
-                isCapsule = isCapsule,
-                useLensWarp = isMapButtonsLensWarp,
-                showOutline = showOutline
-            )
-        }
-    }
+    // Real-time AGSL Snell's Law Liquid Glass capture layer (API 33+):
+    // Recorded cleanly in Modifier.drawWithContent (zero DrawScope state mutations, zero in-place shader uniform races).
+    val useLiquidGlassShader = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+        isMapButtons3dHue && (isMapButtonsLensWarp || isMapButtonsLiquidGlass)
+    val mapGraphicsLayer = rememberGraphicsLayer()
 
     // Smooth 120fps camera flight helper with scale-integrated Mercator trajectory & parabolic zoom arc
     fun animateCameraTo(
@@ -1040,14 +795,19 @@ fun HistoryHeatmapMapScreen(
     DisposableEffect(lifecycleOwner) {
         MapTileEngine.onMapOpened()
         HighZoomVectorEngine.onMapOpened()
+        var wasStopped = false
         val observer = LifecycleEventObserver { _, event ->
             when (event) {
                 Lifecycle.Event.ON_START, Lifecycle.Event.ON_RESUME -> {
-                    MapTileEngine.onMapOpened()
-                    HighZoomVectorEngine.onMapOpened()
-                    resumeGenerationState.intValue++
+                    if (wasStopped) {
+                        wasStopped = false
+                        MapTileEngine.onMapOpened()
+                        HighZoomVectorEngine.onMapOpened()
+                        resumeGenerationState.intValue++
+                    }
                 }
                 Lifecycle.Event.ON_STOP -> {
+                    wasStopped = true
                     MapTileEngine.onMapClosed(appInBackground = true)
                 }
                 else -> {}
@@ -1057,6 +817,7 @@ fun HistoryHeatmapMapScreen(
         onDispose {
             lifecycleOwner.lifecycle.removeObserver(observer)
             MapTileEngine.onMapClosed(appInBackground = false)
+            HighZoomVectorEngine.onMapClosed()
         }
     }
 
@@ -1093,8 +854,10 @@ fun HistoryHeatmapMapScreen(
         val visibleMapHeightPx = (screenHeightPx - with(density) { sheetHeight.toPx() }).coerceAtLeast(120f)
         val mapCenterX = screenWidthPx / 2f
         val mapCenterY = visibleMapHeightPx / 2f
-        visibleMapHeightPxState.floatValue = visibleMapHeightPx
-        mapCenterYState.floatValue = mapCenterY
+        SideEffect {
+            visibleMapHeightPxState.floatValue = visibleMapHeightPx
+            mapCenterYState.floatValue = mapCenterY
+        }
         val currentMapCenterX by rememberUpdatedState(mapCenterX)
         val currentMapCenterY by rememberUpdatedState(mapCenterY)
 
@@ -1161,6 +924,7 @@ fun HistoryHeatmapMapScreen(
             resumeGenerationState.intValue,
             isModernMapStyle,
             isM3ExpressiveMap,
+            isExpressiveMaps,
             isDark,
             isOled,
             m3Primary,
@@ -1186,6 +950,7 @@ fun HistoryHeatmapMapScreen(
             if (MapTileEngine.updateStyleConfig(
                     isModern = isModernMapStyle,
                     isM3Expressive = isM3ExpressiveMap,
+                    isExpressiveMaps = isExpressiveMaps,
                     isDark = isDark,
                     isOled = isOled,
                     primaryRgb = primaryRgb,
@@ -1258,10 +1023,38 @@ fun HistoryHeatmapMapScreen(
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
+                .drawWithContent {
+                    val w = size.width
+                    val h = size.height
+                    if (useLiquidGlassShader &&
+                        !mapGraphicsLayer.isReleased &&
+                        w >= 1f && h >= 1f && w.isFinite() && h.isFinite()
+                    ) {
+                        val layerSize = IntSize(
+                            w.roundToInt().coerceAtLeast(1),
+                            h.roundToInt().coerceAtLeast(1)
+                        )
+                        try {
+                            mapGraphicsLayer.record(size = layerSize) {
+                                this@drawWithContent.drawContent()
+                            }
+                            drawLayer(mapGraphicsLayer)
+                        } catch (_: Throwable) {
+                            drawContent()
+                        }
+                    } else {
+                        drawContent()
+                    }
+                }
                 .onGloballyPositioned { coords ->
-                    mapCanvasRootOffset = coords.positionInRoot()
-                    if (coords.size.width > 0 && coords.size.height > 0) {
-                        mapCanvasSizePx = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                    if (coords.isAttached) {
+                        val pos = coords.positionInRoot()
+                        if (pos.x.isFinite() && pos.y.isFinite()) {
+                            mapCanvasRootOffset = pos
+                        }
+                        if (coords.size.width > 0 && coords.size.height > 0) {
+                            mapCanvasSizePx = Size(coords.size.width.toFloat(), coords.size.height.toFloat())
+                        }
                     }
                 }
                 .pointerInput(Unit) {
@@ -1599,6 +1392,12 @@ fun HistoryHeatmapMapScreen(
             val drawLng = centerLngState.doubleValue
             val drawZoom = zoomState.floatValue
             val gen = tileLoadGenerationState.intValue
+            if (!drawLat.isFinite() || !drawLng.isFinite() || !drawZoom.isFinite() ||
+                !size.width.isFinite() || !size.height.isFinite() ||
+                size.width < 1f || size.height < 1f
+            ) {
+                return@Canvas
+            }
 
             fun DrawScope.drawAllMapContent() {
                 if (gen >= 0) {
@@ -1606,64 +1405,91 @@ fun HistoryHeatmapMapScreen(
                 }
 
                 // 1. Real Slippy Map Raster Tiles (512x512 Edge-Directed Super-Resolution & Smooth Anti-Aliased Dark Theme)
-                val drewRealTiles = drawSlippyMapTiles(
-                    tileCache = MapTileEngine.memoryCache,
-                    centerLat = drawLat,
-                    centerLng = drawLng,
-                    zoom = drawZoom,
-                    viewportCenterX = mapCenterX,
-                    viewportCenterY = mapCenterY
-                )
-
-                // 2. Infinite-Resolution Vector HD Street/Building/POI Overlay when zoomed in (zoom >= 11.8f)
-                val drewVectorHd = with(HighZoomVectorEngine) {
-                    drawVectorHdOverlay(
+                val drewRealTiles = try {
+                    drawSlippyMapTiles(
+                        tileCache = MapTileEngine.memoryCache,
                         centerLat = drawLat,
                         centerLng = drawLng,
                         zoom = drawZoom,
                         viewportCenterX = mapCenterX,
-                        viewportCenterY = mapCenterY,
-                        isGreek = isGreek,
-                        isModernStyle = isModernMapStyle,
-                        isM3ExpressiveStyle = isM3ExpressiveMap,
-                        isDark = isDark,
-                        isOled = isOled,
-                        m3PrimaryColor = m3Primary,
-                        m3SecondaryColor = m3Secondary,
-                        m3TertiaryColor = m3Tertiary,
-                        m3SurfaceContainerColor = m3SurfaceContainer
+                        viewportCenterY = mapCenterY
                     )
+                } catch (_: Throwable) {
+                    false
+                }
+
+                // 2. Infinite-Resolution Vector HD Street/Building/POI Overlay when zoomed in (zoom >= 11.8f)
+                val drewVectorHd = try {
+                    with(HighZoomVectorEngine) {
+                        drawVectorHdOverlay(
+                            centerLat = drawLat,
+                            centerLng = drawLng,
+                            zoom = drawZoom,
+                            viewportCenterX = mapCenterX,
+                            viewportCenterY = mapCenterY,
+                            isGreek = isGreek,
+                            isModernStyle = isModernMapStyle,
+                            isM3ExpressiveStyle = isM3ExpressiveMap,
+                            isExpressiveMaps = isExpressiveMaps,
+                            isDark = isDark,
+                            isOled = isOled,
+                            m3PrimaryColor = m3Primary,
+                            m3SecondaryColor = m3Secondary,
+                            m3TertiaryColor = m3Tertiary,
+                            m3SurfaceContainerColor = m3SurfaceContainer
+                        )
+                    }
+                } catch (_: Throwable) {
+                    false
+                }
+
+                // 2B. Expressive Maps Illustrated 3D Landmarks, Sea Wave Ripples & Warm Amber POI Accents
+                if (isExpressiveMaps) {
+                    try {
+                        with(com.example.ui.components.ExpressiveMapArtworkLayer) {
+                            drawExpressiveArtworkOverlay(
+                                centerLat = drawLat,
+                                centerLng = drawLng,
+                                zoom = drawZoom,
+                                viewportCenterX = mapCenterX,
+                                viewportCenterY = mapCenterY,
+                                isGreek = isGreek
+                            )
+                        }
+                    } catch (_: Throwable) {}
                 }
 
                 // 3. Offline Vector Fallback (only rendered if no real map tiles or vector HD cells are available offline)
                 if (!drewRealTiles && !drewVectorHd) {
-                    drawOfflineVectorBasemap(
-                        centerLat = drawLat,
-                        centerLng = drawLng,
-                        zoom = drawZoom,
-                        viewportCenterX = mapCenterX,
-                        viewportCenterY = mapCenterY,
-                        landColor = landColor,
-                        borderColor = borderColor,
-                        roadMinorColor = roadMinorColor,
-                        roadMajorColor = roadMajorColor,
-                        labelCityColor = labelCityColor,
-                        labelCountryColor = labelCountryColor,
-                        labelWaterColor = labelWaterColor,
-                        isGreek = isGreek,
-                        isModernStyle = isModernMapStyle,
-                        isM3ExpressiveStyle = isM3ExpressiveMap,
-                        isDark = isDark,
-                        isOled = isOled,
-                        m3PrimaryColor = m3Primary
-                    )
+                    try {
+                        drawOfflineVectorBasemap(
+                            centerLat = drawLat,
+                            centerLng = drawLng,
+                            zoom = drawZoom,
+                            viewportCenterX = mapCenterX,
+                            viewportCenterY = mapCenterY,
+                            landColor = landColor,
+                            borderColor = borderColor,
+                            roadMinorColor = roadMinorColor,
+                            roadMajorColor = roadMajorColor,
+                            labelCityColor = labelCityColor,
+                            labelCountryColor = labelCountryColor,
+                            labelWaterColor = labelWaterColor,
+                            isGreek = isGreek,
+                            isModernStyle = isModernMapStyle,
+                            isM3ExpressiveStyle = isM3ExpressiveMap,
+                            isDark = isDark,
+                            isOled = isOled,
+                            m3PrimaryColor = m3Primary
+                        )
+                    } catch (_: Throwable) {}
                 }
 
                 // 4. Current User GPS Dot (subtle blue/white beacon if available; hidden during active nav so chevron puck leads)
                 val showRawGpsDot = currentNavPhase != com.example.navigation.InAppNavigationPhase.NAVIGATING &&
                     currentNavPhase != com.example.navigation.InAppNavigationPhase.ARRIVED
                 if (showRawGpsDot) {
-                    currentLocation?.let { loc ->
+                    currentLocation?.takeIf { it.latitude.isFinite() && it.longitude.isFinite() }?.let { loc ->
                         val userPt = latLngToScreenPx(
                             lat = loc.latitude,
                             lng = loc.longitude,
@@ -1673,7 +1499,9 @@ fun HistoryHeatmapMapScreen(
                             viewportCenterX = mapCenterX,
                             viewportCenterY = mapCenterY
                         )
-                        if (userPt.x in -40f..(size.width + 40f) && userPt.y in -40f..(size.height + 40f)) {
+                        if (userPt.x.isFinite() && userPt.y.isFinite() &&
+                            userPt.x in -40f..(size.width + 40f) && userPt.y in -40f..(size.height + 40f)
+                        ) {
                             drawCircle(
                                 color = Color(0xFF4285F4).copy(alpha = 0.28f),
                                 radius = 18.dp.toPx(),
@@ -1695,34 +1523,23 @@ fun HistoryHeatmapMapScreen(
 
                 // 5. Dynamic Google Photos Purple-Dot & Rainbow Metaball Heatmap Layer
                 if (showPinsOverlay && spots.isNotEmpty()) {
-                    with(GooglePhotosHeatmapRenderer) {
-                        drawDynamicSpotsHeatmap(
-                            spots = spots,
-                            centerLat = drawLat,
-                            centerLng = drawLng,
-                            zoom = drawZoom,
-                            viewportCenterX = mapCenterX,
-                            viewportCenterY = mapCenterY
-                        )
-                    }
+                    try {
+                        with(GooglePhotosHeatmapRenderer) {
+                            drawDynamicSpotsHeatmap(
+                                spots = spots,
+                                centerLat = drawLat,
+                                centerLng = drawLng,
+                                zoom = drawZoom,
+                                viewportCenterX = mapCenterX,
+                                viewportCenterY = mapCenterY
+                            )
+                        }
+                    } catch (_: Throwable) {}
                 }
 
             }
 
-            if (isMapButtons3dHue && isMapButtonsLensWarp && useHardwareLensShader) {
-                val layerW = size.width.roundToInt().coerceAtLeast(1)
-                val layerH = size.height.roundToInt().coerceAtLeast(1)
-                mapGraphicsLayer.record(
-                    density = this,
-                    layoutDirection = layoutDirection,
-                    size = IntSize(layerW, layerH)
-                ) {
-                    drawAllMapContent()
-                }
-                drawLayer(mapGraphicsLayer)
-            } else {
-                drawAllMapContent()
-            }
+            drawAllMapContent()
 
             // 6. Ground resolution scale bar is rendered below as a dynamically animated pill overlay
         }
@@ -1806,7 +1623,8 @@ fun HistoryHeatmapMapScreen(
             zoomState = zoomState,
             viewportCenterX = mapCenterX,
             viewportCenterY = mapCenterY,
-            isDark = isDark
+            isDark = isDark,
+            isExpressiveMaps = isExpressiveMaps
         )
 
         // UNIFIED LIQUID-GLASS TOP CONTROLS WITH CELL-DIVISION (MITOSIS) & MORPHING CHOREOGRAPHY
@@ -2253,6 +2071,11 @@ fun HistoryHeatmapMapScreen(
                 .statusBarsPadding()
                 .height(140.dp)
         ) {
+            val topPillPVal = topPillAnim.value.coerceIn(0f, 1f)
+            val isDotMitosisLive = useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null && (
+                ((topPillStage == TopPillLiquidStage.OPENING_MENU || topPillStage == TopPillLiquidStage.CLOSING_MENU) && topPillPVal in 0.01f..0.44f) ||
+                (topPillStage == TopPillLiquidStage.MERGING_FROM_PICKER && topPillPVal in 0.44f..0.98f)
+            )
             if (topPillStage != TopPillLiquidStage.CLOSED) {
                 SubcomposeLayout(
                     modifier = Modifier.fillMaxSize()
@@ -2453,16 +2276,55 @@ fun HistoryHeatmapMapScreen(
 
                     val bridgePlaceable = if (showMitosisBridge && pillAlpha > 0.02f) {
                         subcompose("liquid_mitosis_bridge") {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawLiquidMitosisBridge(
-                                    c1 = Offset(dotCenterX, dotCenterY),
-                                    r1 = dotRadiusPx * 0.96f,
-                                    c2 = Offset(curCenterX, curCenterY),
-                                    r2 = bridgeCircle2Radius * 0.96f,
-                                    isDark = isDark,
-                                    alphaScale = pillAlpha,
-                                    outPath = mitosisBridgePath
-                                )
+                            if (useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null) {
+                                Box(modifier = Modifier.fillMaxSize()) {
+                                    val dotGlassHost = remember(
+                                        useLiquidGlassShader,
+                                        mapGraphicsLayer,
+                                        mapCanvasRootOffset,
+                                        isDark,
+                                        isOled,
+                                        btn3dMidTone,
+                                        btn3dHighlightCore
+                                    ) {
+                                        ExpressiveLiquidGlassHost(
+                                            isEnabled = true,
+                                            mapGraphicsLayer = mapGraphicsLayer,
+                                            mapCanvasRootOffset = mapCanvasRootOffset,
+                                            centerLatState = centerLatState,
+                                            centerLngState = centerLngState,
+                                            zoomState = zoomState,
+                                            tileLoadGenerationState = tileLoadGenerationState,
+                                            isDark = isDark,
+                                            isOled = isOled,
+                                            accentTint = btn3dMidTone,
+                                            highlightTint = btn3dHighlightCore
+                                        )
+                                    }
+                                    val bridgeSmoothK = dotRadiusPx * 1.25f * pillAlpha
+                                    val budRadius = (bridgeCircle2Radius * 0.96f * pillAlpha).coerceAtLeast(1f)
+                                    ExpressiveMetaballLiquidGlass(
+                                        glassHost = dotGlassHost,
+                                        glassTint = Color.Transparent,
+                                        liveTintAlpha = 0f,
+                                        smoothK = bridgeSmoothK,
+                                        c0x = dotCenterX, c0y = dotCenterY, hw0 = dotRadiusPx * 0.96f, hh0 = dotRadiusPx * 0.96f, r0 = dotRadiusPx * 0.96f,
+                                        c1x = curCenterX, c1y = curCenterY, hw1 = budRadius, hh1 = budRadius, r1 = budRadius,
+                                        layerAlpha = 1f
+                                    )
+                                }
+                            } else {
+                                Canvas(modifier = Modifier.fillMaxSize()) {
+                                    drawLiquidMitosisBridge(
+                                        c1 = Offset(dotCenterX, dotCenterY),
+                                        r1 = dotRadiusPx * 0.96f,
+                                        c2 = Offset(curCenterX, curCenterY),
+                                        r2 = bridgeCircle2Radius * 0.96f,
+                                        isDark = isDark,
+                                        alphaScale = pillAlpha,
+                                        outPath = mitosisBridgePath
+                                    )
+                                }
                             }
                         }.first().measure(Constraints.fixed(totalW, totalH))
                     } else {
@@ -2493,7 +2355,7 @@ fun HistoryHeatmapMapScreen(
                             enabled = isClickableMenu || isClickablePicker,
                             shape = CircleShape,
                             color = if (isMapButtons3dHue) Color.Transparent else menuBgColor,
-                            shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 5.dp,
+                            shadowElevation = if (isMapButtons3dHue && (isMapButtonsLensWarp || isMapButtonsLiquidGlass)) 0.dp else 5.dp,
                             modifier = Modifier
                                 .size(
                                     width = with(density) { curWInt.toDp() },
@@ -2507,12 +2369,25 @@ fun HistoryHeatmapMapScreen(
                                 .testTag(pillTestTag)
                         ) {
                             Box(contentAlignment = Alignment.Center) {
-                                MapButton3dHueAndLensBackdrop(
-                                    lensBuffer = moreMenuLensBuffer,
+                                val useLiveMetaballBridge = showMitosisBridge && pillAlpha > 0.02f &&
+                                    useLiquidGlassShader && isMapButtons3dHue && mapGraphicsLayer != null
+                                MapButtonGlassBackdrop(
+                                    isEnabled = isMapButtons3dHue && !useLiveMetaballBridge,
+                                    isGlassMode = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
+                                    useLiveLiquidGlass = useLiquidGlassShader,
+                                    mapGraphicsLayer = mapGraphicsLayer,
+                                    mapCanvasRootOffset = mapCanvasRootOffset,
+                                    centerLatState = centerLatState,
+                                    centerLngState = centerLngState,
+                                    zoomState = zoomState,
+                                    tileLoadGenerationState = tileLoadGenerationState,
                                     isCapsule = true,
-                                    showOutline = false,
-                                    blurRadiusDp = 0f,
-                                    morphTick = activeMorphTick
+                                    isDark = isDark,
+                                    isOled = isOled,
+                                    highlightCore = btn3dHighlightCore,
+                                    midTone = btn3dMidTone,
+                                    shadowCrescent = btn3dShadowCrescent,
+                                    rimBounce = btn3dRimBounce
                                 )
 
                                 // "Add a spot to the map" content layer
@@ -2603,24 +2478,65 @@ fun HistoryHeatmapMapScreen(
                 }
             }
 
-            // Left Circular Back Button
+            // Left Circular Back Button with video-matched tall elastic stretch & corner morph
+            val backInteraction = remember { MutableInteractionSource() }
+            val isBackPressed by backInteraction.collectIsPressedAsState()
+            val backScaleX by animateFloatAsState(
+                targetValue = if (isBackPressed) 0.98f else 1f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+                label = "map_back_sx"
+            )
+            val backScaleY by animateFloatAsState(
+                targetValue = if (isBackPressed) 1.12f else 1f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+                label = "map_back_sy"
+            )
+            val backCorner by animateDpAsState(
+                targetValue = if (isBackPressed) 11.dp else 24.dp,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
+                label = "map_back_corner"
+            )
+            val backShape = RoundedCornerShape(backCorner)
             Surface(
                 onClick = onBack,
-                shape = CircleShape,
+                interactionSource = backInteraction,
+                shape = backShape,
                 color = activeControlBgColor,
-                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
+                shadowElevation = if (isMapButtons3dHue && (isMapButtonsLensWarp || isMapButtonsLiquidGlass)) 0.dp else 4.dp,
                 modifier = Modifier
                     .align(Alignment.TopStart)
                     .padding(start = 16.dp, top = 12.dp)
                     .size(48.dp)
+                    .graphicsLayer {
+                        scaleX = backScaleX
+                        scaleY = backScaleY
+                    }
                     .then(
                         if (isMapButtons3dHue) Modifier
-                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                        else Modifier.border(1.dp, activeControlBorderColor, backShape)
                     )
                     .testTag("history_map_back_btn")
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    MapButton3dHueAndLensBackdrop(backBtnLensBuffer, isCapsule = false, showOutline = false)
+                    MapButtonGlassBackdrop(
+                        isEnabled = isMapButtons3dHue,
+                        isGlassMode = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
+                        useLiveLiquidGlass = useLiquidGlassShader,
+                        mapGraphicsLayer = mapGraphicsLayer,
+                        mapCanvasRootOffset = mapCanvasRootOffset,
+                        centerLatState = centerLatState,
+                        centerLngState = centerLngState,
+                        zoomState = zoomState,
+                        tileLoadGenerationState = tileLoadGenerationState,
+                        isCapsule = false,
+                        isDark = isDark,
+                        isOled = isOled,
+                        highlightCore = btn3dHighlightCore,
+                        midTone = btn3dMidTone,
+                        shadowCrescent = btn3dShadowCrescent,
+                        rimBounce = btn3dRimBounce,
+                        cornerRadiusDp = backCorner
+                    )
                     Icon(
                         imageVector = Icons.AutoMirrored.Filled.ArrowBack,
                         contentDescription = "Back",
@@ -2630,7 +2546,25 @@ fun HistoryHeatmapMapScreen(
                 }
             }
 
-            // Right Circular 3-Dot Menu Button (cell-division origin & merge target)
+            // Right Circular 3-Dot Menu Button (cell-division origin & merge target + tall elastic press morph)
+            val dotInteraction = remember { MutableInteractionSource() }
+            val isDotPressed by dotInteraction.collectIsPressedAsState()
+            val dotPressScaleX by animateFloatAsState(
+                targetValue = if (isDotPressed) 0.98f else 1f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+                label = "map_dot_press_sx"
+            )
+            val dotPressScaleY by animateFloatAsState(
+                targetValue = if (isDotPressed) 1.12f else 1f,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+                label = "map_dot_press_sy"
+            )
+            val dotCorner by animateDpAsState(
+                targetValue = if (isDotPressed) 11.dp else 24.dp,
+                animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
+                label = "map_dot_corner"
+            )
+            val dotShape = RoundedCornerShape(dotCorner)
             Surface(
                 onClick = {
                     com.example.util.HapticHelper.performFloorButtonClick(context)
@@ -2644,25 +2578,44 @@ fun HistoryHeatmapMapScreen(
                         TopPillLiquidStage.MERGING_FROM_PICKER -> openDotMenuWithMitosis()
                     }
                 },
-                shape = CircleShape,
+                interactionSource = dotInteraction,
+                shape = dotShape,
                 color = activeControlBgColor,
-                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
+                shadowElevation = if (isMapButtons3dHue && (isMapButtonsLensWarp || isMapButtonsLiquidGlass)) 0.dp else 4.dp,
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(end = 16.dp, top = 12.dp)
                     .size(48.dp)
                     .graphicsLayer {
-                        scaleX = dotBtnScaleX
-                        scaleY = dotBtnScaleY
+                        scaleX = dotBtnScaleX * dotPressScaleX
+                        scaleY = dotBtnScaleY * dotPressScaleY
                     }
                     .then(
                         if (isMapButtons3dHue) Modifier
-                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                        else Modifier.border(1.dp, activeControlBorderColor, dotShape)
                     )
                     .testTag("history_map_more_btn")
             ) {
                 Box(contentAlignment = Alignment.Center) {
-                    MapButton3dHueAndLensBackdrop(moreBtnLensBuffer, isCapsule = false, showOutline = false)
+                    MapButtonGlassBackdrop(
+                        isEnabled = isMapButtons3dHue && !isDotMitosisLive,
+                        isGlassMode = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
+                        useLiveLiquidGlass = useLiquidGlassShader,
+                        mapGraphicsLayer = mapGraphicsLayer,
+                        mapCanvasRootOffset = mapCanvasRootOffset,
+                        centerLatState = centerLatState,
+                        centerLngState = centerLngState,
+                        zoomState = zoomState,
+                        tileLoadGenerationState = tileLoadGenerationState,
+                        isCapsule = false,
+                        isDark = isDark,
+                        isOled = isOled,
+                        highlightCore = btn3dHighlightCore,
+                        midTone = btn3dMidTone,
+                        shadowCrescent = btn3dShadowCrescent,
+                        rimBounce = btn3dRimBounce,
+                        cornerRadiusDp = dotCorner
+                    )
                     Icon(
                         imageVector = Icons.Default.MoreVert,
                         contentDescription = "More options",
@@ -2676,6 +2629,24 @@ fun HistoryHeatmapMapScreen(
         // FLOATING GPS RECENTER / FIT BUTTON (Bottom-Right just above the Bottom Sheet)
         val myLocationSpinAnim = remember { Animatable(0f) }
         val myLocationScaleAnim = remember { Animatable(1f) }
+        val myLocInteraction = remember { MutableInteractionSource() }
+        val isMyLocPressed by myLocInteraction.collectIsPressedAsState()
+        val myLocPressScaleX by animateFloatAsState(
+            targetValue = if (isMyLocPressed) 0.98f else 1f,
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+            label = "map_myloc_press_sx"
+        )
+        val myLocPressScaleY by animateFloatAsState(
+            targetValue = if (isMyLocPressed) 1.12f else 1f,
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = 320f),
+            label = "map_myloc_press_sy"
+        )
+        val myLocCorner by animateDpAsState(
+            targetValue = if (isMyLocPressed) 11.dp else 25.dp,
+            animationSpec = spring(dampingRatio = 0.50f, stiffness = 330f),
+            label = "map_myloc_corner"
+        )
+        val myLocShape = RoundedCornerShape(myLocCorner)
         val showFloatingMapChrome = navPhase == com.example.navigation.InAppNavigationPhase.IDLE &&
             (selectedSpot == null || pickerModeActive)
         if (showFloatingMapChrome) Surface(
@@ -2725,21 +2696,44 @@ fun HistoryHeatmapMapScreen(
                     animateCameraTo(cam.first, cam.second, cam.third, isMyLocationFlight = true)
                 }
             },
-            shape = CircleShape,
+            interactionSource = myLocInteraction,
+            shape = myLocShape,
             color = activeControlBgColor,
-            shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 6.dp,
+            shadowElevation = if (isMapButtons3dHue && (isMapButtonsLensWarp || isMapButtonsLiquidGlass)) 0.dp else 6.dp,
             modifier = Modifier
                 .align(Alignment.BottomEnd)
                 .padding(end = 18.dp, bottom = sheetHeight + 18.dp)
                 .size(50.dp)
+                .graphicsLayer {
+                    scaleX = myLocPressScaleX
+                    scaleY = myLocPressScaleY
+                }
                 .then(
                     if (isMapButtons3dHue) Modifier
-                    else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+                    else Modifier.border(1.dp, activeControlBorderColor, myLocShape)
                 )
                 .testTag("history_map_my_location_btn")
         ) {
             Box(contentAlignment = Alignment.Center) {
-                MapButton3dHueAndLensBackdrop(myLocBtnLensBuffer, isCapsule = false, showOutline = false)
+                MapButtonGlassBackdrop(
+                    isEnabled = isMapButtons3dHue,
+                    isGlassMode = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
+                    useLiveLiquidGlass = useLiquidGlassShader,
+                    mapGraphicsLayer = mapGraphicsLayer,
+                    mapCanvasRootOffset = mapCanvasRootOffset,
+                    centerLatState = centerLatState,
+                    centerLngState = centerLngState,
+                    zoomState = zoomState,
+                    tileLoadGenerationState = tileLoadGenerationState,
+                    isCapsule = false,
+                    isDark = isDark,
+                    isOled = isOled,
+                    highlightCore = btn3dHighlightCore,
+                    midTone = btn3dMidTone,
+                    shadowCrescent = btn3dShadowCrescent,
+                    rimBounce = btn3dRimBounce,
+                    cornerRadiusDp = myLocCorner
+                )
                 Icon(
                     imageVector = Icons.Default.MyLocation,
                     contentDescription = "My Location",
@@ -2757,119 +2751,28 @@ fun HistoryHeatmapMapScreen(
         }
 
         // FLOATING DYNAMICALLY ANIMATED METRIC HEIGHT / SCALE PILL (bottom-left above sheet)
-        @Composable
-        fun MapScaleBarGlassOverlay() {
-            val scaleLat = centerLatState.doubleValue
-            val scaleZoom = zoomState.floatValue
-            val maxBarPx = with(density) { 110.dp.toPx() }
-            val minBarPx = with(density) { 28.dp.toPx() }
-            val metersPerPixel = (156543.03392 * cos(Math.toRadians(scaleLat)) / 2.0.pow(scaleZoom.toDouble()))
-                .coerceAtLeast(0.005)
-            val maxMeters = metersPerPixel * maxBarPx
-            val niceSteps = doubleArrayOf(
-                1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0,
-                1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0, 500000.0
-            )
-            var chosenMeters = niceSteps.first()
-            for (step in niceSteps) {
-                if (step <= maxMeters) {
-                    chosenMeters = step
-                } else {
-                    break
-                }
-            }
-            val barPx = (chosenMeters / metersPerPixel).toFloat().coerceIn(minBarPx, maxBarPx)
-            val label = if (chosenMeters >= 1000.0) {
-                "${(chosenMeters / 1000.0).toInt()} km"
-            } else {
-                "${chosenMeters.toInt()} m"
-            }
-            val targetPillWidthDp = with(density) { (barPx + 22.dp.toPx()).toDp() }
-            val animatedPillWidthDp by animateDpAsState(
-                targetValue = targetPillWidthDp,
-                animationSpec = androidx.compose.animation.core.spring(
-                    dampingRatio = 0.78f,
-                    stiffness = 175f
-                ),
-                label = "scale_bar_pill_width"
-            )
-            val barTint = activeControlIconColor
-            val barTextArgb = android.graphics.Color.argb(
-                (barTint.alpha * 255).toInt().coerceIn(0, 255),
-                (barTint.red * 255).toInt().coerceIn(0, 255),
-                (barTint.green * 255).toInt().coerceIn(0, 255),
-                (barTint.blue * 255).toInt().coerceIn(0, 255)
-            )
-            val pillSurfaceColor = if (isMapButtons3dHue) {
-                Color.Transparent
-            } else {
-                controlBgColor.copy(alpha = 0.90f)
-            }
-
-            Surface(
-                shape = CircleShape,
-                color = pillSurfaceColor,
-                shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
-                modifier = Modifier
-                    .align(Alignment.BottomStart)
-                    .padding(start = 10.dp, bottom = sheetHeight + 13.dp)
-                    .width(animatedPillWidthDp)
-                    .height(28.dp)
-                    .then(
-                        if (isMapButtons3dHue) Modifier
-                        else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
-                    )
-                    .testTag("history_map_scale_bar_pill")
-            ) {
-                Box(contentAlignment = Alignment.Center) {
-                    MapButton3dHueAndLensBackdrop(
-                        lensBuffer = scaleBarLensBuffer,
-                        isCapsule = true,
-                        showOutline = false,
-                        blurRadiusDp = 0f
-                    )
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val padX = 11.dp.toPx()
-                        val lineY = size.height - 6.dp.toPx()
-                        val tickH = 4.5.dp.toPx()
-                        val strokeW = 1.6.dp.toPx()
-                        val endX = (size.width - padX).coerceAtLeast(padX + 12.dp.toPx())
-
-                        drawLine(
-                            color = barTint,
-                            start = Offset(padX, lineY),
-                            end = Offset(endX, lineY),
-                            strokeWidth = strokeW,
-                            cap = StrokeCap.Round
-                        )
-                        drawLine(
-                            color = barTint,
-                            start = Offset(padX, lineY - tickH),
-                            end = Offset(padX, lineY),
-                            strokeWidth = strokeW,
-                            cap = StrokeCap.Round
-                        )
-                        drawLine(
-                            color = barTint,
-                            start = Offset(endX, lineY - tickH),
-                            end = Offset(endX, lineY),
-                            strokeWidth = strokeW,
-                            cap = StrokeCap.Round
-                        )
-                        scaleBarTextPaint.textSize = 10.sp.toPx()
-                        scaleBarTextPaint.color = barTextArgb
-                        drawContext.canvas.nativeCanvas.drawText(
-                            label,
-                            padX + 3.5.dp.toPx(),
-                            lineY - 4.2.dp.toPx(),
-                            scaleBarTextPaint
-                        )
-                    }
-                }
-            }
-        }
         if (showFloatingMapChrome) {
-            MapScaleBarGlassOverlay()
+            MapScaleBarGlassOverlay(
+                centerLatState = centerLatState,
+                centerLngState = centerLngState,
+                zoomState = zoomState,
+                tileLoadGenerationState = tileLoadGenerationState,
+                useLiveLiquidGlass = useLiquidGlassShader,
+                mapGraphicsLayer = mapGraphicsLayer,
+                mapCanvasRootOffset = mapCanvasRootOffset,
+                sheetHeight = sheetHeight,
+                activeControlIconColor = activeControlIconColor,
+                activeControlBorderColor = activeControlBorderColor,
+                controlBgColor = controlBgColor,
+                isMapButtons3dHue = isMapButtons3dHue,
+                isMapButtonsLensWarp = isMapButtonsLensWarp || isMapButtonsLiquidGlass,
+                isDark = isDark,
+                isOled = isOled,
+                highlightCore = btn3dHighlightCore,
+                midTone = btn3dMidTone,
+                shadowCrescent = btn3dShadowCrescent,
+                rimBounce = btn3dRimBounce
+            )
         }
 
         // FLOATING SELECTED HISTORY SPOT CARD (Appears when clicking an entry on the History Map -> offers In-App Navigation)
@@ -2934,11 +2837,12 @@ fun HistoryHeatmapMapScreen(
                 val formattedCoords = remember(pickedLat, pickedLng) {
                     String.format(Locale.US, "%.5f, %.5f", pickedLat, pickedLng)
                 }
+                val resolvedLongPressAddress = longPressedAddress
                 val displayTitle = when {
                     isResolvingLongPressAddress -> if (isGreek) "Αναζήτηση διεύθυνσης..." else "Resolving address..."
-                    !longPressedAddress.isNullOrBlank() &&
-                        !longPressedAddress!!.contains("Unknown", ignoreCase = true) &&
-                        !longPressedAddress!!.contains("Unable", ignoreCase = true) -> longPressedAddress!!
+                    !resolvedLongPressAddress.isNullOrBlank() &&
+                        !resolvedLongPressAddress.contains("Unknown", ignoreCase = true) &&
+                        !resolvedLongPressAddress.contains("Unable", ignoreCase = true) -> resolvedLongPressAddress
                     else -> if (isGreek) "Επιλεγμένη Θέση Χάρτη" else "Selected Map Spot"
                 }
 
@@ -3070,7 +2974,8 @@ fun HistoryHeatmapMapScreen(
                             }
                         }
 
-                        if (!lastAddedSpotBanner.isNullOrBlank()) {
+                        val addedBannerText = lastAddedSpotBanner
+                        if (!addedBannerText.isNullOrBlank()) {
                             Surface(
                                 shape = RoundedCornerShape(16.dp),
                                 color = lpInnerCardColor,
@@ -3088,7 +2993,7 @@ fun HistoryHeatmapMapScreen(
                                     )
                                     Spacer(modifier = Modifier.width(8.dp))
                                     Text(
-                                        text = lastAddedSpotBanner!!,
+                                        text = addedBannerText,
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = MaterialTheme.colorScheme.onSurface,
@@ -3397,6 +3302,33 @@ fun HistoryHeatmapMapScreen(
         }
 
         // --- IN-APP NAVIGATION OVERLAYS (Search Pill, Route Confirmation, Google Maps Turn-by-Turn HUD, Pixel OLED Lockscreen) ---
+        val isNavigatingActive = (navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING ||
+            navPhase == com.example.navigation.InAppNavigationPhase.ARRIVED) && navRoute != null
+        val showPixelOledOverlay = isNavigatingActive && (isDeviceLockedForNav || isManualOledMode)
+        val navLiquidGlassHost = remember(
+            useLiquidGlassShader,
+            mapGraphicsLayer,
+            mapCanvasRootOffset,
+            isDark,
+            isOled,
+            btn3dMidTone,
+            btn3dHighlightCore
+        ) {
+            ExpressiveLiquidGlassHost(
+                isEnabled = useLiquidGlassShader,
+                mapGraphicsLayer = mapGraphicsLayer,
+                mapCanvasRootOffset = mapCanvasRootOffset,
+                centerLatState = centerLatState,
+                centerLngState = centerLngState,
+                zoomState = zoomState,
+                tileLoadGenerationState = tileLoadGenerationState,
+                isDark = isDark,
+                isOled = isOled,
+                accentTint = btn3dMidTone,
+                highlightTint = btn3dHighlightCore
+            )
+        }
+        CompositionLocalProvider(LocalExpressiveLiquidGlassHost provides navLiquidGlassHost) {
 
         // 1. Route Searching Top Status Pill
         AnimatedVisibility(
@@ -3410,6 +3342,7 @@ fun HistoryHeatmapMapScreen(
             com.example.ui.components.RouteSearchingStatusPill(
                 isGreek = isGreek,
                 isOled = isOled,
+                isDark = isDark,
                 onCancel = { stopInAppNavigation() }
             )
         }
@@ -3449,10 +3382,7 @@ fun HistoryHeatmapMapScreen(
             }
         }
 
-        // 3. Active Google Maps-Style Turn-by-Turn HUD
-        val isNavigatingActive = (navPhase == com.example.navigation.InAppNavigationPhase.NAVIGATING ||
-            navPhase == com.example.navigation.InAppNavigationPhase.ARRIVED) && navRoute != null
-        val showPixelOledOverlay = isNavigatingActive && (isDeviceLockedForNav || isManualOledMode)
+        // 3. Active Material 3 Expressive Turn-by-Turn HUD
 
         AnimatedVisibility(
             visible = isNavigatingActive && !showPixelOledOverlay,
@@ -3466,24 +3396,27 @@ fun HistoryHeatmapMapScreen(
                     liveState = navLiveState,
                     isGreek = isGreek,
                     isOled = isOled,
+                    isDark = isDark,
                     isImperial = isImperialNav
                 )
             }
         }
 
         AnimatedVisibility(
-            visible = isNavigatingActive && !showPixelOledOverlay,
+            visible = isNavigatingActive && !showPixelOledOverlay && !showNavStepsSheet,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
-                .align(Alignment.CenterEnd)
-                .padding(end = 14.dp)
+                .align(Alignment.BottomEnd)
+                .navigationBarsPadding()
+                .padding(end = 14.dp, bottom = 86.dp)
         ) {
             com.example.ui.components.ActiveNavigationSideControls(
                 isVoiceMuted = isNavVoiceMuted,
                 isOverviewMode = isNavOverviewMode,
                 isGreek = isGreek,
                 isOled = isOled,
+                isDark = isDark,
                 onToggleVoiceMute = {
                     com.example.util.HapticHelper.performFloorButtonClick(context)
                     isNavVoiceMuted = !isNavVoiceMuted
@@ -3515,17 +3448,18 @@ fun HistoryHeatmapMapScreen(
         }
 
         AnimatedVisibility(
-            visible = isNavigatingActive && !showPixelOledOverlay && !isNavFollowingUser,
+            visible = isNavigatingActive && !showPixelOledOverlay && !isNavFollowingUser && !showNavStepsSheet,
             enter = fadeIn(),
             exit = fadeOut(),
             modifier = Modifier
                 .align(Alignment.BottomStart)
                 .navigationBarsPadding()
-                .padding(start = 16.dp, bottom = 104.dp)
+                .padding(start = 14.dp, bottom = 86.dp)
         ) {
             com.example.ui.components.ActiveNavigationRecenterPill(
                 isGreek = isGreek,
                 isOled = isOled,
+                isDark = isDark,
                 onRecenter = {
                     com.example.util.HapticHelper.performFloorButtonClick(context)
                     isNavFollowingUser = true
@@ -3556,6 +3490,7 @@ fun HistoryHeatmapMapScreen(
                     showStepsSheet = showNavStepsSheet,
                     isGreek = isGreek,
                     isOled = isOled,
+                    isDark = isDark,
                     onToggleStepsSheet = {
                         com.example.util.HapticHelper.performFloorButtonClick(context)
                         showNavStepsSheet = !showNavStepsSheet
@@ -3568,8 +3503,9 @@ fun HistoryHeatmapMapScreen(
                 )
             }
         }
+        }
 
-        // 4. Google Pixel 11-style Pure Black (#000000) OLED Contrast Lockscreen Navigation Mode
+        // 4. Pixel Ultra Power Saving Pure-Black (#000000) OLED Navigation Mode
         AnimatedVisibility(
             visible = showPixelOledOverlay,
             enter = fadeIn(animationSpec = tween(220)),
@@ -3590,7 +3526,12 @@ fun HistoryHeatmapMapScreen(
                         com.example.util.HapticHelper.performFloorButtonClick(context)
                         stopInAppNavigation()
                     },
-                    isImperial = isImperialNav
+                    isImperial = isImperialNav,
+                    isVoiceMuted = isNavVoiceMuted,
+                    onToggleVoiceMute = {
+                        com.example.util.HapticHelper.performFloorButtonClick(context)
+                        isNavVoiceMuted = !isNavVoiceMuted
+                    }
                 )
             }
         }
@@ -3612,6 +3553,324 @@ fun HistoryHeatmapMapScreen(
         }
 
         // (Unified liquid-glass 3-dot menu & select-a-spot pill is rendered inside the top controls overlay above)
+    }
+}
+
+@Composable
+private fun BoxScope.MapButtonGlassBackdrop(
+    isEnabled: Boolean,
+    isGlassMode: Boolean,
+    useLiveLiquidGlass: Boolean,
+    mapGraphicsLayer: GraphicsLayer?,
+    mapCanvasRootOffset: Offset,
+    centerLatState: DoubleState,
+    centerLngState: DoubleState,
+    zoomState: FloatState,
+    tileLoadGenerationState: IntState,
+    isCapsule: Boolean,
+    isDark: Boolean,
+    isOled: Boolean,
+    highlightCore: Color,
+    midTone: Color,
+    shadowCrescent: Color,
+    rimBounce: Color,
+    cornerRadiusDp: Dp? = null
+) {
+    if (!isEnabled) return
+    val density = LocalDensity.current
+    val screenDensity = density.density
+    // Track button root position in state read ONLY inside DrawScope (zero recomposition during animations)
+    val btnRootPosState = remember { mutableStateOf(Offset.Zero) }
+    val hasPositionedState = remember { mutableStateOf(false) }
+    val effectCache = remember { LiquidGlassEffectCache() }
+    val currentUseLive = useLiveLiquidGlass && isGlassMode && mapGraphicsLayer != null
+    val clipShape = if (cornerRadiusDp != null) RoundedCornerShape(cornerRadiusDp) else CircleShape
+    val cornerPxOverride = cornerRadiusDp?.let { with(density) { it.toPx() } }
+
+    Canvas(
+        modifier = Modifier
+            .matchParentSize()
+            .onGloballyPositioned { coords ->
+                if (coords.isAttached) {
+                    val pos = coords.positionInRoot()
+                    if (pos.x.isFinite() && pos.y.isFinite()) {
+                        btnRootPosState.value = pos
+                        hasPositionedState.value = true
+                    }
+                }
+            }
+            .graphicsLayer {
+                clip = true
+                shape = clipShape
+                val bw = size.width
+                val bh = size.height
+                renderEffect = if (currentUseLive && bw >= 12f && bh >= 12f && bw.isFinite() && bh.isFinite()) {
+                    val rPx = cornerPxOverride ?: (min(bw, bh) * 0.5f)
+                    effectCache.getOrCreate(
+                        widthPx = bw,
+                        heightPx = bh,
+                        density = screenDensity,
+                        isDark = isDark,
+                        isOled = isOled,
+                        accentTint = midTone,
+                        highlightTint = highlightCore,
+                        topLeftPx = rPx,
+                        topRightPx = rPx,
+                        bottomRightPx = rPx,
+                        bottomLeftPx = rPx
+                    )
+                } else {
+                    null
+                }
+            }
+    ) {
+        val w = size.width
+        val h = size.height
+        if (!w.isFinite() || !h.isFinite() || w <= 1f || h <= 1f) return@Canvas
+
+        if (currentUseLive && mapGraphicsLayer != null) {
+            // Read camera & tile generation ONLY in draw phase so liquid glass refracts live at 120fps
+            val drawLat = centerLatState.doubleValue
+            val drawLng = centerLngState.doubleValue
+            val drawZoom = zoomState.floatValue
+            val drawGen = tileLoadGenerationState.intValue
+            val positioned = hasPositionedState.value
+            val btnPos = btnRootPosState.value
+            if (positioned &&
+                !mapGraphicsLayer.isReleased &&
+                mapGraphicsLayer.size.width > 0 &&
+                mapGraphicsLayer.size.height > 0 &&
+                drawLat.isFinite() && drawLng.isFinite() && drawZoom.isFinite() && drawGen >= 0
+            ) {
+                val dx = mapCanvasRootOffset.x - btnPos.x
+                val dy = mapCanvasRootOffset.y - btnPos.y
+                if (dx.isFinite() && dy.isFinite()) {
+                    var drewLiveLayer = false
+                    try {
+                        clipRect(left = 0f, top = 0f, right = w, bottom = h) {
+                            drawRect(color = if (isDark) Color(0xFF0A0D12) else Color(0xFFF2F5F9))
+                            translate(left = dx, top = dy) {
+                                drawLayer(mapGraphicsLayer)
+                            }
+                        }
+                        drewLiveLayer = true
+                    } catch (_: Throwable) {
+                        drewLiveLayer = false
+                    }
+                    if (drewLiveLayer) return@Canvas
+                }
+            }
+        }
+
+        if (isGlassMode) {
+            val baseTint = when {
+                !isDark -> Color(0xFFFFFFFF).copy(alpha = 0.26f)
+                isOled -> Color(0xFF0A0D12).copy(alpha = 0.16f)
+                else -> Color(0xFF141B26).copy(alpha = 0.18f)
+            }
+            val cornerR = CornerRadius(h * 0.5f, h * 0.5f)
+            drawRoundRect(color = baseTint, cornerRadius = cornerR)
+            drawRoundRect(
+                brush = Brush.linearGradient(
+                    0.0f to Color.White.copy(alpha = if (!isDark) 0.92f else 0.78f),
+                    0.35f to Color.White.copy(alpha = if (!isDark) 0.24f else 0.18f),
+                    0.68f to Color.White.copy(alpha = if (!isDark) 0.20f else 0.14f),
+                    1.0f to Color.White.copy(alpha = if (!isDark) 0.68f else 0.56f),
+                    start = Offset(0f, 0f),
+                    end = Offset(w, h)
+                ),
+                cornerRadius = cornerR,
+                style = Stroke(width = 1.3.dp.toPx())
+            )
+            return@Canvas
+        }
+
+        if (isCapsule && w > h * 1.15f) {
+            val scaleRatio = (w / h).coerceAtLeast(1f)
+            withTransform({
+                scale(scaleX = scaleRatio, scaleY = 1f, pivot = Offset(h * 0.35f, h * 0.33f))
+            }) {
+                val r = h * 0.78f
+                val focal = Offset(h * 0.35f, h * 0.33f)
+                drawRect(
+                    brush = Brush.radialGradient(
+                        0.00f to highlightCore,
+                        0.48f to midTone,
+                        0.84f to shadowCrescent,
+                        1.00f to rimBounce,
+                        center = focal,
+                        radius = r
+                    ),
+                    topLeft = Offset(-w, -h),
+                    size = Size(w * 3f, h * 3f)
+                )
+            }
+        } else {
+            val focal = Offset(w * 0.35f, h * 0.33f)
+            val r = max(w, h) * 0.78f
+            drawRect(
+                brush = Brush.radialGradient(
+                    0.00f to highlightCore,
+                    0.48f to midTone,
+                    0.84f to shadowCrescent,
+                    1.00f to rimBounce,
+                    center = focal,
+                    radius = r
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun BoxScope.MapScaleBarGlassOverlay(
+    centerLatState: DoubleState,
+    centerLngState: DoubleState,
+    zoomState: FloatState,
+    tileLoadGenerationState: IntState,
+    useLiveLiquidGlass: Boolean,
+    mapGraphicsLayer: GraphicsLayer?,
+    mapCanvasRootOffset: Offset,
+    sheetHeight: Dp,
+    activeControlIconColor: Color,
+    activeControlBorderColor: Color,
+    controlBgColor: Color,
+    isMapButtons3dHue: Boolean,
+    isMapButtonsLensWarp: Boolean,
+    isDark: Boolean,
+    isOled: Boolean,
+    highlightCore: Color,
+    midTone: Color,
+    shadowCrescent: Color,
+    rimBounce: Color
+) {
+    val density = LocalDensity.current
+    val scaleLat = centerLatState.doubleValue.takeIf { it.isFinite() }?.coerceIn(-80.0, 80.0) ?: 39.6650
+    val scaleZoom = zoomState.floatValue.takeIf { it.isFinite() }?.coerceIn(2.0f, 22.5f) ?: 12.0f
+    val maxBarPx = with(density) { 110.dp.toPx() }.coerceAtLeast(40f)
+    val minBarPx = with(density) { 28.dp.toPx() }.coerceIn(16f, maxBarPx)
+    val metersPerPixel = (156543.03392 * cos(Math.toRadians(scaleLat)) / 2.0.pow(scaleZoom.toDouble()))
+        .takeIf { it.isFinite() }
+        ?.coerceAtLeast(0.005)
+        ?: 10.0
+    val maxMeters = metersPerPixel * maxBarPx
+    val niceSteps = remember {
+        doubleArrayOf(
+            1.0, 2.0, 5.0, 10.0, 20.0, 50.0, 100.0, 200.0, 500.0,
+            1000.0, 2000.0, 5000.0, 10000.0, 20000.0, 50000.0, 100000.0, 200000.0, 500000.0
+        )
+    }
+    var chosenMeters = niceSteps.first()
+    for (step in niceSteps) {
+        if (step <= maxMeters) {
+            chosenMeters = step
+        } else {
+            break
+        }
+    }
+    val barPx = (chosenMeters / metersPerPixel).toFloat()
+        .takeIf { it.isFinite() }
+        ?.coerceIn(minBarPx, maxBarPx)
+        ?: minBarPx
+    val label = if (chosenMeters >= 1000.0) {
+        "${(chosenMeters / 1000.0).toInt()} km"
+    } else {
+        "${chosenMeters.toInt()} m"
+    }
+    val targetPillWidthDp = with(density) { (barPx + 22.dp.toPx()).toDp() }.coerceIn(50.dp, 160.dp)
+    val animatedPillWidthDp by animateDpAsState(
+        targetValue = targetPillWidthDp,
+        animationSpec = spring(
+            dampingRatio = 0.78f,
+            stiffness = 175f
+        ),
+        label = "scale_bar_pill_width"
+    )
+    val barTint = activeControlIconColor
+    val barTextArgb = android.graphics.Color.argb(
+        (barTint.alpha * 255).toInt().coerceIn(0, 255),
+        (barTint.red * 255).toInt().coerceIn(0, 255),
+        (barTint.green * 255).toInt().coerceIn(0, 255),
+        (barTint.blue * 255).toInt().coerceIn(0, 255)
+    )
+    val pillSurfaceColor = if (isMapButtons3dHue) {
+        Color.Transparent
+    } else {
+        controlBgColor.copy(alpha = 0.90f)
+    }
+
+    Surface(
+        shape = CircleShape,
+        color = pillSurfaceColor,
+        shadowElevation = if (isMapButtons3dHue && isMapButtonsLensWarp) 0.dp else 4.dp,
+        modifier = Modifier
+            .align(Alignment.BottomStart)
+            .padding(start = 10.dp, bottom = sheetHeight + 13.dp)
+            .width(animatedPillWidthDp)
+            .height(28.dp)
+            .then(
+                if (isMapButtons3dHue) Modifier
+                else Modifier.border(1.dp, activeControlBorderColor, CircleShape)
+            )
+            .testTag("history_map_scale_bar_pill")
+    ) {
+        Box(contentAlignment = Alignment.Center) {
+            MapButtonGlassBackdrop(
+                isEnabled = isMapButtons3dHue,
+                isGlassMode = isMapButtonsLensWarp,
+                useLiveLiquidGlass = useLiveLiquidGlass,
+                mapGraphicsLayer = mapGraphicsLayer,
+                mapCanvasRootOffset = mapCanvasRootOffset,
+                centerLatState = centerLatState,
+                centerLngState = centerLngState,
+                zoomState = zoomState,
+                tileLoadGenerationState = tileLoadGenerationState,
+                isCapsule = true,
+                isDark = isDark,
+                isOled = isOled,
+                highlightCore = highlightCore,
+                midTone = midTone,
+                shadowCrescent = shadowCrescent,
+                rimBounce = rimBounce
+            )
+            Canvas(modifier = Modifier.fillMaxSize()) {
+                val padX = 11.dp.toPx()
+                val lineY = size.height - 6.dp.toPx()
+                val tickH = 4.5.dp.toPx()
+                val strokeW = 1.6.dp.toPx()
+                val endX = (size.width - padX).coerceAtLeast(padX + 12.dp.toPx())
+
+                drawLine(
+                    color = barTint,
+                    start = Offset(padX, lineY),
+                    end = Offset(endX, lineY),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = barTint,
+                    start = Offset(padX, lineY - tickH),
+                    end = Offset(padX, lineY),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round
+                )
+                drawLine(
+                    color = barTint,
+                    start = Offset(endX, lineY - tickH),
+                    end = Offset(endX, lineY),
+                    strokeWidth = strokeW,
+                    cap = StrokeCap.Round
+                )
+                scaleBarTextPaint.textSize = 10.sp.toPx()
+                scaleBarTextPaint.color = barTextArgb
+                drawContext.canvas.nativeCanvas.drawText(
+                    label,
+                    padX + 3.5.dp.toPx(),
+                    lineY - 4.2.dp.toPx(),
+                    scaleBarTextPaint
+                )
+            }
+        }
     }
 }
 
@@ -4102,8 +4361,11 @@ private object GooglePhotosHeatmapRenderer {
     private var gridH = 0
     private var densityGrid = FloatArray(0)
     private var pixelBuffer = IntArray(0)
-    private var offscreenBitmap: Bitmap? = null
-    private var cachedImageBitmap: ImageBitmap? = null
+    // 2-slot double-buffered Bitmaps so setPixels() never mutates a Bitmap in-flight on HWUI RenderThread
+    private val offscreenBitmaps = arrayOfNulls<Bitmap>(2)
+    private val cachedImageBitmaps = arrayOfNulls<ImageBitmap>(2)
+    private var activeSlot = 0
+    private var lastRenderedImageBitmap: ImageBitmap? = null
 
     // Lazily allocated scratch arrays for per-frame projection, Nadaraya-Watson normalization, and coalescing (freed when map closes)
     private var projX = FloatArray(0)
@@ -4174,9 +4436,44 @@ private object GooglePhotosHeatmapRenderer {
         val canvasW = safeRoundToInt(size.width).coerceAtLeast(1)
         val canvasH = safeRoundToInt(size.height).coerceAtLeast(1)
 
+        val imgToDraw = synchronized(this@GooglePhotosHeatmapRenderer) {
+            renderOrFetchHeatmapBitmapLocked(
+                spots = spots,
+                centerLat = centerLat,
+                centerLng = centerLng,
+                zoom = zoom,
+                viewportCenterX = viewportCenterX,
+                viewportCenterY = viewportCenterY,
+                canvasW = canvasW,
+                canvasH = canvasH,
+                densityPxPerDp = this.density
+            )
+        }
+        if (imgToDraw != null && isImageBitmapUsable(imgToDraw)) {
+            drawImage(
+                image = imgToDraw,
+                dstOffset = IntOffset.Zero,
+                dstSize = IntSize(canvasW, canvasH),
+                filterQuality = FilterQuality.Low
+            )
+        }
+    }
+
+    private fun renderOrFetchHeatmapBitmapLocked(
+        spots: List<ParkingSpot>,
+        centerLat: Double,
+        centerLng: Double,
+        zoom: Float,
+        viewportCenterX: Float,
+        viewportCenterY: Float,
+        canvasW: Int,
+        canvasH: Int,
+        densityPxPerDp: Float
+    ): ImageBitmap? {
         val firstId = spots.firstOrNull()?.id ?: -1L
-        val cachedImg = cachedImageBitmap
+        val cachedImg = lastRenderedImageBitmap
         if (cachedImg != null &&
+            isImageBitmapUsable(cachedImg) &&
             canvasW == lastCanvasW &&
             canvasH == lastCanvasH &&
             spots.size == lastSpotsSize &&
@@ -4187,13 +4484,7 @@ private object GooglePhotosHeatmapRenderer {
             abs(viewportCenterX - lastViewportCenterX) < 0.5f &&
             abs(viewportCenterY - lastViewportCenterY) < 0.5f
         ) {
-            drawImage(
-                image = cachedImg,
-                dstOffset = IntOffset.Zero,
-                dstSize = IntSize(canvasW, canvasH),
-                filterQuality = FilterQuality.Low
-            )
-            return
+            return cachedImg
         }
 
         ensureBuffers(FIXED_GRID_W, FIXED_GRID_H, spots.size)
@@ -4263,13 +4554,14 @@ private object GooglePhotosHeatmapRenderer {
 
         val scaleX = gridW.toFloat() / canvasW.toFloat()
         val scaleY = gridH.toFloat() / canvasH.toFloat()
-        val radiusScreenPx = radiusDp.dp.toPx()
+        val radiusScreenPx = radiusDp * densityPxPerDp
         val marginPx = radiusScreenPx + 8f
 
         // 1. Project visible spots into screen coordinates
         var visCount = 0
         for (i in spots.indices) {
             val spot = spots[i]
+            if (!spot.latitude.isFinite() || !spot.longitude.isFinite()) continue
             val pt = latLngToScreenPx(
                 lat = spot.latitude,
                 lng = spot.longitude,
@@ -4300,19 +4592,12 @@ private object GooglePhotosHeatmapRenderer {
         lastCanvasH = canvasH
 
         if (visCount == 0) {
-            if (prevDirtyMaxX >= prevDirtyMinX && prevMaxY >= prevMinY) {
-                val bmp = offscreenBitmap
-                if (bmp != null) {
-                    val clearRows = prevMaxY - prevMinY + 1
-                    bmp.setPixels(pixelBuffer, prevMinY * gridW, gridW, 0, prevMinY, gridW, clearRows)
-                    cachedImageBitmap = bmp.asImageBitmap()
-                }
-            }
             prevDirtyMinX = 0
             prevDirtyMaxX = -1
             prevDirtyMinY = 0
             prevDirtyMaxY = -1
-            return
+            lastRenderedImageBitmap = null
+            return null
         }
 
         // 2. Nadaraya-Watson Self-Normalized Cluster Weights:
@@ -4428,19 +4713,12 @@ private object GooglePhotosHeatmapRenderer {
         }
 
         if (dirtyMaxX < dirtyMinX || dirtyMaxY < dirtyMinY || maxDensity <= 0.002f) {
-            if (prevDirtyMaxX >= prevDirtyMinX && prevMaxY >= prevMinY) {
-                val bmp = offscreenBitmap
-                if (bmp != null) {
-                    val clearRows = prevMaxY - prevMinY + 1
-                    bmp.setPixels(pixelBuffer, prevMinY * gridW, gridW, 0, prevMinY, gridW, clearRows)
-                    cachedImageBitmap = bmp.asImageBitmap()
-                }
-            }
             prevDirtyMinX = 0
             prevDirtyMaxX = -1
             prevDirtyMinY = 0
             prevDirtyMaxY = -1
-            return
+            lastRenderedImageBitmap = null
+            return null
         }
 
         // 4. Direct LUT mapping over dirty region (zero exp() calls in the 2D pixel loop)
@@ -4456,67 +4734,60 @@ private object GooglePhotosHeatmapRenderer {
             }
         }
 
-        val bmp = offscreenBitmap ?: return
-        // Upload only the union of previous and current dirty row bands instead of the full bitmap
-        val uploadMinY = if (prevMaxY >= prevMinY) min(dirtyMinY, prevMinY) else dirtyMinY
-        val uploadMaxY = if (prevMaxY >= prevMinY) max(dirtyMaxY, prevMaxY) else dirtyMaxY
-        val uploadRows = (uploadMaxY - uploadMinY + 1).coerceIn(1, gridH - uploadMinY)
-        bmp.setPixels(pixelBuffer, uploadMinY * gridW, gridW, 0, uploadMinY, gridW, uploadRows)
+        // Write into the alternating back-buffer Bitmap so HWUI RenderThread never reads a Bitmap being mutated
+        val nextSlot = activeSlot xor 1
+        var bmp = offscreenBitmaps[nextSlot]
+        if (bmp == null || bmp.isRecycled || bmp.width != gridW || bmp.height != gridH) {
+            bmp = Bitmap.createBitmap(gridW, gridH, Bitmap.Config.ARGB_8888)
+            offscreenBitmaps[nextSlot] = bmp
+            cachedImageBitmaps[nextSlot] = bmp.asImageBitmap()
+        }
+        bmp.setPixels(pixelBuffer, 0, gridW, 0, 0, gridW, gridH)
+        bmp.prepareToDraw()
 
         prevDirtyMinX = dirtyMinX
         prevDirtyMaxX = dirtyMaxX
         prevDirtyMinY = dirtyMinY
         prevDirtyMaxY = dirtyMaxY
+        activeSlot = nextSlot
 
-        val imgBmp = cachedImageBitmap ?: bmp.asImageBitmap().also { cachedImageBitmap = it }
-        // Prepare bitmap for redraw
-        bmp.prepareToDraw()
-
-        drawImage(
-            image = imgBmp,
-            dstOffset = IntOffset.Zero,
-            dstSize = IntSize(canvasW, canvasH),
-            filterQuality = FilterQuality.Low
-        )
-    }
-
-    fun DrawScope.drawCachedHeatmapAtOffset(offsetLeftPx: Float, offsetTopPx: Float) {
-        val imgBmp = cachedImageBitmap ?: return
-        if (lastCanvasW <= 0 || lastCanvasH <= 0) return
-        drawImage(
-            image = imgBmp,
-            dstOffset = IntOffset((-offsetLeftPx).toInt(), (-offsetTopPx).toInt()),
-            dstSize = IntSize(lastCanvasW, lastCanvasH),
-            filterQuality = FilterQuality.Low
-        )
+        val imgBmp = cachedImageBitmaps[nextSlot] ?: bmp.asImageBitmap().also { cachedImageBitmaps[nextSlot] = it }
+        lastRenderedImageBitmap = imgBmp
+        return imgBmp
     }
 
     fun releaseMemory() {
-        gridW = 0
-        gridH = 0
-        densityGrid = FloatArray(0)
-        pixelBuffer = IntArray(0)
-        cachedImageBitmap = null
-        offscreenBitmap = null
-        projX = FloatArray(0)
-        projY = FloatArray(0)
-        normWeights = FloatArray(0)
-        coalescedX = FloatArray(0)
-        coalescedY = FloatArray(0)
-        coalescedW = FloatArray(0)
-        prevDirtyMinX = 0
-        prevDirtyMaxX = -1
-        prevDirtyMinY = 0
-        prevDirtyMaxY = -1
-        lastCenterLat = Double.NaN
-        lastCenterLng = Double.NaN
-        lastZoom = Float.NaN
-        lastViewportCenterX = Float.NaN
-        lastViewportCenterY = Float.NaN
-        lastSpotsSize = -1
-        lastFirstSpotId = -1L
-        lastCanvasW = -1
-        lastCanvasH = -1
+        synchronized(this) {
+            gridW = 0
+            gridH = 0
+            densityGrid = FloatArray(0)
+            pixelBuffer = IntArray(0)
+            lastRenderedImageBitmap = null
+            offscreenBitmaps[0] = null
+            offscreenBitmaps[1] = null
+            cachedImageBitmaps[0] = null
+            cachedImageBitmaps[1] = null
+            activeSlot = 0
+            projX = FloatArray(0)
+            projY = FloatArray(0)
+            normWeights = FloatArray(0)
+            coalescedX = FloatArray(0)
+            coalescedY = FloatArray(0)
+            coalescedW = FloatArray(0)
+            prevDirtyMinX = 0
+            prevDirtyMaxX = -1
+            prevDirtyMinY = 0
+            prevDirtyMaxY = -1
+            lastCenterLat = Double.NaN
+            lastCenterLng = Double.NaN
+            lastZoom = Float.NaN
+            lastViewportCenterX = Float.NaN
+            lastViewportCenterY = Float.NaN
+            lastSpotsSize = -1
+            lastFirstSpotId = -1L
+            lastCanvasW = -1
+            lastCanvasH = -1
+        }
     }
 
     private fun ensureBuffers(w: Int, h: Int, spotsCount: Int) {
@@ -4529,18 +4800,32 @@ private object GooglePhotosHeatmapRenderer {
             coalescedY = FloatArray(newCap)
             coalescedW = FloatArray(newCap)
         }
-        if (w == gridW && h == gridH && offscreenBitmap != null) return
+        if (w == gridW && h == gridH && offscreenBitmaps[0] != null && offscreenBitmaps[1] != null) return
         gridW = w
         gridH = h
         val total = w * h
         densityGrid = FloatArray(total)
         pixelBuffer = IntArray(total)
-        offscreenBitmap = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        cachedImageBitmap = null
+        for (slot in 0..1) {
+            val b = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            offscreenBitmaps[slot] = b
+            cachedImageBitmaps[slot] = b.asImageBitmap()
+        }
+        activeSlot = 0
+        lastRenderedImageBitmap = null
         prevDirtyMinX = 0
         prevDirtyMaxX = -1
         prevDirtyMinY = 0
         prevDirtyMaxY = -1
+    }
+}
+
+private fun isImageBitmapUsable(img: ImageBitmap?): Boolean {
+    if (img == null || img.width <= 0 || img.height <= 0) return false
+    return try {
+        !img.asAndroidBitmap().isRecycled
+    } catch (_: Throwable) {
+        true
     }
 }
 
@@ -4705,7 +4990,7 @@ private fun DrawScope.drawSlippyMapTiles(
             val dstOffset = IntOffset(safeRoundToInt(screenX), safeRoundToInt(screenY))
 
             val exactBmp = tileCache[key]
-            if (exactBmp != null) {
+            if (isImageBitmapUsable(exactBmp) && exactBmp != null) {
                 drawImage(
                     image = exactBmp,
                     dstOffset = dstOffset,
@@ -4722,7 +5007,7 @@ private fun DrawScope.drawSlippyMapTiles(
                     val px = tx shr step
                     val py = ty shr step
                     val parentBmp = tileCache["$parentZ/$px/$py"]
-                    if (parentBmp != null && parentBmp.width > 0 && parentBmp.height > 0) {
+                    if (isImageBitmapUsable(parentBmp) && parentBmp != null) {
                         val pDim = parentBmp.width
                         val mask = (1 shl step) - 1
                         val subSize = (pDim shr step).coerceIn(1, pDim)
@@ -4754,7 +5039,7 @@ private fun DrawScope.drawSlippyMapTiles(
                             val childTx = tx * 2 + cx
                             val childTy = ty * 2 + cy
                             val childBmp = tileCache["$childZ/$childTx/$childTy"]
-                            if (childBmp != null) {
+                            if (isImageBitmapUsable(childBmp) && childBmp != null) {
                                 val childX = screenX + cx * halfScaled
                                 val childY = screenY + cy * halfScaled
                                 drawImage(
@@ -5048,6 +5333,7 @@ internal object MapTileEngine {
 
     @Volatile private var isModernStyleActive: Boolean = false
     @Volatile private var isM3ExpressiveActive: Boolean = false
+    @Volatile private var isExpressiveMapsActive: Boolean = false
     @Volatile private var isDarkThemeActive: Boolean = true
     @Volatile private var isOledThemeActive: Boolean = false
     @Volatile private var m3PrimaryArgb: Int = 0xFF9BC0EA.toInt()
@@ -5065,6 +5351,7 @@ internal object MapTileEngine {
     fun updateStyleConfig(
         isModern: Boolean,
         isM3Expressive: Boolean,
+        isExpressiveMaps: Boolean = false,
         isDark: Boolean = true,
         isOled: Boolean = false,
         primaryRgb: Int,
@@ -5073,29 +5360,37 @@ internal object MapTileEngine {
         surfaceRgb: Int
     ): Boolean {
         val effectiveOled = isDark && isOled
-        val newSig = buildString {
-            when {
-                !isDark -> append("light_")
-                effectiveOled -> append("oled_")
-                else -> {}
-            }
-            when {
-                isModern && isM3Expressive -> append("mod_m3_")
-                isModern -> append("mod_")
-                isM3Expressive -> append("m3_")
-                else -> append("classic")
-            }
-            if (isM3Expressive) {
-                append(Integer.toHexString(primaryRgb and 0xFFFFFF))
+        val newSig = if (isExpressiveMaps) {
+            "expr_med_v1"
+        } else {
+            buildString {
+                when {
+                    !isDark -> append("light_")
+                    effectiveOled -> append("oled_")
+                    else -> {}
+                }
+                when {
+                    isModern && isM3Expressive -> append("mod_m3_")
+                    isModern -> append("mod_")
+                    isM3Expressive -> append("m3_")
+                    else -> append("classic")
+                }
+                if (isM3Expressive) {
+                    append(Integer.toHexString(primaryRgb and 0xFFFFFF))
+                }
             }
         }
-        val changed = isModernStyleActive != isModern ||
-            isM3ExpressiveActive != isM3Expressive ||
-            isDarkThemeActive != isDark ||
-            isOledThemeActive != effectiveOled ||
-            (isM3Expressive && (m3PrimaryArgb != primaryRgb || m3SecondaryArgb != secondaryRgb || m3TertiaryArgb != tertiaryRgb))
+        val changed = isExpressiveMapsActive != isExpressiveMaps ||
+            (!isExpressiveMaps && (
+                isModernStyleActive != isModern ||
+                    isM3ExpressiveActive != isM3Expressive ||
+                    isDarkThemeActive != isDark ||
+                    isOledThemeActive != effectiveOled ||
+                    (isM3Expressive && (m3PrimaryArgb != primaryRgb || m3SecondaryArgb != secondaryRgb || m3TertiaryArgb != tertiaryRgb))
+                ))
         isModernStyleActive = isModern
         isM3ExpressiveActive = isM3Expressive
+        isExpressiveMapsActive = isExpressiveMaps
         isDarkThemeActive = isDark
         isOledThemeActive = effectiveOled
         m3PrimaryArgb = primaryRgb
@@ -5245,6 +5540,15 @@ internal object MapTileEngine {
     private val MODERN_LIGHT_WARM_RAMP_G = IntArray(256)
     private val MODERN_LIGHT_WARM_RAMP_B = IntArray(256)
 
+    // Expressive Maps (Warm hand-illustrated Mediterranean parchment, peach-terracotta blocks & espresso ink)
+    private val EXPRESSIVE_NEUTRAL_RAMP_R = IntArray(256)
+    private val EXPRESSIVE_NEUTRAL_RAMP_G = IntArray(256)
+    private val EXPRESSIVE_NEUTRAL_RAMP_B = IntArray(256)
+
+    private val EXPRESSIVE_WARM_RAMP_R = IntArray(256)
+    private val EXPRESSIVE_WARM_RAMP_G = IntArray(256)
+    private val EXPRESSIVE_WARM_RAMP_B = IntArray(256)
+
     init {
         val neutralKnots = arrayOf(
             intArrayOf(0, 240, 244, 252),
@@ -5375,6 +5679,26 @@ internal object MapTileEngine {
             }
         }
 
+        val expressiveNeutralKnots = arrayOf(
+            intArrayOf(0, 34, 26, 20),
+            intArrayOf(75, 84, 66, 52),
+            intArrayOf(135, 158, 130, 106),
+            intArrayOf(175, 214, 186, 158),
+            intArrayOf(215, 245, 224, 198),
+            intArrayOf(240, 252, 246, 236),
+            intArrayOf(255, 255, 255, 255)
+        )
+        val expressiveWarmKnots = arrayOf(
+            intArrayOf(0, 42, 30, 22),
+            intArrayOf(75, 98, 72, 52),
+            intArrayOf(135, 162, 122, 92),
+            intArrayOf(172, 206, 162, 128),
+            intArrayOf(202, 238, 204, 170),
+            intArrayOf(224, 246, 221, 192),
+            intArrayOf(240, 251, 244, 231),
+            intArrayOf(255, 253, 249, 240)
+        )
+
         fillRamp(neutralKnots, NEUTRAL_RAMP_R, NEUTRAL_RAMP_G, NEUTRAL_RAMP_B)
         fillRamp(warmKnots, WARM_RAMP_R, WARM_RAMP_G, WARM_RAMP_B)
         fillRamp(modernNeutralKnots, MODERN_NEUTRAL_RAMP_R, MODERN_NEUTRAL_RAMP_G, MODERN_NEUTRAL_RAMP_B)
@@ -5387,6 +5711,8 @@ internal object MapTileEngine {
         fillRamp(lightWarmKnots, LIGHT_WARM_RAMP_R, LIGHT_WARM_RAMP_G, LIGHT_WARM_RAMP_B)
         fillRamp(modernLightNeutralKnots, MODERN_LIGHT_NEUTRAL_RAMP_R, MODERN_LIGHT_NEUTRAL_RAMP_G, MODERN_LIGHT_NEUTRAL_RAMP_B)
         fillRamp(modernLightWarmKnots, MODERN_LIGHT_WARM_RAMP_R, MODERN_LIGHT_WARM_RAMP_G, MODERN_LIGHT_WARM_RAMP_B)
+        fillRamp(expressiveNeutralKnots, EXPRESSIVE_NEUTRAL_RAMP_R, EXPRESSIVE_NEUTRAL_RAMP_G, EXPRESSIVE_NEUTRAL_RAMP_B)
+        fillRamp(expressiveWarmKnots, EXPRESSIVE_WARM_RAMP_R, EXPRESSIVE_WARM_RAMP_G, EXPRESSIVE_WARM_RAMP_B)
     }
 
     fun cleanupLegacyCacheOnce(cacheDir: File) {
@@ -5460,27 +5786,8 @@ internal object MapTileEngine {
                     currentCacheBytes.set(0L)
                 }
                 raw19PixelsCache.clear()
-                trimHardwareUiMemory(if (appInBackground) 80 else 60)
-                System.runFinalization()
-                Runtime.getRuntime().gc()
-                delay(180)
-                if (isMapOpen.get()) return@launch
-                trimHardwareUiMemory(if (appInBackground) 80 else 60)
-                System.runFinalization()
-                Runtime.getRuntime().gc()
             } catch (_: Throwable) {
             }
-        }
-    }
-
-    private fun trimHardwareUiMemory(level: Int) {
-        try {
-            val wmgClass = Class.forName("android.view.WindowManagerGlobal")
-            val getInstance = wmgClass.getDeclaredMethod("getInstance")
-            val instance = getInstance.invoke(null)
-            val trimMemory = wmgClass.getDeclaredMethod("trimMemory", Int::class.javaPrimitiveType)
-            trimMemory.invoke(instance, level)
-        } catch (_: Throwable) {
         }
     }
 
@@ -6462,9 +6769,10 @@ internal object MapTileEngine {
             idx++
         }
 
-        val useModern = isModernStyleActive
-        val useM3 = isM3ExpressiveActive
-        val useDark = isDarkThemeActive
+        val useExpressiveMaps = isExpressiveMapsActive
+        val useModern = !useExpressiveMaps && isModernStyleActive
+        val useM3 = !useExpressiveMaps && isM3ExpressiveActive
+        val useDark = !useExpressiveMaps && isDarkThemeActive
         val useOled = useDark && isOledThemeActive
         val pR = (m3PrimaryArgb ushr 16) and 0xFF
         val pG = (m3PrimaryArgb ushr 8) and 0xFF
@@ -6477,36 +6785,42 @@ internal object MapTileEngine {
         val scB = m3SurfaceContainerArgb and 0xFF
 
         val nR = when {
+            useExpressiveMaps -> EXPRESSIVE_NEUTRAL_RAMP_R
             !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_R else LIGHT_NEUTRAL_RAMP_R
             useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_R else OLED_NEUTRAL_RAMP_R
             useModern -> MODERN_NEUTRAL_RAMP_R
             else -> NEUTRAL_RAMP_R
         }
         val nG = when {
+            useExpressiveMaps -> EXPRESSIVE_NEUTRAL_RAMP_G
             !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_G else LIGHT_NEUTRAL_RAMP_G
             useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_G else OLED_NEUTRAL_RAMP_G
             useModern -> MODERN_NEUTRAL_RAMP_G
             else -> NEUTRAL_RAMP_G
         }
         val nB = when {
+            useExpressiveMaps -> EXPRESSIVE_NEUTRAL_RAMP_B
             !useDark -> if (useModern) MODERN_LIGHT_NEUTRAL_RAMP_B else LIGHT_NEUTRAL_RAMP_B
             useOled -> if (useModern) MODERN_OLED_NEUTRAL_RAMP_B else OLED_NEUTRAL_RAMP_B
             useModern -> MODERN_NEUTRAL_RAMP_B
             else -> NEUTRAL_RAMP_B
         }
         val wR = when {
+            useExpressiveMaps -> EXPRESSIVE_WARM_RAMP_R
             !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_R else LIGHT_WARM_RAMP_R
             useOled -> if (useModern) MODERN_OLED_WARM_RAMP_R else OLED_WARM_RAMP_R
             useModern -> MODERN_WARM_RAMP_R
             else -> WARM_RAMP_R
         }
         val wG = when {
+            useExpressiveMaps -> EXPRESSIVE_WARM_RAMP_G
             !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_G else LIGHT_WARM_RAMP_G
             useOled -> if (useModern) MODERN_OLED_WARM_RAMP_G else OLED_WARM_RAMP_G
             useModern -> MODERN_WARM_RAMP_G
             else -> WARM_RAMP_G
         }
         val wB = when {
+            useExpressiveMaps -> EXPRESSIVE_WARM_RAMP_B
             !useDark -> if (useModern) MODERN_LIGHT_WARM_RAMP_B else LIGHT_WARM_RAMP_B
             useOled -> if (useModern) MODERN_OLED_WARM_RAMP_B else OLED_WARM_RAMP_B
             useModern -> MODERN_WARM_RAMP_B
@@ -6600,6 +6914,7 @@ internal object MapTileEngine {
                     if (lum >= 155 && localDip <= 8) {
                         // Water body background fill — matches exact Canvas waterColor so sea tiles and background blend with zero seams
                         val targetR = when {
+                            useExpressiveMaps -> 108
                             !useDark && useM3 -> (156 * 204 + pR * 52) shr 8
                             !useDark && useModern -> 144
                             !useDark -> 164
@@ -6610,6 +6925,7 @@ internal object MapTileEngine {
                             else -> 26
                         }
                         val targetG = when {
+                            useExpressiveMaps -> 199
                             !useDark && useM3 -> (202 * 204 + pG * 52) shr 8
                             !useDark && useModern -> 194
                             !useDark -> 206
@@ -6620,6 +6936,7 @@ internal object MapTileEngine {
                             else -> 38
                         }
                         val targetB = when {
+                            useExpressiveMaps -> 222
                             !useDark && useM3 -> (240 * 204 + pB * 52) shr 8
                             !useDark && useModern -> 238
                             !useDark -> 240
@@ -6633,11 +6950,11 @@ internal object MapTileEngine {
                         outG = (outG * (256 - wBlue) + targetG * wBlue) shr 8
                         outB = (outB * (256 - wBlue) + targetB * wBlue) shr 8
                     } else if (!useDark) {
-                        // Daylight blue transit/parking/water label or icon -> deep sapphire-cobalt
+                        // Daylight / Expressive blue transit/parking/water label or icon
                         val fgDark = ((175 - effectiveLum) * 2).coerceIn(0, 110)
-                        val targetR = (42 - fgDark / 3).coerceIn(14, 52)
-                        val targetG = (102 - fgDark / 3).coerceIn(58, 112)
-                        val targetB = (182 - fgDark / 5).coerceIn(138, 196)
+                        val targetR = if (useExpressiveMaps) (30 - fgDark / 5).coerceIn(14, 38) else (42 - fgDark / 3).coerceIn(14, 52)
+                        val targetG = if (useExpressiveMaps) (92 - fgDark / 4).coerceIn(60, 102) else (102 - fgDark / 3).coerceIn(58, 112)
+                        val targetB = if (useExpressiveMaps) (112 - fgDark / 4).coerceIn(82, 128) else (182 - fgDark / 5).coerceIn(138, 196)
                         outR = (outR * (256 - wBlue) + targetR * wBlue) shr 8
                         outG = (outG * (256 - wBlue) + targetG * wBlue) shr 8
                         outB = (outB * (256 - wBlue) + targetB * wBlue) shr 8
@@ -6657,16 +6974,19 @@ internal object MapTileEngine {
                     if (!isGreenForeground) {
                         val shade = ((lum - 195) * 16) / 100
                         var targetR = when {
+                            useExpressiveMaps -> (184 + shade).coerceIn(158, 206)
                             !useDark -> ((if (useModern) 194 else 206) + shade).coerceIn(176, 224)
                             useOled -> ((if (useModern) 5 else 4) + shade / 2).coerceIn(2, 16)
                             else -> ((if (useModern) 18 else 24) + shade).coerceIn(14, 42)
                         }
                         var targetG = when {
+                            useExpressiveMaps -> (222 + shade).coerceIn(196, 238)
                             !useDark -> ((if (useModern) 228 else 232) + shade).coerceIn(210, 244)
                             useOled -> ((if (useModern) 24 else 20) + shade).coerceIn(12, 38)
                             else -> ((if (useModern) 54 else 50) + shade).coerceIn(38, 74)
                         }
                         var targetB = when {
+                            useExpressiveMaps -> (156 + shade).coerceIn(130, 178)
                             !useDark -> ((if (useModern) 200 else 200) + shade).coerceIn(182, 220)
                             useOled -> ((if (useModern) 18 else 15) + shade).coerceIn(8, 30)
                             else -> ((if (useModern) 46 else 43) + shade).coerceIn(30, 62)
@@ -6680,11 +7000,11 @@ internal object MapTileEngine {
                         outG = (outG * (256 - wGreen) + targetG * wGreen) shr 8
                         outB = (outB * (256 - wGreen) + targetB * wGreen) shr 8
                     } else if (!useDark) {
-                        // Daylight forest tree icons and park text -> rich botanical emerald
+                        // Daylight / Expressive forest tree icons and park text -> rich botanical olive-emerald
                         val fgStrength = ((174 - lum) + localDip * 3).coerceIn(12, 180)
-                        val targetR = (54 - (fgStrength * 18) / 100).coerceIn(22, 58)
-                        val targetG = (132 - (fgStrength * 24) / 100).coerceIn(82, 138)
-                        val targetB = (78 - (fgStrength * 18) / 100).coerceIn(42, 84)
+                        val targetR = (if (useExpressiveMaps) 64 else 54 - (fgStrength * 18) / 100).coerceIn(22, 70)
+                        val targetG = (if (useExpressiveMaps) 124 else 132 - (fgStrength * 24) / 100).coerceIn(82, 138)
+                        val targetB = (if (useExpressiveMaps) 58 else 78 - (fgStrength * 18) / 100).coerceIn(42, 84)
                         outR = (outR * (256 - wGreen) + targetR * wGreen) shr 8
                         outG = (outG * (256 - wGreen) + targetG * wGreen) shr 8
                         outB = (outB * (256 - wGreen) + targetB * wGreen) shr 8
@@ -6706,16 +7026,19 @@ internal object MapTileEngine {
                     val orangeTone = ((r - g - 6) * 3).coerceIn(0, 32)
                     val lumMod = ((lum - 190) * 22) / 100
                     var targetR = when {
+                        useExpressiveMaps -> (243 - orangeTone / 4 + lumMod / 3).coerceIn(220, 252)
                         !useDark -> ((if (useModern) 246 else 242) - orangeTone / 3 + lumMod / 2).coerceIn(216, 252)
                         useOled -> ((if (useModern) 126 else 112) + orangeTone + lumMod).coerceIn(82, 168)
                         else -> ((if (useModern) 142 else 126) + orangeTone + lumMod).coerceIn(96, 184)
                     }
                     var targetG = when {
+                        useExpressiveMaps -> (184 - orangeTone / 2 + lumMod / 2).coerceIn(154, 214)
                         !useDark -> ((if (useModern) 194 else 198) - orangeTone / 2 + lumMod / 2).coerceIn(162, 224)
                         useOled -> ((if (useModern) 96 else 88) + orangeTone / 2 + lumMod).coerceIn(64, 132)
                         else -> ((if (useModern) 110 else 100) + orangeTone / 2 + lumMod).coerceIn(76, 146)
                     }
                     var targetB = when {
+                        useExpressiveMaps -> (122 - orangeTone + lumMod / 2).coerceIn(94, 158)
                         !useDark -> ((if (useModern) 114 else 124) - orangeTone + lumMod / 2).coerceIn(88, 164)
                         useOled -> ((if (useModern) 62 else 58) + lumMod).coerceIn(42, 92)
                         else -> ((if (useModern) 76 else 72) + lumMod).coerceIn(54, 108)
@@ -6733,25 +7056,25 @@ internal object MapTileEngine {
                 }
 
                 // 3. Text/Icon Halo & Casing Contrast Enhancer:
-                // In OSM tiles, dark text strokes and POI icons (minLum3x3 < 152) are surrounded by a bright halo (lum >= 204).
-                // In Dark mode we pull this halo to deep navy-slate (#101622), in AMOLED mode to pure black (#000000),
-                // and in Light mode to crisp white (#FFFFFF) so every letter and icon is razor-sharp!
                 if (lum >= 202 && minLum3x3 < 152 && (lum - minLum3x3) >= 38) {
                     val haloStrength = (((lum - 200) * 5).coerceIn(0, 256) * ((156 - minLum3x3) * 3).coerceIn(0, 256)) shr 8
-                    val clampedHalo = haloStrength.coerceIn(0, if (useModern || useM3 || useOled || !useDark) 238 else 220)
+                    val clampedHalo = haloStrength.coerceIn(0, if (useModern || useM3 || useOled || !useDark || useExpressiveMaps) 238 else 220)
                     val haloR = when {
+                        useExpressiveMaps -> 253
                         !useDark -> 255
                         useOled -> 0
                         useModern -> 10
                         else -> 16
                     }
                     val haloG = when {
+                        useExpressiveMaps -> 248
                         !useDark -> 255
                         useOled -> 0
                         useModern -> 16
                         else -> 22
                     }
                     val haloB = when {
+                        useExpressiveMaps -> 238
                         !useDark -> 255
                         useOled -> 0
                         useModern -> 26
@@ -7475,579 +7798,4 @@ private val OFFLINE_MAP_PLACES: List<OfflineMapPlace> = listOf(
     OfflineMapPlace("Βελιγράδι", "Belgrade", 44.7866, 20.4489, isCountry = false, minZoom = 4.5f, maxZoom = 14.0f),
     OfflineMapPlace("Βουδαπέστη", "Budapest", 47.4979, 19.0402, isCountry = false, minZoom = 4.5f, maxZoom = 14.0f)
 )
-
-private const val OPTICAL_LENS_AGSL_SHADER = """
-uniform shader content;
-uniform float2 uSize;
-uniform float uIsDark;
-
-float computeGlassSphereRefract(float r, float z, float nr, float nz, float eta) {
-    float sinT = nr * eta;
-    float cosT = sqrt(max(1.0 - sinT * sinT, 0.001));
-    float tanDeflect = (nr * cosT - nz * sinT) / max(nz * cosT + nr * sinT, 0.05);
-    float deflect = 0.62 * (z + 0.30) * tanDeflect;
-    return clamp(r - deflect, 0.0, 1.0);
-}
-
-half4 main(float2 fragCoord) {
-    float2 halfSize = uSize * 0.5;
-    float R = max(min(halfSize.x, halfSize.y), 1.0);
-    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
-    float2 p = fragCoord - halfSize;
-
-    // Unified exact SDF spine projection for circles AND horizontal/vertical capsules:
-    // - Circles: innerHalf == (0,0), anchorPt == (0,0), basePt == halfSize
-    // - Capsule pills & glass menu: anchorPt slides along the inner spine so both straight
-    //   walls and semicircular end caps share C1-continuous crystal glass dome refraction
-    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
-    float2 dVec = p - anchorPt;
-    float dist = length(dVec);
-    float r = clamp(dist / R, 0.0, 1.0);
-    float2 dir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
-    float2 basePt = halfSize + anchorPt;
-
-    float2 minBound = float2(0.5, 0.5);
-    float2 maxBound = max(uSize - float2(0.5, 0.5), minBound);
-
-    // Super-spherical crystal glass dome: crystal-clear near-1:1 center steepening smoothly into
-    // an intense curved outer wall that bends straight lines & splits prismatic yellow/blue fringes
-    float rClamped = r * 0.985;
-    float r2 = rClamped * rClamped;
-    float r3 = r2 * rClamped;
-    float z = sqrt(max(1.0 - r3, 0.018));
-    float slope = (1.55 * r2) / z;
-    float invLen = 1.0 / sqrt(1.0 + slope * slope);
-    float nr = slope * invLen;
-    float nz = invLen;
-
-    // 4-wavelength physical Snell's-law chromatic dispersion (Red, Amber-Yellow, Cyan-Green, Sapphire-Blue)
-    float rSrcR = computeGlassSphereRefract(r, z, nr, nz, 0.705);
-    float rSrcY = computeGlassSphereRefract(r, z, nr, nz, 0.665);
-    float rSrcC = computeGlassSphereRefract(r, z, nr, nz, 0.625);
-    float rSrcB = computeGlassSphereRefract(r, z, nr, nz, 0.575);
-
-    float2 posR = clamp(basePt + dir * (rSrcR * R), minBound, maxBound);
-    float2 posY = clamp(basePt + dir * (rSrcY * R), minBound, maxBound);
-    float2 posC = clamp(basePt + dir * (rSrcC * R), minBound, maxBound);
-    float2 posB = clamp(basePt + dir * (rSrcB * R), minBound, maxBound);
-
-    half4 cR = content.eval(posR);
-    half4 cY = content.eval(posY);
-    half4 cC = content.eval(posC);
-    half4 cB = content.eval(posB);
-
-    // Spectral recombination yielding authentic warm yellow-gold & cool sapphire-blue prism fringes
-    half3 rgb = half3(
-        cR.r * half(0.62) + cY.r * half(0.38),
-        cY.g * half(0.36) + cC.g * half(0.64),
-        cC.b * half(0.26) + cB.b * half(0.74)
-    );
-
-    // Subtle total-internal-reflection rim wrap at the extreme outer edge
-    float rimWrap = smoothstep(0.86, 0.995, r);
-    if (rimWrap > 0.001) {
-        float2 oppPos = clamp(basePt - dir * (r * 0.72 * R), minBound, maxBound);
-        half3 oppCol = content.eval(oppPos).rgb;
-        rgb = mix(rgb, oppCol, half(rimWrap * 0.22));
-    }
-
-    // Studio Fresnel 3D glass volume shading (silky rim depth & subtle caustic without any hard outline)
-    float fresnel = max(1.0 - nz, 0.0);
-    float fresnel2 = fresnel * fresnel;
-    float topArc = clamp(-dir.y * 0.55 + 0.45, 0.0, 1.0);
-    float bottomArc = clamp(dir.y * 0.55 + 0.45, 0.0, 1.0);
-    float2 normRel = float2(p.x / max(halfSize.x, 1.0), p.y / max(halfSize.y, 1.0));
-    float causticDist = length(normRel - float2(0.30, 0.34));
-
-    if (uIsDark < 0.5) {
-        float rimShade = fresnel2 * (0.14 + 0.16 * topArc + 0.10 * bottomArc);
-        rgb = mix(rgb, half3(half(0.38), half(0.42), half(0.46)) * cC.a, half(rimShade));
-        float caustic = (1.0 - smoothstep(0.0, 0.44, causticDist)) * 0.06 * float(cC.a);
-        rgb = clamp(rgb + half3(half(caustic)), half3(0.0), half3(cC.a));
-    } else {
-        float darkDepth = smoothstep(0.60, 0.92, r) * 0.14;
-        rgb = rgb * half(1.0 - darkDepth);
-        float rimGlow = fresnel2 * (0.14 + 0.16 * topArc + 0.08 * bottomArc) * float(cC.a);
-        float caustic = (1.0 - smoothstep(0.0, 0.42, causticDist)) * 0.05 * float(cC.a);
-        rgb = clamp(rgb + half3(half(rimGlow + caustic)), half3(0.0), half3(cC.a));
-    }
-
-    return half4(rgb, cC.a);
-}
-"""
-
-private const val OPTICAL_EDGE_SCOOP_AGSL_SHADER = """
-uniform shader content;
-uniform float2 uSize;
-uniform float uIsDark;
-uniform float uIsCapsule;
-uniform float uMarginPx;
-uniform float2 uValidMin;
-uniform float2 uValidMax;
-
-half4 main(float2 fragCoord) {
-    float2 halfSize = uSize * 0.5;
-    float R = max(min(halfSize.x, halfSize.y), 1.0);
-    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
-    float2 p = fragCoord - halfSize;
-
-    // Exact circle & horizontal capsule SDF spine projection
-    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
-    float2 dVec = p - anchorPt;
-    float dist = length(dVec);
-    float r = clamp(dist / R, 0.0, 1.0);
-    float2 dir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
-    float2 basePt = halfSize + anchorPt;
-
-    float2 minTex = float2(0.5, 0.5);
-    float2 maxTex = max(uSize - float2(0.5, 0.5), minTex);
-    float2 marginVec = float2(uMarginPx, uMarginPx);
-    float2 texScale = uSize / max(uSize + marginVec * 2.0, float2(1.0, 1.0));
-
-    float bevelStart;
-    float t;
-    float rSrc;
-    float dispAmp;
-
-    if (uIsCapsule < 0.5) {
-        // === CIRCULAR BUTTONS: Active 360-degree Liquid Glass Edge Scoop ===
-        // Crystal-clear 1:1 center plateau transitioning smoothly into a deep outward
-        // refractive meniscus that actively scoops live map pixels from OUTSIDE the edge
-        // right onto the curved outer glass wall (zero painted white ring).
-        bevelStart = 0.44;
-        t = clamp((r - bevelStart) / (1.0 - bevelStart), 0.0, 1.0);
-        float t2 = t * t;
-        float t3 = t2 * t;
-        rSrc = r + 0.78 * t2 + 0.26 * t3;
-        dispAmp = 0.044 * t2;
-    } else {
-        // === HORIZONTAL PILLS & GLASS MENU: Independently Tuned Capsule Edge Scoop ===
-        // Straight top/bottom rails stay 1:1 across the middle strip so labels & scale bars
-        // stay razor-sharp while top/bottom lips actively scoop the background above & below.
-        // Semicircular left/right end caps scoop smoothly 180 degrees around the ends.
-        float capMix = smoothstep(0.0, 0.84, abs(dir.x));
-        bevelStart = mix(0.42, 0.36, capMix);
-        t = clamp((r - bevelStart) / max(1.0 - bevelStart, 0.05), 0.0, 1.0);
-        float t2 = t * t;
-        float t3 = t2 * t;
-        float scoopQuad = mix(0.82, 0.86, capMix);
-        float scoopCube = mix(0.26, 0.28, capMix);
-        rSrc = r + scoopQuad * t2 + scoopCube * t3;
-
-        if (innerHalf.x > 0.5) {
-            float endSign = anchorPt.x >= 0.0 ? 1.0 : -1.0;
-            float spinePull = endSign * R * 0.035 * t2 * capMix;
-            basePt.x = basePt.x + spinePull;
-        }
-        dispAmp = mix(0.036, 0.044, capMix) * t2;
-    }
-
-    // Clamp to valid map viewport coordinates so buttons near screen edges scoop real map
-    // pixels cleanly without bleeding off-screen fill color
-    float2 screenR = clamp(basePt + dir * ((rSrc + dispAmp) * R), uValidMin, uValidMax);
-    float2 screenY = clamp(basePt + dir * ((rSrc + dispAmp * 0.35) * R), uValidMin, uValidMax);
-    float2 screenC = clamp(basePt + dir * ((rSrc - dispAmp * 0.35) * R), uValidMin, uValidMax);
-    float2 screenB = clamp(basePt + dir * ((rSrc - dispAmp) * R), uValidMin, uValidMax);
-
-    float2 posR = clamp((screenR + marginVec) * texScale, minTex, maxTex);
-    float2 posY = clamp((screenY + marginVec) * texScale, minTex, maxTex);
-    float2 posC = clamp((screenC + marginVec) * texScale, minTex, maxTex);
-    float2 posB = clamp((screenB + marginVec) * texScale, minTex, maxTex);
-
-    half4 cR = content.eval(posR);
-    half4 cY = content.eval(posY);
-    half4 cC = content.eval(posC);
-    half4 cB = content.eval(posB);
-
-    half3 rgb = half3(
-        cR.r * half(0.62) + cY.r * half(0.38),
-        cY.g * half(0.36) + cC.g * half(0.64),
-        cC.b * half(0.26) + cB.b * half(0.74)
-    );
-    half alpha = cC.a;
-
-    // Pure transparent optical glass depth — ZERO permanent white ring!
-    // Preserves the exact scooped background hue everywhere (uniform water stays pure water)
-    // with only delicate hue-preserving glass thickness contrast at the grazing edge.
-    float glassEdgeDepth = t * t;
-    if (uIsDark < 0.5) {
-        float absorb = glassEdgeDepth * 0.10;
-        rgb = rgb * half(1.0 - absorb);
-    } else {
-        float absorb = smoothstep(0.10, 0.72, t) * (1.0 - smoothstep(0.78, 1.0, t)) * 0.12;
-        rgb = rgb * half(1.0 - absorb);
-        float ty = clamp(-dir.y, 0.0, 1.0);
-        float topSheen = (ty * ty * ty) * smoothstep(0.65, 0.98, r) * 0.10 * float(alpha);
-        rgb = clamp(rgb + half3(half(topSheen)), half3(0.0), half3(alpha));
-    }
-
-    return half4(rgb, alpha);
-}
-"""
-
-private const val SNELL_LIQUID_GLASS_AGSL_SHADER = """
-uniform shader content;
-uniform float2 uSize;
-uniform float uIsDark;
-uniform float uIsCapsule;
-
-float computeConvexSquircleDisplacement(
-    float xNorm,
-    float baseThickness,
-    float bezelHeight,
-    float slopeScale,
-    float eta,
-    float maxDisp
-) {
-    // Convex squircle height profile h(x) = (1 - (1 - x)^4)^(1/4), strictly GPU-safe (no pow(0, y))
-    float u = clamp(1.0 - xNorm, 0.0, 1.0);
-    float u2 = u * u;
-    float u3 = u2 * u;
-    float u4 = u2 * u2;
-    float inner = max(1.0 - u4, 0.0004);
-    float h = sqrt(sqrt(inner));
-    float h3 = max(h * h * h, 0.010);
-
-    float slope = slopeScale * (u3 / h3);
-    float invLen = 1.0 / sqrt(1.0 + slope * slope);
-    float nr = slope * invLen;
-    float nz = invLen;
-
-    // Physical Snell's Law: n1 * sin(theta1) = n2 * sin(theta2), eta = 1.0 / IOR
-    float sinT = min(nr * eta, 0.995);
-    float cosT = sqrt(max(1.0 - sinT * sinT, 0.001));
-    // Refracted ray deflects INWARD toward the lens interior by angle (theta1 - theta2)
-    float tanDeflect = max(nr * cosT - nz * sinT, 0.0) / max(nz * cosT + nr * sinT, 0.045);
-
-    float totalHeight = baseThickness + h * bezelHeight;
-    return min(totalHeight * tanDeflect, maxDisp);
-}
-
-half4 main(float2 fragCoord) {
-    float2 halfSize = uSize * 0.5;
-    float R = max(min(halfSize.x, halfSize.y), 1.0);
-    float2 innerHalf = max(halfSize - float2(R, R), float2(0.0, 0.0));
-    float2 p = fragCoord - halfSize;
-
-    // Exact C1-continuous SDF spine projection for circles (innerHalf == 0) & capsule pills
-    float2 anchorPt = clamp(p, -innerHalf, innerHalf);
-    float2 dVec = p - anchorPt;
-    float dist = length(dVec);
-    float distFromEdge = max(R - dist, 0.0);
-    float2 outwardDir = dist > 0.0001 ? (dVec / dist) : float2(0.0, 0.0);
-
-    float2 minBound = float2(0.5, 0.5);
-    float2 maxBound = max(uSize - float2(0.5, 0.5), minBound);
-
-    float bezelWidth;
-    float baseThickness;
-    float bezelHeight;
-    float slopeScale;
-    float maxDisp;
-    if (uIsCapsule < 0.5) {
-        // Circular glass dome: clear center transitioning smoothly into deep convex rim wrap
-        bezelWidth = R * 0.88;
-        baseThickness = R * 1.12;
-        bezelHeight = R * 0.56;
-        slopeScale = 1.00;
-        maxDisp = R * 1.52;
-    } else {
-        // Horizontal pill / capsule glass: crystal-clear unblurred center strip + scale-adapted
-        // convex Snell refraction bezel wrapping seamlessly around rails and semicircular end caps
-        bezelWidth = R * 0.76;
-        baseThickness = R * 1.16;
-        bezelHeight = R * 0.55;
-        slopeScale = 1.04;
-        maxDisp = R * 1.50;
-    }
-
-    float xNorm = clamp(distFromEdge / max(bezelWidth, 1.0), 0.0, 1.0);
-
-    // Subtle physical glass chromatic dispersion (IOR_R = 1.49, IOR_G = 1.52, IOR_B = 1.55)
-    float dispR = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6711, maxDisp);
-    float dispG = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6579, maxDisp);
-    float dispB = computeConvexSquircleDisplacement(xNorm, baseThickness, bezelHeight, slopeScale, 0.6452, maxDisp);
-
-    // Refracted rays bend INWARD (-outwardDir), keeping every sample at 1:1 native map resolution
-    float2 posR = clamp(fragCoord - outwardDir * dispR, minBound, maxBound);
-    float2 posG = clamp(fragCoord - outwardDir * dispG, minBound, maxBound);
-    float2 posB = clamp(fragCoord - outwardDir * dispB, minBound, maxBound);
-
-    half4 cR = content.eval(posR);
-    half4 cG = content.eval(posG);
-    half4 cB = content.eval(posB);
-
-    half3 rgb = half3(cR.r, cG.g, cB.b);
-    half alpha = cG.a;
-
-    // Surface slope normal for authentic Fresnel & dual-lobe rim specular lighting
-    float u = clamp(1.0 - xNorm, 0.0, 1.0);
-    float u2 = u * u;
-    float u3 = u2 * u;
-    float u4 = u2 * u2;
-    float h = sqrt(sqrt(max(1.0 - u4, 0.0004)));
-    float slope = slopeScale * (u3 / max(h * h * h, 0.010));
-    float nz = 1.0 / sqrt(1.0 + slope * slope);
-    float fresnel = max(1.0 - nz, 0.0);
-    float fresnel2 = fresnel * fresnel;
-
-    // Dual-lobe studio rim reflection axis (top-left <-> bottom-right)
-    float2 lightDir = float2(-0.552, -0.834);
-    float align = abs(dot(outwardDir, lightDir));
-    float align2 = align * align;
-
-    // Scale-adapted crisp hairline specular rim & subtle inner bezel depth contour
-    float hairlineIn = clamp(R * 0.015, 0.55, 1.05);
-    float hairlineOut = clamp(R * 0.052, 1.45, 2.35);
-    float hairline = 1.0 - smoothstep(hairlineIn, hairlineOut, distFromEdge);
-    float cIn = clamp(R * 0.028, 0.85, 1.45);
-    float cMid = clamp(R * 0.090, 2.20, 4.30);
-    float cOut = clamp(R * 0.215, 4.80, 10.00);
-    float innerContour = smoothstep(cIn, cMid, distFromEdge) * (1.0 - smoothstep(cMid, cOut, distFromEdge));
-
-    float bottomArc = clamp(outwardDir.y, 0.0, 1.0);
-    if (uIsCapsule < 0.5) {
-        // Circle: crystal-clear optical dome with crisp rim highlight and subtle bottom thickness
-        float depthShade = innerContour * (0.04 + 0.05 * bottomArc);
-        rgb = rgb * half(1.0 - depthShade);
-
-        float sheen = (uIsDark < 0.5)
-            ? (0.022 + fresnel2 * (0.045 + 0.055 * align2) + hairline * (0.24 + 0.34 * align2))
-            : (0.018 + fresnel2 * (0.040 + 0.055 * align2) + hairline * (0.22 + 0.36 * align2));
-        rgb = mix(rgb, half3(alpha), half(clamp(sheen, 0.0, 0.62)));
-    } else {
-        // Pill: crystal-clear unblurred optical liquid glass adapted to pill scale & size
-        float depthShade = innerContour * (uIsDark < 0.5 ? (0.045 + 0.045 * bottomArc) : (0.060 + 0.045 * bottomArc));
-        rgb = rgb * half(1.0 - depthShade);
-
-        float sheen = (uIsDark < 0.5)
-            ? (0.018 + fresnel2 * (0.048 + 0.058 * align2) + hairline * (0.25 + 0.35 * align2))
-            : (0.015 + fresnel2 * (0.042 + 0.056 * align2) + hairline * (0.23 + 0.37 * align2));
-        rgb = mix(rgb, half3(alpha), half(clamp(sheen, 0.0, 0.62)));
-    }
-
-    return half4(clamp(rgb, half3(0.0), half3(alpha)), alpha);
-}
-"""
-
-private class MapLensButtonBuffer {
-    var buttonRootOffset by mutableStateOf(Offset.Zero)
-
-    // Cached API 33+ GPU RuntimeShader (and optional Blur) RenderEffect keyed by button size, blur, mode & theme
-    private var cachedEffectW = -1f
-    private var cachedEffectH = -1f
-    private var cachedBlurPx = -1f
-    private var cachedIsDark: Boolean? = null
-    private var cachedEdgeScoop: Boolean? = null
-    private var cachedLiquidGlass: Boolean? = null
-    private var cachedIsCapsule: Boolean? = null
-    private var cachedMarginPx = -1f
-    private var cachedValidMinX = Float.NaN
-    private var cachedValidMinY = Float.NaN
-    private var cachedValidMaxX = Float.NaN
-    private var cachedValidMaxY = Float.NaN
-    private var cachedComposeRenderEffect: androidx.compose.ui.graphics.RenderEffect? = null
-    private var cachedLiquidShader: RuntimeShader? = null
-    private var cachedEdgeScoopShader: RuntimeShader? = null
-    private var cachedLegacyLensShader: RuntimeShader? = null
-
-    fun getOrCreateHardwareLensEffect(
-        widthPx: Float,
-        heightPx: Float,
-        blurRadiusPx: Float,
-        isDark: Boolean,
-        edgeScoop: Boolean = false,
-        liquidGlass: Boolean = false,
-        isCapsule: Boolean = false,
-        marginPx: Float = 0f,
-        validMinX: Float = 0f,
-        validMinY: Float = 0f,
-        validMaxX: Float = widthPx,
-        validMaxY: Float = heightPx
-    ): androidx.compose.ui.graphics.RenderEffect? {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return null
-        val w = widthPx.coerceAtLeast(2f)
-        val h = heightPx.coerceAtLeast(2f)
-        val blur = if (blurRadiusPx <= 0.05f) 0f else blurRadiusPx.coerceIn(0.8f, 10f)
-        val useEdgeScoop = edgeScoop && !liquidGlass
-        val safeMargin = if (useEdgeScoop) marginPx.coerceAtLeast(0f) else 0f
-        if (cachedComposeRenderEffect != null &&
-            abs(w - cachedEffectW) < 0.5f &&
-            abs(h - cachedEffectH) < 0.5f &&
-            abs(blur - cachedBlurPx) < 0.2f &&
-            cachedIsDark == isDark &&
-            cachedEdgeScoop == useEdgeScoop &&
-            cachedLiquidGlass == liquidGlass &&
-            cachedIsCapsule == isCapsule &&
-            abs(safeMargin - cachedMarginPx) < 0.5f &&
-            (!useEdgeScoop || (
-                abs(validMinX - cachedValidMinX) < 0.5f &&
-                abs(validMinY - cachedValidMinY) < 0.5f &&
-                abs(validMaxX - cachedValidMaxX) < 0.5f &&
-                abs(validMaxY - cachedValidMaxY) < 0.5f
-            ))
-        ) {
-            return cachedComposeRenderEffect
-        }
-        return try {
-            val shader = when {
-                liquidGlass -> {
-                    val s = cachedLiquidShader ?: RuntimeShader(SNELL_LIQUID_GLASS_AGSL_SHADER).also {
-                        cachedLiquidShader = it
-                    }
-                    s.apply {
-                        setFloatUniform("uSize", w, h)
-                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
-                        setFloatUniform("uIsCapsule", if (isCapsule) 1.0f else 0.0f)
-                    }
-                }
-                useEdgeScoop -> {
-                    val s = cachedEdgeScoopShader ?: RuntimeShader(OPTICAL_EDGE_SCOOP_AGSL_SHADER).also {
-                        cachedEdgeScoopShader = it
-                    }
-                    s.apply {
-                        setFloatUniform("uSize", w, h)
-                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
-                        setFloatUniform("uIsCapsule", if (isCapsule) 1.0f else 0.0f)
-                        setFloatUniform("uMarginPx", safeMargin)
-                        setFloatUniform("uValidMin", validMinX, validMinY)
-                        setFloatUniform("uValidMax", validMaxX, validMaxY)
-                    }
-                }
-                else -> {
-                    val s = cachedLegacyLensShader ?: RuntimeShader(OPTICAL_LENS_AGSL_SHADER).also {
-                        cachedLegacyLensShader = it
-                    }
-                    s.apply {
-                        setFloatUniform("uSize", w, h)
-                        setFloatUniform("uIsDark", if (isDark) 1.0f else 0.0f)
-                    }
-                }
-            }
-            val lensEffect = RenderEffect.createRuntimeShaderEffect(shader, "content")
-            val finalEffect = if (blur > 0.05f) {
-                val blurEffect = RenderEffect.createBlurEffect(
-                    blur,
-                    blur,
-                    android.graphics.Shader.TileMode.CLAMP
-                )
-                RenderEffect.createChainEffect(lensEffect, blurEffect).asComposeRenderEffect()
-            } else {
-                lensEffect.asComposeRenderEffect()
-            }
-            cachedEffectW = w
-            cachedEffectH = h
-            cachedBlurPx = blur
-            cachedIsDark = isDark
-            cachedEdgeScoop = useEdgeScoop
-            cachedLiquidGlass = liquidGlass
-            cachedIsCapsule = isCapsule
-            cachedMarginPx = safeMargin
-            cachedValidMinX = validMinX
-            cachedValidMinY = validMinY
-            cachedValidMaxX = validMaxX
-            cachedValidMaxY = validMaxY
-            cachedComposeRenderEffect = finalEffect
-            finalEffect
-        } catch (_: Throwable) {
-            null
-        }
-    }
-
-    // 3-slot Bitmap ring buffer for API 24-32 fallback so RenderThread never races with UI bitmap writes
-    private val ringSize = 3
-    private val ringBitmaps = arrayOfNulls<Bitmap>(ringSize)
-    private val ringImageBitmaps = arrayOfNulls<ImageBitmap>(ringSize)
-    private val ringCanvases = arrayOfNulls<androidx.compose.ui.graphics.Canvas>(ringSize)
-    private var ringIndex = 0
-    private val canvasDrawScope = CanvasDrawScope()
-
-    private val meshDivs = 16
-    private val meshVerts = FloatArray((meshDivs + 1) * (meshDivs + 1) * 2)
-    private val meshPaint = android.graphics.Paint(
-        android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.FILTER_BITMAP_FLAG
-    )
-
-    fun drawWarpedMapBackground(
-        targetScope: DrawScope,
-        density: Density,
-        layoutDirection: LayoutDirection,
-        widthPx: Float,
-        heightPx: Float,
-        drawContent: DrawScope.() -> Unit
-    ) {
-        // Native 1:1 sharp mesh sampling without blur on API < 33 fallback
-        val blurScale = 1.0f
-        val w = (widthPx * blurScale).roundToInt().coerceIn(4, 768)
-        val h = (heightPx * blurScale).roundToInt().coerceIn(4, 384)
-
-        val slot = ringIndex
-        ringIndex = (ringIndex + 1) % ringSize
-
-        var bmp = ringBitmaps[slot]
-        if (bmp == null || bmp.width != w || bmp.height != h) {
-            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-            ringBitmaps[slot] = bmp
-            val imgBmp = bmp.asImageBitmap()
-            ringImageBitmaps[slot] = imgBmp
-            ringCanvases[slot] = androidx.compose.ui.graphics.Canvas(imgBmp)
-        } else {
-            bmp.eraseColor(android.graphics.Color.TRANSPARENT)
-        }
-
-        val canvas = ringCanvases[slot] ?: return
-        canvasDrawScope.draw(
-            density = density,
-            layoutDirection = layoutDirection,
-            canvas = canvas,
-            size = Size(widthPx.coerceAtLeast(1f), heightPx.coerceAtLeast(1f))
-        ) {
-            val sx = w.toFloat() / widthPx.coerceAtLeast(1f)
-            val sy = h.toFloat() / heightPx.coerceAtLeast(1f)
-            withTransform({
-                scale(scaleX = sx, scaleY = sy, pivot = Offset.Zero)
-            }) {
-                drawContent()
-            }
-        }
-
-        // Stronger smooth water-droplet lens mesh expansion for API < 33 devices
-        val isCircle = widthPx <= heightPx * 1.15f
-        val halfW = widthPx * 0.5f
-        val halfH = heightPx * 0.5f
-        var idx = 0
-        for (iy in 0..meshDivs) {
-            val v = iy.toFloat() / meshDivs.toFloat()
-            val ny = (v - 0.5f) * 2f
-            for (ix in 0..meshDivs) {
-                val u = ix.toFloat() / meshDivs.toFloat()
-                val nx = (u - 0.5f) * 2f
-                val r = kotlin.math.sqrt(nx * nx + ny * ny).coerceIn(0f, 1.42f)
-                val normalizedR = (r / 1.0f).coerceIn(0f, 1f)
-                val r2 = normalizedR * normalizedR
-                val lensBulge = if (isCircle) {
-                    // High-curvature rim bending without over-magnifying center
-                    1f + 0.30f * (1f - r2) + 0.78f * normalizedR * (1f - normalizedR)
-                } else {
-                    1f + 0.92f * (1f - r2)
-                }
-                val warpedNx = (nx * lensBulge).coerceIn(-1.14f, 1.14f)
-                val warpedNy = (ny * lensBulge).coerceIn(-1.14f, 1.14f)
-                meshVerts[idx++] = halfW + warpedNx * halfW
-                meshVerts[idx++] = halfH + warpedNy * halfH
-            }
-        }
-
-        targetScope.drawContext.canvas.nativeCanvas.drawBitmapMesh(
-            bmp,
-            meshDivs,
-            meshDivs,
-            meshVerts,
-            0,
-            null,
-            0,
-            meshPaint
-        )
-    }
-}
 

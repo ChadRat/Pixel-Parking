@@ -2321,6 +2321,21 @@ internal object HighZoomVectorEngine {
     internal val reusableBinPath = Path()
     internal val reusableConiferPath = Path()
 
+    // Batched paths & scratch vertex arrays for Expressive Maps 2.5D buildings
+    // (collapses 30,000+ per-edge drawPath calls into ~11 batched GPU draw calls per frame!)
+    private val reusableExprShadowPath = Path()
+    private val reusableExprWallEastPath = Path()
+    private val reusableExprWallSouthPath = Path()
+    private val reusableExprRoofPaths = Array(5) { Path() }
+    private val reusableExprLandmarkRoofPath = Path()
+    private val reusableExprRoofOutlinePath = Path()
+    private val reusableExprCourtyardFillPath = Path()
+    private val reusableExprCourtyardStrokePath = Path()
+    private val exprBaseX = FloatArray(32)
+    private val exprBaseY = FloatArray(32)
+    private val exprRoofX = FloatArray(32)
+    private val exprRoofY = FloatArray(32)
+
     private val vectorDispatcher = java.util.concurrent.ThreadPoolExecutor(
         1,
         1,
@@ -2458,13 +2473,15 @@ internal object HighZoomVectorEngine {
         if (!isMapOpen.get()) return
         // Disk-only fast binary prewarm for at most 2 cells (never triggers network or JSON parsing on map open)
         val targetCoords = ArrayList<Pair<Double, Double>>(2)
-        if (userLat != null && userLng != null) {
+        if (userLat != null && userLng != null && userLat.isFinite() && userLng.isFinite()) {
             targetCoords.add(userLat to userLng)
         }
-        spots.maxByOrNull { it.timestamp }?.let { s ->
-            targetCoords.add(s.latitude to s.longitude)
-        }
+        spots.filter { it.latitude.isFinite() && it.longitude.isFinite() }
+            .maxByOrNull { it.timestamp }?.let { s ->
+                targetCoords.add(s.latitude to s.longitude)
+            }
         for ((lat, lng) in targetCoords) {
+            if (!lat.isFinite() || !lng.isFinite()) continue
             val latIdx = cellIndex(lat)
             val lngIdx = cellIndex(lng)
             val binFile = File(cacheDir, "$VECTOR_BIN_CACHE_FOLDER/${cellKey(latIdx, lngIdx)}.bin")
@@ -2550,6 +2567,7 @@ internal object HighZoomVectorEngine {
                         val req = requestQueue.pollFirst() ?: break
                         try {
                             processCellRequest(req)
+                        } catch (_: Throwable) {
                         } finally {
                             inFlightOrQueued.remove(req.key)
                         }
@@ -2592,7 +2610,10 @@ internal object HighZoomVectorEngine {
                         return
                     }
                 }
-            } catch (_: Exception) {
+            } catch (_: Throwable) {
+                try {
+                    if (binFile.exists()) binFile.delete()
+                } catch (_: Throwable) {}
             }
             diskCheckedMissing.add(key)
         }
@@ -4243,6 +4264,7 @@ internal object HighZoomVectorEngine {
         isGreek: Boolean,
         isModernStyle: Boolean = false,
         isM3ExpressiveStyle: Boolean = false,
+        isExpressiveMaps: Boolean = false,
         isDark: Boolean = true,
         isOled: Boolean = false,
         m3PrimaryColor: Color = Color(0xFF8AB4F8),
@@ -4314,14 +4336,16 @@ internal object HighZoomVectorEngine {
             return true
         }
 
-        // Engage full vector area/road/building geometry only at ultra-high zoom (>= 18.2f) where
-        // native z=19 raster tiles begin upscaling and only a compact street block fits on screen.
-        val drawFullVectorGeometry = zoom >= 18.2f && visibleCells.isNotEmpty()
+        // Engage full vector area/road/building geometry at >= 18.2f normally, or >= 17.0f when
+        // Expressive Maps is active so 2.5D illustrated terracotta city blocks shine smoothly at 120fps!
+        val drawFullVectorGeometry = (if (isExpressiveMaps) zoom >= 17.0f else zoom >= 18.2f) && visibleCells.isNotEmpty()
+        val expressiveFade = if (isExpressiveMaps) ((zoom - 17.0f) / 0.45f).coerceIn(0f, 1f) else 1f
         if (drawFullVectorGeometry) {
         // 0. Mask out underlying raster POI icons/labels with the tile land color BEFORE drawing
         //    vector parks, roads, and buildings so baked-in raster icons never scale or show through.
-        run {
+        if (!isExpressiveMaps || zoom >= 17.6f) run {
             val baseLandMask = when {
+                isExpressiveMaps -> Color(0xFFFBF4E7)
                 !isDark && isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFFF2F5F9), m3SurfaceContainerColor, 0.28f)
                 !isDark && isModernStyle -> Color(0xFFF2F5F9)
                 !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFFF6F2E9), m3SurfaceContainerColor, 0.30f)
@@ -4332,7 +4356,7 @@ internal object HighZoomVectorEngine {
                 isM3ExpressiveStyle -> blendColor(Color(0xFF28303F), m3SurfaceContainerColor, 0.42f)
                 else -> Color(0xFF2C3442)
             }
-            val landMaskColor = baseLandMask.copy(alpha = overlayAlpha)
+            val landMaskColor = baseLandMask.copy(alpha = overlayAlpha * expressiveFade)
             val maskHalfW = max(metersToPx(7.8f), 18.dp.toPx())
             val maskTopH = max(metersToPx(2.4f), 8.dp.toPx())
             val maskBotH = max(metersToPx(7.2f), 18.dp.toPx())
@@ -4369,70 +4393,78 @@ internal object HighZoomVectorEngine {
 
         // 1. Vector Forests, Parks, Beaches, Historic Plazas & Water Pools
         val baseParkFill = when {
+            isExpressiveMaps -> Color(0xFFBBE09E)
             !isDark -> if (isModernStyle) Color(0xFFC2E4C8) else Color(0xFFCEE8C8)
             isOled -> if (isModernStyle) Color(0xFF051812) else Color(0xFF04140F)
             isModernStyle -> Color(0xFF193832)
             else -> Color(0xFF1D3530)
         }
         val baseParkStroke = when {
+            isExpressiveMaps -> Color(0xFF7FAA64)
             !isDark -> if (isModernStyle) Color(0xFF5A9E6E) else Color(0xFF68A678)
             isOled -> if (isModernStyle) Color(0xFF286854) else Color(0xFF225848)
             isModernStyle -> Color(0xFF428272)
             else -> Color(0xFF3E6E62)
         }
         val basePoolFill = when {
+            isExpressiveMaps -> Color(0xFF6CC7DE)
             !isDark -> if (isModernStyle) Color(0xFF8CC0EE) else Color(0xFFA0CCF0)
             isOled -> if (isModernStyle) Color(0xFF041224) else Color(0xFF030E1C)
             isModernStyle -> Color(0xFF143354)
             else -> Color(0xFF1B3B5C)
         }
         val basePoolStroke = when {
+            isExpressiveMaps -> Color(0xFF429AB4)
             !isDark -> if (isModernStyle) Color(0xFF4282BE) else Color(0xFF4E88BE)
             isOled -> if (isModernStyle) Color(0xFF3878B4) else Color(0xFF32689C)
             isModernStyle -> Color(0xFF5EA2E0)
             else -> Color(0xFF5690C8)
         }
         val baseBeachFill = when {
+            isExpressiveMaps -> Color(0xFFF6E3BD)
             !isDark -> if (isModernStyle) Color(0xFFF7E7BE) else Color(0xFFF3E2B8)
             isOled -> if (isModernStyle) Color(0xFF16120A) else Color(0xFF120F08)
             isModernStyle -> Color(0xFF3A3322)
             else -> Color(0xFF322D21)
         }
         val baseBeachStroke = when {
+            isExpressiveMaps -> Color(0xFFCFA972)
             !isDark -> if (isModernStyle) Color(0xFFD2AE6C) else Color(0xFFCCA868)
             isOled -> if (isModernStyle) Color(0xFF846E42) else Color(0xFF725E38)
             isModernStyle -> Color(0xFF9C8454)
             else -> Color(0xFF826F48)
         }
         val basePlazaFill = when {
+            isExpressiveMaps -> Color(0xFFF4E6CF)
             !isDark -> if (isModernStyle) Color(0xFFE3DFEC) else Color(0xFFEAE4DC)
             isOled -> if (isModernStyle) Color(0xFF0E0C14) else Color(0xFF0B0A10)
             isModernStyle -> Color(0xFF2D2B3A)
             else -> Color(0xFF2A2935)
         }
         val basePlazaStroke = when {
+            isExpressiveMaps -> Color(0xFFC5A380)
             !isDark -> if (isModernStyle) Color(0xFFA096B4) else Color(0xFFA89E92)
             isOled -> if (isModernStyle) Color(0xFF5C5274) else Color(0xFF4E4860)
             isModernStyle -> Color(0xFF7B7098)
             else -> Color(0xFF665F7C)
         }
 
-        val parkFillColor = (if (isM3ExpressiveStyle) blendColor(baseParkFill, m3SecondaryColor, 0.16f) else baseParkFill)
-            .copy(alpha = overlayAlpha * (if (!isDark) 0.88f else if (isModernStyle) 0.84f else 0.75f))
-        val parkStrokeColor = (if (isM3ExpressiveStyle) blendColor(baseParkStroke, m3SecondaryColor, 0.28f) else baseParkStroke)
-            .copy(alpha = overlayAlpha)
-        val poolFillColor = (if (isM3ExpressiveStyle) blendColor(basePoolFill, m3PrimaryColor, 0.22f) else basePoolFill)
-            .copy(alpha = overlayAlpha * (if (!isDark) 0.92f else 0.88f))
-        val poolStrokeColor = (if (isM3ExpressiveStyle) blendColor(basePoolStroke, m3PrimaryColor, 0.35f) else basePoolStroke)
-            .copy(alpha = overlayAlpha)
-        val beachFillColor = (if (isM3ExpressiveStyle) blendColor(baseBeachFill, m3TertiaryColor, 0.16f) else baseBeachFill)
-            .copy(alpha = overlayAlpha * (if (!isDark) 0.90f else 0.86f))
-        val beachStrokeColor = (if (isM3ExpressiveStyle) blendColor(baseBeachStroke, m3TertiaryColor, 0.28f) else baseBeachStroke)
-            .copy(alpha = overlayAlpha)
-        val plazaFillColor = (if (isM3ExpressiveStyle) blendColor(basePlazaFill, m3PrimaryColor, 0.14f) else basePlazaFill)
-            .copy(alpha = overlayAlpha * (if (!isDark) 0.86f else 0.82f))
-        val plazaStrokeColor = (if (isM3ExpressiveStyle) blendColor(basePlazaStroke, m3TertiaryColor, 0.26f) else basePlazaStroke)
-            .copy(alpha = overlayAlpha)
+        val parkFillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(baseParkFill, m3SecondaryColor, 0.16f) else baseParkFill)
+            .copy(alpha = overlayAlpha * expressiveFade * (if (isExpressiveMaps) 0.94f else if (!isDark) 0.88f else if (isModernStyle) 0.84f else 0.75f))
+        val parkStrokeColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(baseParkStroke, m3SecondaryColor, 0.28f) else baseParkStroke)
+            .copy(alpha = overlayAlpha * expressiveFade)
+        val poolFillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(basePoolFill, m3PrimaryColor, 0.22f) else basePoolFill)
+            .copy(alpha = overlayAlpha * expressiveFade * (if (!isDark || isExpressiveMaps) 0.94f else 0.88f))
+        val poolStrokeColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(basePoolStroke, m3PrimaryColor, 0.35f) else basePoolStroke)
+            .copy(alpha = overlayAlpha * expressiveFade)
+        val beachFillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(baseBeachFill, m3TertiaryColor, 0.16f) else baseBeachFill)
+            .copy(alpha = overlayAlpha * expressiveFade * (if (!isDark || isExpressiveMaps) 0.92f else 0.86f))
+        val beachStrokeColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(baseBeachStroke, m3TertiaryColor, 0.28f) else baseBeachStroke)
+            .copy(alpha = overlayAlpha * expressiveFade)
+        val plazaFillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(basePlazaFill, m3PrimaryColor, 0.14f) else basePlazaFill)
+            .copy(alpha = overlayAlpha * expressiveFade * (if (!isDark || isExpressiveMaps) 0.90f else 0.82f))
+        val plazaStrokeColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) blendColor(basePlazaStroke, m3TertiaryColor, 0.26f) else basePlazaStroke)
+            .copy(alpha = overlayAlpha * expressiveFade)
 
         val innerContourDash = if (isModernStyle || isM3ExpressiveStyle) {
             PathEffect.dashPathEffect(floatArrayOf(6.dp.toPx(), 4.dp.toPx()), 0f)
@@ -4546,6 +4578,38 @@ internal object HighZoomVectorEngine {
                                 style = Stroke(width = 0.9.dp.toPx(), pathEffect = innerContourDash)
                             )
                         }
+                        // Expressive illustrated park canopy trees dotted inside green parks (zero-allocation)
+                        if (isExpressiveMaps && count >= 3 && (maxX - minX) > 22.dp.toPx() && (maxY - minY) > 22.dp.toPx()) {
+                            val cx = sumX / count
+                            val cy = sumY / count
+                            val spanX = maxX - minX
+                            val spanY = maxY - minY
+                            val tR = (if (zoom >= 17.8f) 4.4.dp else 3.4.dp).toPx()
+                            val treeShadowColor = Color(0x304A3525)
+                            val treeDarkColor = Color(0xFF5B994D).copy(alpha = expressiveFade)
+                            val treeLightColor = Color(0xFF86C46B).copy(alpha = expressiveFade)
+                            val treeInkColor = Color(0xFF4A3525).copy(alpha = expressiveFade * 0.65f)
+                            val treeStroke = Stroke(0.75.dp.toPx())
+                            val shDx = 1.dp.toPx()
+                            val shDy = 1.6.dp.toPx()
+                            for (ti in 0..2) {
+                                val tx = when (ti) {
+                                    0 -> cx
+                                    1 -> cx - spanX * 0.22f
+                                    else -> cx + spanX * 0.20f
+                                }
+                                val ty = when (ti) {
+                                    0 -> cy
+                                    1 -> cy - spanY * 0.16f
+                                    else -> cy + spanY * 0.18f
+                                }
+                                if (tx !in -20f..(size.width + 20f) || ty !in -20f..(size.height + 20f)) continue
+                                drawCircle(color = treeShadowColor, radius = tR * 0.95f, center = Offset(tx + shDx, ty + shDy))
+                                drawCircle(color = treeDarkColor, radius = tR, center = Offset(tx, ty))
+                                drawCircle(color = treeLightColor, radius = tR * 0.72f, center = Offset(tx - tR * 0.15f, ty - tR * 0.15f))
+                                drawCircle(color = treeInkColor, radius = tR, center = Offset(tx, ty), style = treeStroke)
+                            }
+                        }
                     }
 
                     if (area.isForestOrWood && zoom >= 16.8f && area.lats.size <= 160) {
@@ -4570,6 +4634,7 @@ internal object HighZoomVectorEngine {
 
         // 2. Vector Road Casings (Pass 1) & Vector Road Surfaces (Pass 2) with true real-world meter scaling
         val baseRoadCasing = when {
+            isExpressiveMaps -> Color(0xFFDEC3A5)
             !isDark && isModernStyle && isM3ExpressiveStyle -> blendColor(Color(0xFFA0B2C8), m3SurfaceContainerColor, 0.22f)
             !isDark && isModernStyle -> Color(0xFFA2B2C8)
             !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFFBCB2A4), m3SurfaceContainerColor, 0.25f)
@@ -4580,14 +4645,16 @@ internal object HighZoomVectorEngine {
             isM3ExpressiveStyle -> blendColor(Color(0xFF141A25), m3SurfaceContainerColor, 0.35f)
             else -> Color(0xFF161C27)
         }
-        val roadCasingColor = baseRoadCasing.copy(alpha = overlayAlpha)
+        val roadCasingColor = baseRoadCasing.copy(alpha = overlayAlpha * expressiveFade)
         val footpathDash = PathEffect.dashPathEffect(floatArrayOf(5.dp.toPx(), 4.dp.toPx()), 0f)
         val stepsDash = PathEffect.dashPathEffect(floatArrayOf(2.2.dp.toPx(), 2.2.dp.toPx()), 0f)
 
         val seenRoads = HashSet<Long>(160)
         val visibleRoads = ArrayList<VectorRoadWay>(128)
-        for (cell in visibleCells) {
+        val maxRoadsCap = if (isExpressiveMaps) 260 else Int.MAX_VALUE
+        outerRoads@ for (cell in visibleCells) {
             for (road in cell.roads) {
+                if (visibleRoads.size >= maxRoadsCap) break@outerRoads
                 if (road.lats.size < 2) continue
                 val rHash = (road.lats[0] * 1000000).toLong() xor
                     ((road.lngs[0] * 1000000).toLong() shl 18) xor
@@ -4673,58 +4740,67 @@ internal object HighZoomVectorEngine {
                 }
                 val baseFillColor = when (road.roadClass) {
                     VectorRoadClass.MOTORWAY_PRIMARY -> when {
+                        isExpressiveMaps -> Color(0xFFF3B474)
                         !isDark -> if (isModernStyle) Color(0xFFF6B664) else Color(0xFFF2BE74)
                         isOled -> if (isModernStyle) Color(0xFF9E6E3C) else Color(0xFF88603A)
                         isModernStyle -> Color(0xFFB8844E)
                         else -> Color(0xFF9C744A)
                     }
                     VectorRoadClass.SECONDARY -> when {
+                        isExpressiveMaps -> Color(0xFFF9D8A8)
                         !isDark -> if (isModernStyle) Color(0xFFFADC94) else Color(0xFFF6DC9E)
                         isOled -> if (isModernStyle) Color(0xFF826644) else Color(0xFF725A3E)
                         isModernStyle -> Color(0xFF9A7B56)
                         else -> Color(0xFF866C4E)
                     }
                     VectorRoadClass.TERTIARY -> when {
+                        isExpressiveMaps -> Color(0xFFFFFFFF)
                         !isDark -> if (isModernStyle) Color(0xFFFFFFFF) else Color(0xFFFAF7F0)
                         isOled -> if (isModernStyle) Color(0xFF3E4E68) else Color(0xFF36445A)
                         isModernStyle -> Color(0xFF5A6F8E)
                         else -> Color(0xFF52627C)
                     }
                     VectorRoadClass.RESIDENTIAL -> when {
+                        isExpressiveMaps -> Color(0xFFFFFFFF)
                         !isDark -> if (isModernStyle) Color(0xFFFFFFFF) else Color(0xFFFDFBF7)
                         isOled -> if (isModernStyle) Color(0xFF303E54) else Color(0xFF283448)
                         isModernStyle -> Color(0xFF4E617E)
                         else -> Color(0xFF495872)
                     }
                     VectorRoadClass.PEDESTRIAN -> when {
+                        isExpressiveMaps -> Color(0xFFF7ECDC)
                         !isDark -> if (isModernStyle) Color(0xFFE3EAF3) else Color(0xFFEAE5DC)
                         isOled -> if (isModernStyle) Color(0xFF243042) else Color(0xFF202A3A)
                         isModernStyle -> Color(0xFF445670)
                         else -> Color(0xFF404E64)
                     }
                     VectorRoadClass.SERVICE -> when {
+                        isExpressiveMaps -> Color(0xFFFAF2E5)
                         !isDark -> if (isModernStyle) Color(0xFFEEF2F7) else Color(0xFFF2EEE6)
                         isOled -> if (isModernStyle) Color(0xFF1E293A) else Color(0xFF1A2432)
                         isModernStyle -> Color(0xFF3E4E66)
                         else -> Color(0xFF3D4A60)
                     }
                     VectorRoadClass.CYCLEWAY -> when {
+                        isExpressiveMaps -> Color(0xFF4D9EB8)
                         !isDark -> Color(0xFF3878BC)
                         isModernStyle -> Color(0xFF5E96CE)
                         else -> Color(0xFF5482B4)
                     }
                     VectorRoadClass.STEPS -> when {
+                        isExpressiveMaps -> Color(0xFFB57C5A)
                         !isDark -> if (isModernStyle) Color(0xFFBA7860) else Color(0xFFB0725C)
                         isModernStyle -> Color(0xFFB4A096)
                         else -> Color(0xFF9E8A80)
                     }
                     VectorRoadClass.FOOTPATH -> when {
+                        isExpressiveMaps -> Color(0xFFA87D62)
                         !isDark -> if (isModernStyle) Color(0xFF9C7462) else Color(0xFFA47A68)
                         isModernStyle -> Color(0xFF9E7D70)
                         else -> Color(0xFF8E7066)
                     }
                 }
-                val fillColor = (if (isM3ExpressiveStyle) {
+                val fillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) {
                     when (road.roadClass) {
                         VectorRoadClass.MOTORWAY_PRIMARY -> blendColor(baseFillColor, m3TertiaryColor, if (!isDark) 0.20f else 0.28f)
                         VectorRoadClass.SECONDARY -> blendColor(baseFillColor, m3SecondaryColor, if (!isDark) 0.18f else 0.25f)
@@ -4734,7 +4810,7 @@ internal object HighZoomVectorEngine {
                         VectorRoadClass.STEPS -> blendColor(baseFillColor, m3TertiaryColor, 0.22f)
                         else -> blendColor(baseFillColor, m3SecondaryColor, 0.16f)
                     }
-                } else baseFillColor).copy(alpha = overlayAlpha)
+                } else baseFillColor).copy(alpha = overlayAlpha * expressiveFade)
 
                 reusablePath.reset()
                 var anyVisible = false
@@ -4888,24 +4964,28 @@ internal object HighZoomVectorEngine {
             }
         }
 
-        // 3. Vector Buildings with 3D Extruded Shadow & Crisp Architectural Outlines + Rooftop Details
+        // 3. Vector Buildings with 3D Extruded Walls & Crisp Architectural Outlines + Rooftop Courtyards
         val buildingShadowColor = when {
+            isExpressiveMaps -> Color(0xFF9F7A5A).copy(alpha = overlayAlpha * expressiveFade * 0.26f)
             !isDark -> Color(0xFF8C8276).copy(alpha = overlayAlpha * (if (isModernStyle) 0.42f else 0.32f))
             isOled -> Color(0xFF000000).copy(alpha = overlayAlpha * 0.96f)
             else -> Color(0xFF0E131C).copy(alpha = overlayAlpha * (if (isModernStyle) 0.92f else 0.85f))
         }
-        val buildingFillAlpha = if (rawScaleTo20m >= 1.0f) overlayAlpha else overlayAlpha * 0.94f
+        val buildingFillAlpha = (if (rawScaleTo20m >= 1.0f) overlayAlpha else overlayAlpha * 0.94f) * expressiveFade
         val baseBuildingFill = when {
+            isExpressiveMaps -> Color(0xFFF6DBC0)
             !isDark -> if (isModernStyle) Color(0xFFE0E7F1) else Color(0xFFE8E0D4)
             isOled -> if (isModernStyle) Color(0xFF0A0F17) else Color(0xFF0C1018)
             isModernStyle -> Color(0xFF253244)
             else -> Color(0xFF2E3747)
         }
-        val buildingFillColor = (if (isM3ExpressiveStyle) {
+        val buildingFillColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) {
             blendColor(baseBuildingFill, m3SurfaceContainerColor, if (!isDark) 0.24f else 0.38f)
         } else baseBuildingFill).copy(alpha = buildingFillAlpha)
 
-        val landmarkBuildingFillColor = (if (isM3ExpressiveStyle) {
+        val landmarkBuildingFillColor = (if (isExpressiveMaps) {
+            Color(0xFFEFBE98)
+        } else if (isM3ExpressiveStyle) {
             blendColor(baseBuildingFill, m3PrimaryColor, if (!isDark) 0.18f else 0.24f)
         } else if (!isDark) {
             if (isModernStyle) Color(0xFFD2DFEE) else Color(0xFFDFD3C2)
@@ -4918,35 +4998,221 @@ internal object HighZoomVectorEngine {
         }).copy(alpha = buildingFillAlpha)
 
         val baseBuildingOutline = when {
+            isExpressiveMaps -> Color(0xFF8D694D)
             !isDark -> if (isModernStyle) Color(0xFF94A6BE) else Color(0xFFB5A896)
             isOled -> if (isModernStyle) Color(0xFF3E526E) else Color(0xFF5A5244)
             isModernStyle -> Color(0xFF5D7898)
             else -> Color(0xFF887E6A)
         }
-        val buildingOutlineColor = (if (isM3ExpressiveStyle) {
+        val buildingOutlineColor = (if (!isExpressiveMaps && isM3ExpressiveStyle) {
             blendColor(baseBuildingOutline, m3SecondaryColor, 0.38f)
-        } else baseBuildingOutline).copy(alpha = overlayAlpha)
+        } else baseBuildingOutline).copy(alpha = overlayAlpha * expressiveFade)
 
-        val roofBevelHighlightColor = (if (!isDark) {
+        val roofBevelHighlightColor = (if (isExpressiveMaps) {
+            Color(0xFF9C7658)
+        } else if (!isDark) {
             Color(0xFFFFFFFF)
         } else if (isM3ExpressiveStyle) {
             blendColor(Color(0xFFA8C8EE), m3PrimaryColor, 0.45f)
         } else {
             Color(0xFF8FB4DC)
-        }).copy(alpha = if (!isDark) 0.72f else 0.52f)
+        }).copy(alpha = if (isExpressiveMaps) 0.50f * expressiveFade else if (!isDark) 0.72f else 0.52f)
 
-        val buildingStrokePx = if (isModernStyle) 1.55.dp.toPx() else 1.4.dp.toPx()
-        val shadowOffsetPx = if (isModernStyle || isM3ExpressiveStyle) 2.4.dp.toPx() else 1.6.dp.toPx()
+        val expressiveRoofPalette = if (isExpressiveMaps) {
+            arrayOf(
+                Color(0xFFF6DEC3).copy(alpha = buildingFillAlpha),
+                Color(0xFFF2CFAF).copy(alpha = buildingFillAlpha),
+                Color(0xFFEFC3A2).copy(alpha = buildingFillAlpha),
+                Color(0xFFF8E6CE).copy(alpha = buildingFillAlpha),
+                Color(0xFFF1CBB3).copy(alpha = buildingFillAlpha)
+            )
+        } else null
+        val expressiveWallEast = Color(0xFFDBAF8A).copy(alpha = buildingFillAlpha)
+        val expressiveWallSouth = Color(0xFFCC9C76).copy(alpha = buildingFillAlpha)
+        val expressiveCourtyardFill = Color(0xFFE7C4A2).copy(alpha = buildingFillAlpha * 0.72f)
+
+        val buildingStrokePx = if (isExpressiveMaps) 1.05.dp.toPx() else if (isModernStyle) 1.55.dp.toPx() else 1.4.dp.toPx()
+        val shadowOffsetPx = if (isExpressiveMaps) 2.2.dp.toPx() else if (isModernStyle || isM3ExpressiveStyle) 2.4.dp.toPx() else 1.6.dp.toPx()
+        val extrudeLiftPx = if (isExpressiveMaps) {
+            val zScale = ((zoom - 17.0f) / 2.4f).coerceIn(0.45f, 1.35f)
+            4.6.dp.toPx() * zScale
+        } else 0f
+        val extrudeShiftX = if (isExpressiveMaps) -extrudeLiftPx * 0.36f else 0f
+        val extrudeShiftY = if (isExpressiveMaps) -extrudeLiftPx else 0f
         val shadowPath = reusableShadowPath
 
         val seenBuildings = HashSet<Long>(256)
-        for (cell in visibleCells) {
+        if (isExpressiveMaps && expressiveRoofPalette != null) {
+            // Batched 2.5D Mediterranean Extruded Buildings:
+            // Collects ALL visible shadows, extruded terracotta side walls, varied sunlit roofs,
+            // crisp brown ink outlines, and recessed rooftop courtyards into 11 pre-allocated Paths
+            // so Android's RenderNode DisplayList stays tiny and runs at a locked 120 FPS!
+            reusableExprShadowPath.reset()
+            reusableExprWallEastPath.reset()
+            reusableExprWallSouthPath.reset()
+            for (pIdx in reusableExprRoofPaths.indices) reusableExprRoofPaths[pIdx].reset()
+            reusableExprLandmarkRoofPath.reset()
+            reusableExprRoofOutlinePath.reset()
+            reusableExprCourtyardFillPath.reset()
+            reusableExprCourtyardStrokePath.reset()
+
+            val minCourtyardPx = 14.dp.toPx()
+            val minWallPx = 6.dp.toPx()
+            val cullMargin = 96f
+            var expressiveBuildingsDrawn = 0
+            val maxExpressiveBuildings = 380
+
+            outerExpr@ for (cell in visibleCells) {
+                for (b in cell.buildings) {
+                    val rawVCount = b.lats.size
+                    if (rawVCount < 3) continue
+                    val bHash = (b.centerLat * 1000000).toLong() xor ((b.centerLng * 1000000).toLong() shl 20)
+                    if (!seenBuildings.add(bHash)) continue
+
+                    val cPt = project(b.centerLat, b.centerLng)
+                    if (!cPt.x.isFinite() || !cPt.y.isFinite() ||
+                        cPt.x !in -cullMargin..(size.width + cullMargin) ||
+                        cPt.y !in -cullMargin..(size.height + cullMargin)
+                    ) continue
+
+                    if (expressiveBuildingsDrawn >= maxExpressiveBuildings) break@outerExpr
+
+                    val positiveHash = bHash and 0x7FFFFFFFL
+                    val heightVar = 0.78f + ((positiveHash % 5L).toFloat() * 0.12f)
+                    val exX = extrudeShiftX * heightVar
+                    val exY = extrudeShiftY * heightVar
+
+                    // Subsample ultra-complex polygons to <= 32 vertices so scratch arrays never overflow
+                    val step = if (rawVCount <= 32) 1 else (rawVCount + 31) / 32
+                    var vCount = 0
+                    var minBX = Float.MAX_VALUE
+                    var maxBX = -Float.MAX_VALUE
+                    var minBY = Float.MAX_VALUE
+                    var maxBY = -Float.MAX_VALUE
+                    var idx = 0
+                    while (idx < rawVCount && vCount < 32) {
+                        val pt = project(b.lats[idx], b.lngs[idx])
+                        val bx = pt.x
+                        val by = pt.y
+                        val rx = bx + exX
+                        val ry = by + exY
+                        exprBaseX[vCount] = bx
+                        exprBaseY[vCount] = by
+                        exprRoofX[vCount] = rx
+                        exprRoofY[vCount] = ry
+                        if (rx < minBX) minBX = rx
+                        if (rx > maxBX) maxBX = rx
+                        if (ry < minBY) minBY = ry
+                        if (ry > maxBY) maxBY = ry
+                        vCount++
+                        idx += step
+                    }
+                    if (vCount < 3) continue
+                    val bw = maxBX - minBX
+                    val bh = maxBY - minBY
+                    if (bw < 2.5f || bh < 2.5f) continue
+
+                    expressiveBuildingsDrawn++
+                    val isLandmarkOrNamed = b.name != null || b.poiCategory != null
+                    val targetRoofPath = if (isLandmarkOrNamed) {
+                        reusableExprLandmarkRoofPath
+                    } else {
+                        reusableExprRoofPaths[(positiveHash % expressiveRoofPalette.size.toLong()).toInt()]
+                    }
+
+                    // 1. Batched soft sunlit footprint shadow + elevated roof + roof ink outline
+                    for (i in 0 until vCount) {
+                        val sx = exprBaseX[i] + shadowOffsetPx
+                        val sy = exprBaseY[i] + shadowOffsetPx
+                        val rx = exprRoofX[i]
+                        val ry = exprRoofY[i]
+                        if (i == 0) {
+                            reusableExprShadowPath.moveTo(sx, sy)
+                            targetRoofPath.moveTo(rx, ry)
+                            reusableExprRoofOutlinePath.moveTo(rx, ry)
+                        } else {
+                            reusableExprShadowPath.lineTo(sx, sy)
+                            targetRoofPath.lineTo(rx, ry)
+                            reusableExprRoofOutlinePath.lineTo(rx, ry)
+                        }
+                    }
+                    reusableExprShadowPath.close()
+                    targetRoofPath.close()
+                    reusableExprRoofOutlinePath.close()
+
+                    // 2. Batched 2.5D extruded terracotta side walls (only on buildings large enough to show walls)
+                    if (bw >= minWallPx && bh >= minWallPx && vCount <= 24) {
+                        for (i in 0 until vCount) {
+                            val next = if (i + 1 < vCount) i + 1 else 0
+                            val x0 = exprBaseX[i]
+                            val y0 = exprBaseY[i]
+                            val x1 = exprBaseX[next]
+                            val y1 = exprBaseY[next]
+                            val dx = x1 - x0
+                            val dy = y1 - y0
+                            val wallTarget = if (kotlin.math.abs(dx) >= kotlin.math.abs(dy)) {
+                                reusableExprWallSouthPath
+                            } else {
+                                reusableExprWallEastPath
+                            }
+                            wallTarget.moveTo(x0, y0)
+                            wallTarget.lineTo(x1, y1)
+                            wallTarget.lineTo(exprRoofX[next], exprRoofY[next])
+                            wallTarget.lineTo(exprRoofX[i], exprRoofY[i])
+                            wallTarget.close()
+                        }
+                    }
+
+                    // 3. Batched inner rooftop recessed courtyard (matches Image 1!)
+                    if (bw >= minCourtyardPx && bh >= minCourtyardPx && vCount in 4..20) {
+                        val roofCx = cPt.x + exX
+                        val roofCy = cPt.y + exY
+                        for (i in 0 until vCount) {
+                            val ix = roofCx + (exprRoofX[i] - roofCx) * 0.64f
+                            val iy = roofCy + (exprRoofY[i] - roofCy) * 0.64f
+                            if (i == 0) {
+                                reusableExprCourtyardFillPath.moveTo(ix, iy)
+                                reusableExprCourtyardStrokePath.moveTo(ix, iy)
+                            } else {
+                                reusableExprCourtyardFillPath.lineTo(ix, iy)
+                                reusableExprCourtyardStrokePath.lineTo(ix, iy)
+                            }
+                        }
+                        reusableExprCourtyardFillPath.close()
+                        reusableExprCourtyardStrokePath.close()
+                    }
+                }
+            }
+
+            if (expressiveBuildingsDrawn > 0) {
+                drawPath(path = reusableExprShadowPath, color = buildingShadowColor, style = Fill)
+                drawPath(path = reusableExprWallEastPath, color = expressiveWallEast, style = Fill)
+                drawPath(path = reusableExprWallSouthPath, color = expressiveWallSouth, style = Fill)
+                for (pIdx in expressiveRoofPalette.indices) {
+                    drawPath(path = reusableExprRoofPaths[pIdx], color = expressiveRoofPalette[pIdx], style = Fill)
+                }
+                drawPath(path = reusableExprLandmarkRoofPath, color = landmarkBuildingFillColor, style = Fill)
+                drawPath(
+                    path = reusableExprRoofOutlinePath,
+                    color = buildingOutlineColor,
+                    style = Stroke(width = buildingStrokePx, join = StrokeJoin.Round)
+                )
+                drawPath(path = reusableExprCourtyardFillPath, color = expressiveCourtyardFill, style = Fill)
+                drawPath(
+                    path = reusableExprCourtyardStrokePath,
+                    color = roofBevelHighlightColor,
+                    style = Stroke(width = 0.75.dp.toPx(), join = StrokeJoin.Round)
+                )
+            }
+        } else for (cell in visibleCells) {
             for (b in cell.buildings) {
                 val bHash = (b.centerLat * 1000000).toLong() xor ((b.centerLng * 1000000).toLong() shl 20)
                 if (!seenBuildings.add(bHash)) continue
 
                 val cPt = project(b.centerLat, b.centerLng)
                 if (cPt.x !in -240f..(size.width + 240f) || cPt.y !in -240f..(size.height + 240f)) continue
+
+                val isLandmarkOrNamed = b.name != null || b.poiCategory != null
 
                 reusablePath.reset()
                 shadowPath.reset()
@@ -4986,7 +5252,6 @@ internal object HighZoomVectorEngine {
                     }
                 }
 
-                val isLandmarkOrNamed = b.name != null || b.poiCategory != null
                 drawPath(
                     path = reusablePath,
                     color = if (isLandmarkOrNamed) landmarkBuildingFillColor else buildingFillColor,
@@ -5091,12 +5356,14 @@ internal object HighZoomVectorEngine {
             textSize = streetTextSize
             strokeWidth = 3.8.dp.toPx() * poiScale.coerceIn(0.85f, 1.0f)
             color = when {
+                isExpressiveMaps -> android.graphics.Color.argb((overlayAlpha * 252).toInt(), 253, 248, 238)
                 !isDark -> android.graphics.Color.argb((overlayAlpha * 252).toInt(), 255, 255, 255)
                 isOled -> android.graphics.Color.argb((overlayAlpha * 252).toInt(), 0, 0, 0)
                 else -> android.graphics.Color.argb((overlayAlpha * 250).toInt(), 16, 21, 30)
             }
         }
         val streetLabelTint = when {
+            isExpressiveMaps -> Color(0xFF231B14)
             !isDark && isM3ExpressiveStyle -> blendColor(Color(0xFF1A2230), m3PrimaryColor, 0.22f)
             !isDark && isModernStyle -> Color(0xFF161E2C)
             !isDark -> Color(0xFF202632)

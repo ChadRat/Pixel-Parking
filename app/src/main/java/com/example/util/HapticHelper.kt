@@ -15,26 +15,23 @@ enum class HapticProfile {
 object HapticHelper {
 
     fun isLraSupported(context: Context): Boolean {
-        val vibrator = getVibrator(context) ?: return false
-        if (!vibrator.hasVibrator()) return false
+        return try {
+            val vibrator = getVibrator(context) ?: return false
+            if (!vibrator.hasVibrator()) return false
 
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            val hasAmplitude = vibrator.hasAmplitudeControl()
-            val hasPrimitives = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                vibrator.areAllPrimitivesSupported(
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                val hasAmplitude = vibrator.hasAmplitudeControl()
+                val hasPrimitives = vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_TICK,
                     VibrationEffect.Composition.PRIMITIVE_CLICK
                 )
+                hasAmplitude && hasPrimitives
+            } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                vibrator.hasAmplitudeControl()
             } else {
-                vibrator.areAllPrimitivesSupported(
-                    VibrationEffect.Composition.PRIMITIVE_TICK,
-                    VibrationEffect.Composition.PRIMITIVE_CLICK
-                )
+                false
             }
-            hasAmplitude && hasPrimitives
-        } else if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
-            vibrator.hasAmplitudeControl()
-        } else {
+        } catch (_: Throwable) {
             false
         }
     }
@@ -52,12 +49,16 @@ object HapticHelper {
     }
 
     fun getVibrator(context: Context): Vibrator? {
-        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
-            vibratorManager?.defaultVibrator
-        } else {
-            @Suppress("DEPRECATION")
-            context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+        return try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val vibratorManager = context.getSystemService(Context.VIBRATOR_MANAGER_SERVICE) as? VibratorManager
+                vibratorManager?.defaultVibrator
+            } else {
+                @Suppress("DEPRECATION")
+                context.getSystemService(Context.VIBRATOR_SERVICE) as? Vibrator
+            }
+        } catch (_: Throwable) {
+            null
         }
     }
 
@@ -210,7 +211,7 @@ object HapticHelper {
     fun cancelVibration(context: Context) {
         try {
             getVibrator(context)?.cancel()
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -219,11 +220,11 @@ object HapticHelper {
      * Two crisp, tactile light-switch clicks synchronized with the visual light bursts.
      */
     fun performCarEngineStartHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_CLICK,
@@ -252,7 +253,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(150, 30, 270, 30), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -262,11 +263,11 @@ object HapticHelper {
      * when it points up and settles with its subtle spring oscillation.
      */
     fun performWaypointPathHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_CLICK,
@@ -298,7 +299,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(500, 20, 580, 20, 530, 16), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -309,11 +310,11 @@ object HapticHelper {
      * Uses the exact same delicate tactile tick style (PRIMITIVE_TICK) as the waypoint icon.
      */
     fun performHistorySpinHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_TICK
@@ -369,7 +370,7 @@ object HapticHelper {
                 )
                 vibrator.vibrate(timings, -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -379,11 +380,11 @@ object HapticHelper {
      * producing 6 distinct ultra-strong tactile clicks with increasing intervals matching the deceleration.
      */
     fun performGearMechanicalClickHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-        cancelVibration(context)
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+            cancelVibration(context)
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(
                     VibrationEffect.Composition.PRIMITIVE_CLICK
@@ -437,7 +438,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(longArrayOf(365, 26, 131, 26, 139, 26, 181, 26, 270, 26, 462, 28, 328, 16), -1)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -531,10 +532,10 @@ object HapticHelper {
      * Subtle, crisp tactile click (moderated strength) triggered for every 2 degrees met by the internal compass.
      */
     fun performWaypointDegreeClick(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
             ) {
@@ -549,7 +550,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(10)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**
@@ -557,10 +558,10 @@ object HapticHelper {
      * Just a single primitive click at maximum possible strength (1.0f scale / 255 max amplitude).
      */
     fun performWaypointStraightAheadHaptic(context: Context) {
-        val vibrator = getVibrator(context) ?: return
-        if (!vibrator.hasVibrator()) return
-
         try {
+            val vibrator = getVibrator(context) ?: return
+            if (!vibrator.hasVibrator()) return
+
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
                 vibrator.areAllPrimitivesSupported(VibrationEffect.Composition.PRIMITIVE_CLICK)
             ) {
@@ -576,7 +577,7 @@ object HapticHelper {
                 @Suppress("DEPRECATION")
                 vibrator.vibrate(20)
             }
-        } catch (_: Exception) {}
+        } catch (_: Throwable) {}
     }
 
     /**

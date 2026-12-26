@@ -261,10 +261,11 @@ fun SettingsScreen(
         modifier = modifier
             .fillMaxSize()
             .pointerInput(selectedReminderIndex, activeReminderBounds) {
-                if (selectedReminderIndex != -1 && activeReminderBounds != null) {
+                val bounds = activeReminderBounds
+                if (selectedReminderIndex != -1 && bounds != null) {
                     awaitEachGesture {
                         val down = awaitFirstDown(pass = PointerEventPass.Initial, requireUnconsumed = false)
-                        if (!activeReminderBounds!!.contains(down.position)) {
+                        if (!bounds.contains(down.position)) {
                             selectedReminderIndex = -1
                             activeReminderBounds = null
                         }

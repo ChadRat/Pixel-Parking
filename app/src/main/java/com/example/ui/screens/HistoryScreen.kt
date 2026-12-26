@@ -129,6 +129,7 @@ fun HistoryScreen(
     spots: List<ParkingSpot>,
     isNavBarVisible: Boolean = true,
     onMapOpenChanged: (Boolean) -> Unit = {},
+    onOpenHistoryMap: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -136,14 +137,15 @@ fun HistoryScreen(
     val appLanguage by viewModel.appLanguage.collectAsState()
     val isGreek = appLanguage == AppLanguage.GREEK
     var showHistoryMap by remember { mutableStateOf(false) }
+    var wasHistoryMapOpened by remember { mutableStateOf(false) }
 
     LaunchedEffect(showHistoryMap) {
-        onMapOpenChanged(showHistoryMap)
-        if (!showHistoryMap) {
-            delay(230)
-            if (!showHistoryMap) {
-                MapTileEngine.onMapClosed(appInBackground = false)
-                HighZoomVectorEngine.onMapClosed()
+        if (onOpenHistoryMap == null) {
+            if (showHistoryMap) {
+                wasHistoryMapOpened = true
+                onMapOpenChanged(true)
+            } else if (wasHistoryMapOpened) {
+                onMapOpenChanged(false)
             }
         }
     }
@@ -425,7 +427,13 @@ fun HistoryScreen(
         ) {
             WaypointMapsTimerStyleButton(
                 text = strings.locationsMap,
-                onClick = { showHistoryMap = true },
+                onClick = {
+                    if (onOpenHistoryMap != null) {
+                        onOpenHistoryMap()
+                    } else {
+                        showHistoryMap = true
+                    }
+                },
                 isFullWidth = false,
                 badgeShape = com.example.ui.components.MapBadgeShape.ROUNDED_PENTAGON,
                 testTag = "history_open_map_button"
@@ -438,11 +446,7 @@ fun HistoryScreen(
             )
         }
 
-        AnimatedVisibility(
-            visible = showHistoryMap,
-            enter = fadeIn(animationSpec = tween(260)),
-            exit = fadeOut(animationSpec = tween(220))
-        ) {
+        if (onOpenHistoryMap == null && showHistoryMap) {
             HistoryHeatmapMapScreen(
                 viewModel = viewModel,
                 spots = spots,

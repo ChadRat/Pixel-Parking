@@ -315,6 +315,7 @@ fun CompassRadarNeedle(
         contentAlignment = Alignment.Center
     ) {
         Canvas(modifier = Modifier.fillMaxSize()) {
+            if (size.minDimension <= 1f) return@Canvas
             val cx = size.width / 2f
             val cy = size.height / 2f
             val maxRadius = size.minDimension / 2f * (if (isBtProximityMode) 0.84f else 0.88f)

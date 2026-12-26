@@ -127,6 +127,7 @@ import com.example.ui.screens.AboutScreen
 import com.example.ui.screens.BluetoothSettingsScreen
 import com.example.ui.screens.DeveloperOptionsScreen
 import com.example.ui.screens.CompassRadarScreen
+import com.example.ui.screens.HistoryHeatmapMapScreen
 import com.example.ui.screens.HistoryScreen
 import com.example.ui.screens.HomeScreen
 import com.example.ui.screens.SettingsScreen
@@ -483,7 +484,18 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
 
     var isNavBarVisible by rememberSaveable { mutableStateOf(true) }
     var isHistoryMapOpen by rememberSaveable { mutableStateOf(false) }
+    var showHistoryTabMap by rememberSaveable { mutableStateOf(false) }
+    val isAnyMapOverlayOpen = isHistoryMapOpen || showHistoryTabMap
     var waypointInteractionCounter by remember { mutableLongStateOf(0L) }
+
+    LaunchedEffect(isAnyMapOverlayOpen) {
+        viewModel.setHistoryMapOpen(isAnyMapOverlayOpen)
+        if (isAnyMapOverlayOpen) {
+            isNavBarVisible = false
+        } else {
+            isNavBarVisible = true
+        }
+    }
 
     val isWaypointTabActive by remember {
         derivedStateOf {
@@ -556,18 +568,32 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
     LaunchedEffect(selectedTab) {
         val targetIndex = mainTabs.indexOf(selectedTab)
         if (targetIndex >= 0 && (pagerState.currentPage != targetIndex || pagerState.settledPage != targetIndex)) {
-            pagerState.animateScrollToPage(
-                page = targetIndex,
-                animationSpec = spring(
-                    dampingRatio = 0.88f,
-                    stiffness = 380f
+            try {
+                pagerState.animateScrollToPage(
+                    page = targetIndex,
+                    animationSpec = spring(
+                        dampingRatio = 0.88f,
+                        stiffness = 380f
+                    )
                 )
-            )
+            } catch (e: kotlinx.coroutines.CancellationException) {
+                throw e
+            } catch (_: Throwable) {
+                runCatching { pagerState.scrollToPage(targetIndex) }
+            }
         }
     }
 
-    // Sync ViewModel selectedTab ONLY when user swipe gesture has completely settled onto a new main tab
+    // Sync ViewModel selectedTab ONLY when a user swipe gesture has completely settled onto a new main tab
     LaunchedEffect(pagerState) {
+        var userSwiped = false
+        launch {
+            pagerState.interactionSource.interactions.collect { interaction ->
+                if (interaction is androidx.compose.foundation.interaction.DragInteraction.Start) {
+                    userSwiped = true
+                }
+            }
+        }
         var isFirstEmission = true
         snapshotFlow { pagerState.settledPage }
             .collect { settledIndex ->
@@ -580,9 +606,12 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                 if (settledTab == AppTab.COMPASS_RADAR) {
                     registerWaypointInteraction()
                 }
-                val currentTab = latestSelectedTab
-                if (settledTab != null && currentTab in mainTabs && currentTab != settledTab) {
-                    viewModel.selectTab(settledTab)
+                if (userSwiped) {
+                    userSwiped = false
+                    val currentTab = latestSelectedTab
+                    if (settledTab != null && currentTab in mainTabs && currentTab != settledTab) {
+                        viewModel.selectTab(settledTab)
+                    }
                 }
             }
     }
@@ -636,7 +665,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
             modifier = Modifier.fillMaxSize(),
             key = { mainTabs[it].name },
             beyondViewportPageCount = 0,
-            userScrollEnabled = !isHistoryMapOpen,
+            userScrollEnabled = !isAnyMapOverlayOpen,
             flingBehavior = pagerFlingBehavior
         ) { pageIndex ->
             Box(
@@ -688,8 +717,9 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
                                 isNavBarVisible = isNavBarVisible,
                                 onMapOpenChanged = { isOpen ->
                                     isHistoryMapOpen = isOpen
-                                    isNavBarVisible = !isOpen
-                                    viewModel.setHistoryMapOpen(isOpen)
+                                },
+                                onOpenHistoryMap = {
+                                    showHistoryTabMap = true
                                 }
                             )
                         }
@@ -717,7 +747,7 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
             }
 
             AnimatedVisibility(
-                visible = isNavBarVisible && !isHistoryMapOpen,
+                visible = isNavBarVisible && !isAnyMapOverlayOpen,
                 enter = slideInVertically(
                     animationSpec = spring(
                         dampingRatio = 0.82f,
@@ -772,6 +802,14 @@ fun PixelParkingApp(viewModel: ParkingViewModel) {
             DeveloperOptionsScreen(
                 viewModel = viewModel,
                 onBack = { viewModel.selectTab(AppTab.DASHBOARD) }
+            )
+        }
+
+        if (showHistoryTabMap) {
+            HistoryHeatmapMapScreen(
+                viewModel = viewModel,
+                spots = allSpots,
+                onBack = { showHistoryTabMap = false }
             )
         }
 
@@ -980,13 +1018,16 @@ fun PixelFloatingBottomNavBar(
                     horizontalArrangement = Arrangement.spacedBy(4.dp),
                     verticalAlignment = Alignment.CenterVertically
                 ) {
+                    val stableNavRipple = remember(navSelectedBg) {
+                        ripple(bounded = true, color = navSelectedBg)
+                    }
                     navItems.forEach { item ->
                         val isSelected = selectedTab == item.tab
                         val interactionSource = remember { MutableInteractionSource() }
 
                         val animatedBgColor by animateColorAsState(
                             targetValue = if (isSelected) navSelectedBg else Color.Transparent,
-                            animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                            animationSpec = tween(220),
                             label = "navItemBg_${item.label}"
                         )
                         val animatedContentColor by animateColorAsState(
@@ -996,7 +1037,7 @@ fun PixelFloatingBottomNavBar(
                         )
                         val animatedScale by animateFloatAsState(
                             targetValue = if (isSelected) 1f else 0.94f,
-                            animationSpec = spring(dampingRatio = 0.78f, stiffness = 380f),
+                            animationSpec = spring(dampingRatio = 0.85f, stiffness = 380f),
                             label = "navItemScale_${item.label}"
                         )
 
@@ -1012,17 +1053,11 @@ fun PixelFloatingBottomNavBar(
                                 .clip(CircleShape)
                                 .clickable(
                                     interactionSource = interactionSource,
-                                    indication = ripple(bounded = true, color = if (isSelected) navSelectedContent else navSelectedBg)
+                                    indication = stableNavRipple
                                 ) {
                                     onSelectTab(item.tab)
                                 }
                                 .testTag(item.testTag)
-                                .animateContentSize(
-                                    animationSpec = spring(
-                                        dampingRatio = 0.82f,
-                                        stiffness = 400f
-                                    )
-                                )
                         ) {
                             Row(
                                 modifier = Modifier.padding(
@@ -1057,10 +1092,10 @@ fun PixelFloatingBottomNavBar(
                                 AnimatedVisibility(
                                     visible = isSelected,
                                     enter = fadeIn(tween(160, delayMillis = 30)) + expandHorizontally(
-                                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                                        animationSpec = tween(220)
                                     ),
                                     exit = fadeOut(tween(100)) + shrinkHorizontally(
-                                        animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f)
+                                        animationSpec = tween(180)
                                     )
                                 ) {
                                     Row(verticalAlignment = Alignment.CenterVertically) {
@@ -1084,7 +1119,7 @@ fun PixelFloatingBottomNavBar(
             // Standalone Detached Circular Settings Button: Animated background, icon tint and rotation
             val settingsBg by animateColorAsState(
                 targetValue = if (isSettingsSelected) navSelectedBg else navBarContainerBg,
-                animationSpec = spring(dampingRatio = 0.82f, stiffness = 420f),
+                animationSpec = tween(220),
                 label = "settingsBgColor"
             )
             val settingsIconTint by animateColorAsState(
@@ -1092,6 +1127,10 @@ fun PixelFloatingBottomNavBar(
                 animationSpec = tween(220),
                 label = "settingsIconTint"
             )
+            val settingsInteractionSource = remember { MutableInteractionSource() }
+            val settingsRipple = remember(navSelectedBg) {
+                ripple(bounded = true, color = navSelectedBg)
+            }
             Surface(
                 shape = CircleShape,
                 color = settingsBg,
@@ -1101,7 +1140,11 @@ fun PixelFloatingBottomNavBar(
                 modifier = Modifier
                     .navBarRealisticShadow(isDark = isDark)
                     .size(48.dp)
-                    .clickable {
+                    .clip(CircleShape)
+                    .clickable(
+                        interactionSource = settingsInteractionSource,
+                        indication = settingsRipple
+                    ) {
                         onSelectTab(AppTab.SETTINGS)
                     }
                     .testTag("nav_settings")

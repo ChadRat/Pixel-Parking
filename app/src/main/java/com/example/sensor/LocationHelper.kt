@@ -727,16 +727,18 @@ object LocationHelper {
             val req = builder.build()
             val cb = object : LocationCallback() {
                 override fun onLocationResult(result: LocationResult) {
-                    result.lastLocation?.let {
-                        lastKnownLocation = it
-                        persistLocation(context, it)
-                        onLocationChanged(it)
-                    }
+                    try {
+                        result.lastLocation?.let {
+                            lastKnownLocation = it
+                            persistLocation(context, it)
+                            onLocationChanged(it)
+                        }
+                    } catch (_: Throwable) {}
                 }
             }
             fusedClient.requestLocationUpdates(req, cb, Looper.getMainLooper())
             return cb
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             return null
         }
     }
@@ -746,7 +748,7 @@ object LocationHelper {
         try {
             val fusedClient = LocationServices.getFusedLocationProviderClient(context)
             fusedClient.removeLocationUpdates(callback)
-        } catch (e: Exception) {
+        } catch (_: Throwable) {
             // Ignored
         }
     }
